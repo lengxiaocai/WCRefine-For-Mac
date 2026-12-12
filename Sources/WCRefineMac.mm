@@ -23,6 +23,7 @@
 #import "WCRSessionSelect.h"
 #import "WCRRecallNotify.h"
 #import "WCRMultiSelectLimit.h"
+#import "WCRForwardLimit.h"
 #import "WCRMessageFold.h"
 #import "WCRContactName.h"
 #import "WCRContactPicker.h"
@@ -42,6 +43,7 @@ static NSString *const kWCRDefaultsKeyFloatingIDEnabled = @"WCRefineMacFloatingI
 static NSString *const kWCRDefaultsKeyVoiceForwardEnabled = @"WCRefineMacVoiceForwardEnabled";
 static NSString *const kWCRDefaultsKeyMessageRepeatEnabled = @"WCRefineMacMessageRepeatEnabled";
 static NSString *const kWCRDefaultsKeyMultiSelectLimitEnabled = @"WCRefineMacMultiSelectLimitEnabled";
+static NSString *const kWCRDefaultsKeyForwardLimitEnabled = @"WCRefineMacForwardLimitEnabled";
 static NSString *const kWCRDefaultsKeyMessageNoFoldEnabled = @"WCRefineMacMessageNoFoldEnabled";
 static NSString *const kWCRDefaultsKeyCommentRepeatEnabled = @"WCRefineMacCommentRepeatEnabled";
 static NSString *const kWCRDefaultsKeyAvatarRoundEnabled = @"WCRefineMacAvatarRoundEnabled";
@@ -50,7 +52,7 @@ static NSString *const kWCRDefaultsKeyScreenCaptureBypassEnabled = @"WCRefineMac
 static NSString *const kWCRDefaultsKeyAutoUpdateDisabled = @"WCRefineMacAutoUpdateDisabled";
 
 /// 菜单里展示的插件版本号；随功能变更手动递增。
-static NSString *const kWCRPluginVersion = @"1.0.7";
+static NSString *const kWCRPluginVersion = @"1.0.8";
 
 /// Menu items with a tag >= this value are rebuilt every time the submenu
 /// opens (original-ID rows and the option-key diagnostics entry).
@@ -109,6 +111,7 @@ static NSString *WCRRecallNotifyTargetLabel(void) {
 @property(nonatomic, strong) NSMenuItem *voiceAutoTextIgnoreSelfItem;
 @property(nonatomic, strong) NSMenuItem *messageRepeatItem;
 @property(nonatomic, strong) NSMenuItem *multiSelectLimitItem;
+@property(nonatomic, strong) NSMenuItem *forwardLimitItem;
 @property(nonatomic, strong) NSMenuItem *messageFoldItem;
 @property(nonatomic, strong) NSMenuItem *commentRepeatItem;
 @property(nonatomic, strong) NSMenuItem *messageBlockItem;
@@ -163,6 +166,8 @@ static NSString *WCRRecallNotifyTargetLabel(void) {
 - (BOOL)syncMessageRepeat:(NSError **)error;
 /// 多选突破跟随偏好改写条数上限和转发校验。关闭时恢复原来的 100 条。
 - (BOOL)syncMultiSelectLimit:(NSError **)error;
+/// 转发突破上限跟随偏好改写转发弹窗会话多选上限。关闭时恢复原来的 9 个聊天。
+- (BOOL)syncForwardLimit:(NSError **)error;
 /// 禁用消息折叠跟随偏好改掉长消息截断。关闭时恢复「…更多」。
 - (BOOL)syncMessageFold:(NSError **)error;
 /// 朋友圈评论复读跟随偏好安装评论菜单 Hook。关闭时卸掉。
@@ -660,6 +665,11 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     return stored ? [stored boolValue] : NO;
 }
 
+- (BOOL)forwardLimitEnabled {
+    id stored = [[NSUserDefaults standardUserDefaults] objectForKey:kWCRDefaultsKeyForwardLimitEnabled];
+    return stored ? [stored boolValue] : NO;
+}
+
 - (BOOL)messageNoFoldEnabled {
     id stored = [[NSUserDefaults standardUserDefaults] objectForKey:kWCRDefaultsKeyMessageNoFoldEnabled];
     return stored ? [stored boolValue] : NO;
@@ -733,6 +743,10 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kWCRDefaultsKeyMultiSelectLimitEnabled];
 }
 
+- (void)setForwardLimitEnabled:(BOOL)enabled {
+    [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kWCRDefaultsKeyForwardLimitEnabled];
+}
+
 - (void)setMessageNoFoldEnabled:(BOOL)enabled {
     [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kWCRDefaultsKeyMessageNoFoldEnabled];
 }
@@ -789,6 +803,11 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
 - (BOOL)currentProfileSupportsMultiSelectLimit {
     NSError *error = nil;
     return WCRMultiSelectLimitSupportsProfile(WCRCurrentProcessProfile(&error));
+}
+
+- (BOOL)currentProfileSupportsForwardLimit {
+    NSError *error = nil;
+    return WCRForwardLimitSupportsProfile(WCRCurrentProcessProfile(&error));
 }
 
 - (BOOL)currentProfileSupportsMessageFold {
@@ -1006,6 +1025,23 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
         return NO;
     }
     return WCRMultiSelectLimitInstall(profile, error);
+}
+
+/// 转发突破上限打开时把转发弹窗的会话多选上限从 9 改成 0（不设上限）；关闭时写回原指令。
+/// 启动早期 wechat.dylib 还没映射时保留偏好，由启动重试补装。
+/// 已经打开的转发窗口仍拿着旧的 9，关闭重开后生效。
+- (BOOL)syncForwardLimit:(NSError **)error {
+    if (![self forwardLimitEnabled]) {
+        return WCRForwardLimitUninstall(error);
+    }
+    if (WCRForwardLimitIsInstalled()) return YES;
+    NSError *profileError = nil;
+    const WCRPatchProfile *profile = WCRCurrentProcessProfile(&profileError);
+    if (!profile) {
+        if (error) *error = profileError;
+        return NO;
+    }
+    return WCRForwardLimitInstall(profile, error);
 }
 
 /// 禁用消息折叠打开时，长消息不再截成前几个字加「…更多」；关闭时写回原跳转。
@@ -1424,6 +1460,9 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     self.multiSelectLimitItem = [self persistentMenuItemWithTitle:@"多选突破上限"
                                                            action:@selector(toggleMultiSelectLimit:)
                                                              menu:submenu];
+    self.forwardLimitItem = [self persistentMenuItemWithTitle:@"转发突破上限"
+                                                       action:@selector(toggleForwardLimit:)
+                                                         menu:submenu];
     self.messageFoldItem = [self persistentMenuItemWithTitle:@"禁用消息折叠"
                                                       action:@selector(toggleMessageFold:)
                                                         menu:submenu];
@@ -2167,6 +2206,13 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     self.multiSelectLimitItem.toolTip = supportsMultiSelect
         ? @"可以选择并转发超过 100 条。提示和条数判断不再读对象里旧的 100。"
         : @"当前微信版本还不支持多选突破 100 条";
+    BOOL supportsForwardLimit = [self currentProfileSupportsForwardLimit];
+    self.forwardLimitItem.state = (supportsForwardLimit && [self forwardLimitEnabled])
+        ? NSControlStateValueOn : NSControlStateValueOff;
+    self.forwardLimitItem.enabled = supportsForwardLimit;
+    self.forwardLimitItem.toolTip = supportsForwardLimit
+        ? @"转发选择会话不设上限，不再停在 9 个聊天。重新打开转发窗口后生效。"
+        : @"当前微信版本还不支持转发突破上限";
     BOOL supportsMessageFold = [self currentProfileSupportsMessageFold];
     BOOL messageFoldOn = [self messageNoFoldEnabled];
     self.messageFoldItem.state = messageFoldOn
@@ -2705,6 +2751,27 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     os_log_info(WCRLog(), "multi-select limit changed enabled=%{public}d", enable ? 1 : 0);
 }
 
+- (void)toggleForwardLimit:(NSMenuItem *)sender {
+    BOOL enable = !WCRMenuItemChecked(sender);
+    [self setForwardLimitEnabled:enable];
+    NSError *error = nil;
+    BOOL ok = [self syncForwardLimit:&error];
+    if (!ok) {
+        NSString *message = error.localizedDescription ?: @"";
+        BOOL pending = [message containsString:@"尚未加载"];
+        if (enable && !pending) {
+            [self setForwardLimitEnabled:NO];
+            [self syncForwardLimit:nil];
+            [self showFailureTitle:@"无法开启转发突破上限" error:error];
+        } else if (!enable) {
+            [self setForwardLimitEnabled:YES];
+            [self showFailureTitle:@"无法关闭转发突破上限" error:error];
+        }
+    }
+    [self refreshState];
+    os_log_info(WCRLog(), "forward limit changed enabled=%{public}d", enable ? 1 : 0);
+}
+
 - (void)toggleMessageFold:(NSMenuItem *)sender {
     BOOL enable = !WCRMenuItemChecked(sender);
     [self setMessageNoFoldEnabled:enable];
@@ -3165,6 +3232,8 @@ static BOOL WCRApplyStartupMode(NSError **error) {
     [gMenuController syncMessageRepeat:nil];
     // 多选突破默认关闭；开启后把 100 条上限和转发校验改掉。失败不清偏好。
     [gMenuController syncMultiSelectLimit:nil];
+    // 转发突破上限默认关闭；开启后转发选择会话不再停在 9 个。失败不清偏好。
+    [gMenuController syncForwardLimit:nil];
     // 禁用消息折叠默认关闭；开启后长消息不再截成「…更多」。失败不清偏好。
     [gMenuController syncMessageFold:nil];
     // 朋友圈评论复读默认关闭；开启后安装评论菜单 Hook。失败不清偏好。

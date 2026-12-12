@@ -140,6 +140,16 @@ typedef struct {
     uint64_t multiSelectReachGateAddress;
     uint32_t multiSelectReachGateWindow[6];
 
+    /// 转发弹窗的会话多选上限（默认 9 个聊天）。两处都非 0 才支持，缺一处开关置灰。
+    /// 转发主入口与子选择页在填充 SessionPickerConfig.maxSelectCount 时使用 mov wR, #9；
+    /// 选择器内部对该字段为 0 时直接 cbz 跳过上限判断（即不设上限）。
+    /// 270690 紧跟 csinc w9, w9, wzr, eq，把 mov #9 改成 mov #0 后多选为 0、单选仍保持 1。
+    /// 0 表示这一构建还没核实，不能猜。
+    uint64_t forwardLimitPrimaryAddress;
+    uint32_t forwardLimitPrimaryWindow[4];
+    uint64_t forwardLimitSecondaryAddress;
+    uint32_t forwardLimitSecondaryWindow[4];
+
     /// 语音视图模型构造。270351: 0x78e98c。x0 是 ChatVoiceItemViewModel，
     /// 4 个参数，返回 x0。前 16 字节能搬走，但单独不唯一，所以核对 44 字节。
     /// 第 11 条是 bl，留在原地。0 表示这一构建还没核实。

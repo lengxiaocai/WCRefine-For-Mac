@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.8 - 2026-12-12
+
+- 新增多选转发突破 9 条上限
+
 ## 1.0.7 - 2026-12-12
 
 - 兼容最新版微信 [4.2.1.98（270690）](https://dldir1v6.qq.com/weixin/Universal/Mac/WeChatMac_4.2.1.dmg)

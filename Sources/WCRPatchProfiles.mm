@@ -82,6 +82,12 @@ const WCRPatchProfile kProfiles[] = {
         // IsNeedFilterMessage：ReceiveAddMsgList 在写库/刷新会话前调用。
         .messageFilterAddress = 0x31A1204,
         .messageFilterPrologue = {0xD10783FF, 0xA91A6FFC, 0xA91B57F6, 0xA91C4FF4},
+        // 转发弹窗主入口 0x186dbac（mov w8,#9; str w8,[sp,#0x1f0]）与子选择页 0x1843474
+        // （mov w9,#9; str w9,[sp,#0x220]）。两处 16 字节窗口在 arm64 切片里均唯一。
+        .forwardLimitPrimaryAddress = 0x186dbac,
+        .forwardLimitPrimaryWindow = {0x52800128, 0xB901F3E8, 0x7940A288, 0x79052FE8},
+        .forwardLimitSecondaryAddress = 0x1843474,
+        .forwardLimitSecondaryWindow = {0x52800129, 0xB90223E9, 0x390B1BE8, 0x910426A9},
     },
     {
         .shortVersion = "4.2.0",
@@ -159,6 +165,11 @@ const WCRPatchProfile kProfiles[] = {
         .multiSelectReachGateAddress = 0x9459cc,
         .multiSelectReachGateWindow = {
             0xF9400008, 0xF9406108, 0xAA0003F3, 0xD63F0100, 0x7101901F, 0x540004AB},
+        // 转发弹窗主入口 0x18c4440 与子选择页 0x1899970，窗口在 arm64 切片里均唯一。
+        .forwardLimitPrimaryAddress = 0x18c4440,
+        .forwardLimitPrimaryWindow = {0x52800128, 0xB901F3E8, 0x7940A288, 0x79052FE8},
+        .forwardLimitSecondaryAddress = 0x1899970,
+        .forwardLimitSecondaryWindow = {0x52800129, 0xB90223E9, 0x390B1BE8, 0x910426A9},
         // ChatVoiceItemViewModel 构造 0x78e98c。前 16 字节出现多次，44 字节只命中这一处。
         // 第 11 条是 bl，钩子只搬走前 4 条。
         .voiceAutoTextSetStateAddress = 0x78e98c,
@@ -519,6 +530,12 @@ const WCRPatchProfile kProfiles[] = {
         .multiSelectReachGateAddress = 0x86d848,
         .multiSelectReachGateWindow = {
             0xAA0003F3, 0xF9400008, 0xF9406508, 0xD63F0100, 0x7101901F, 0x5400040B},
+        // 转发弹窗主入口 0x16b6db0 与子选择页 0x16813c4：mov w9,#9 后紧跟 csinc w9,w9,wzr,eq，
+        // 改成 mov w9,#0 后多选转发写 0（cbz 跳过上限，不设上限），单选模式仍写 1。两处窗口均唯一。
+        .forwardLimitPrimaryAddress = 0x16b6db0,
+        .forwardLimitPrimaryWindow = {0x52800129, 0x1A9F0529, 0xB901F3E9, 0x390AA3E8},
+        .forwardLimitSecondaryAddress = 0x16813c4,
+        .forwardLimitSecondaryWindow = {0x52800129, 0x1A9F0529, 0xB90223E9, 0x390B63F8},
         // ChatVoiceItemViewModel 构造，嵌入的 MessageData 仍在 +0x130。
         .voiceAutoTextSetStateAddress = 0x69cc40,
         .voiceAutoTextSetStateWindow = {
