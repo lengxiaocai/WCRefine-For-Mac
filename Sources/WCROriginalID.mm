@@ -1,4 +1,5 @@
 #import "WCROriginalID.h"
+#import "WCRGroupName.h"
 
 #import <Foundation/Foundation.h>
 #import <mach/mach.h>
@@ -98,7 +99,14 @@ bool ReadLibcppStringAt(const void *object, std::string &out) {
 }
 
 bool IsIDCharset(const std::string &value) {
-    for (unsigned char c : value) {
+    const std::string imSuffix = "@im.chatroom";
+    size_t limit = value.size();
+    if (value.size() > imSuffix.size() &&
+        value.compare(value.size() - imSuffix.size(), imSuffix.size(), imSuffix) == 0) {
+        limit = value.size() - imSuffix.size();
+    }
+    for (size_t i = 0; i < limit; ++i) {
+        unsigned char c = static_cast<unsigned char>(value[i]);
         if (!(isalnum(c) || c == '_' || c == '-' || c == '@')) return false;
     }
     return true;
@@ -112,7 +120,7 @@ std::string KindForValue(const std::string &value) {
         size_t n = strlen(suffix);
         return value.size() >= n && value.compare(value.size() - n, n, suffix) == 0;
     };
-    if (endsWith("@chatroom")) return "群";
+    if (endsWith("@chatroom") || endsWith("@im.chatroom")) return "群";
     if (startsWith("gh_")) return "公众号";
     if (endsWith("@openim")) return "企业微信";
     return "用户";
@@ -219,15 +227,21 @@ void WCRObserveMessageObject(const void *object) {
     }
 
     auto endsWithChatroom = [](const std::string &value) {
-        const char *suffix = "@chatroom";
-        size_t n = strlen(suffix);
-        return value.size() >= n && value.compare(value.size() - n, n, suffix) == 0;
+        auto hasSuffix = [&value](const char *suffix) {
+            size_t n = strlen(suffix);
+            return value.size() >= n && value.compare(value.size() - n, n, suffix) == 0;
+        };
+        return hasSuffix("@chatroom") || hasSuffix("@im.chatroom");
     };
     bool fromIsGroup = endsWithChatroom(fromUsr);
     bool toIsGroup = endsWithChatroom(toUsr);
     if (fromIsGroup != toIsGroup) {
         // 群消息：群 ID 即会话；另一端是自己的 wxid，顺手学习（后续私聊用）。
-        RecordSession(fromIsGroup ? fromUsr : toUsr, "群");
+        const std::string &groupID = fromIsGroup ? fromUsr : toUsr;
+        RecordSession(groupID, "群");
+        // 群名依赖微信线程局部存储(TLS)里的库上下文，只在微信自己的调用栈有效。
+        NSString *groupSession = [NSString stringWithUTF8String:groupID.c_str()];
+        WCRGroupNameLearn(groupSession);
         const std::string &other = fromIsGroup ? toUsr : fromUsr;
         if (!other.empty() && !endsWithChatroom(other)) {
             std::lock_guard<std::mutex> lock(gMutex);
@@ -275,6 +289,8 @@ extern "C" void WCROriginalIDNoteSelectedUsername(const void *username) {
         if (!ReadLibcppStringAt(username, value)) return;
         if (value.empty() || value.size() > kMaxValueBytes || !IsIDCharset(value)) return;
         TouchFront(value, KindForValue(value));
+        NSString *session = [NSString stringWithUTF8String:value.c_str()];
+        WCRGroupNameLearn(session);
         WCRPostFrontChanged();
     } @catch (...) {
     }

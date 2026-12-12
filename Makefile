@@ -18,9 +18,11 @@ PLUGIN_SOURCES := Sources/WCRefineMac.mm Sources/WCRPatchProfiles.mm \
 	Sources/WCRContactName.mm \
 	Sources/WCRConfigStore.mm Sources/WCRContactPicker.mm \
 	Sources/WCRSessionSelect.mm Sources/WCRRecallNotify.mm \
-	Sources/WCRMultiSelectLimit.mm Sources/WCROtherApps.mm
+	Sources/WCRMultiSelectLimit.mm Sources/WCRMessageFold.mm Sources/WCROtherApps.mm \
+	Sources/WCRGroupName.mm
 CLI_SOURCES := Tools/wcrefine-check.m Sources/WCRPatchProfiles.mm Sources/WCRCodePatch.mm
 APP_SOURCES := Sources/WCRefineForMacApp.mm Sources/WCRInstaller.mm \
+	Sources/WCRLeftover.mm \
 	Sources/WCRMachOInjector.mm Sources/WCRPatchProfiles.mm Sources/WCRCodePatch.mm
 APP_BUNDLE := $(BUILD_DIR)/WCRefine-for-Mac.app
 APP_BINARY := $(APP_BUNDLE)/Contents/MacOS/WCRefine-for-Mac
@@ -49,7 +51,7 @@ $(PET_STAGE)/pet.js: $(PET_JS) Resources/kimi-pet/index.html
 	cp Resources/kimi-pet/index.html $(PET_STAGE)/index.html
 	cp "$(PET_JS)" $(PET_STAGE)/pet.js
 
-$(BUILD_DIR)/WCRefineMac.dylib: $(PLUGIN_SOURCES) Sources/WCRPatchProfiles.h Sources/WCRRecallTip.h Sources/WCRCodePatch.h Sources/WCROriginalID.h Sources/WCRVoiceForward.h Sources/WCRVoiceAutoText.h Sources/WCRAvatarRound.h Sources/WCRMessageRepeat.h Sources/WCRCommentRepeat.h Sources/WCRMessageBlock.h Sources/WCRMessageCapture.h Sources/WCRGroupLeaveMonitor.h Sources/WCRFloatingID.h Sources/WCRScreenCapture.h Sources/WCRAutoUpdate.h Sources/WCRContactName.h Sources/WCRConfigStore.h Sources/WCRContactPicker.h Sources/WCRSessionSelect.h Sources/WCRRecallNotify.h Sources/WCRMultiSelectLimit.h Sources/WCROtherApps.h $(PET_STAGE)/pet.js
+$(BUILD_DIR)/WCRefineMac.dylib: $(PLUGIN_SOURCES) Sources/WCRPatchProfiles.h Sources/WCRRecallTip.h Sources/WCRCodePatch.h Sources/WCROriginalID.h Sources/WCRVoiceForward.h Sources/WCRVoiceAutoText.h Sources/WCRAvatarRound.h Sources/WCRMessageRepeat.h Sources/WCRCommentRepeat.h Sources/WCRMessageBlock.h Sources/WCRMessageCapture.h Sources/WCRGroupLeaveMonitor.h Sources/WCRFloatingID.h Sources/WCRScreenCapture.h Sources/WCRAutoUpdate.h Sources/WCRContactName.h Sources/WCRConfigStore.h Sources/WCRContactPicker.h Sources/WCRSessionSelect.h Sources/WCRRecallNotify.h Sources/WCRMultiSelectLimit.h Sources/WCRMessageFold.h Sources/WCRGroupName.h Sources/WCROtherApps.h $(PET_STAGE)/pet.js
 	@mkdir -p $(BUILD_DIR)
 	$(CXX) $(OBJC_FLAGS) -dynamiclib \
 		-install_name @rpath/WCRefineMac.dylib \
@@ -61,7 +63,8 @@ $(BUILD_DIR)/wcrefine-check: $(CLI_SOURCES) Sources/WCRPatchProfiles.h
 	@mkdir -p $(BUILD_DIR)
 	$(CXX) $(OBJC_FLAGS) -x objective-c++ -framework Foundation -o $@ $(CLI_SOURCES)
 
-$(APP_BINARY): $(APP_SOURCES) Sources/WCRInstaller.h Sources/WCRMachOInjector.h \
+$(APP_BINARY): $(APP_SOURCES) Sources/WCRInstaller.h Sources/WCRLeftover.h \
+		Sources/WCRMachOInjector.h \
 		Sources/WCRPatchProfiles.h Sources/WCRCodePatch.h Resources/Info.plist
 	@mkdir -p $(APP_BUNDLE)/Contents/MacOS $(APP_BUNDLE)/Contents/Resources
 	$(CXX) $(OBJC_FLAGS) -framework Cocoa -framework Foundation \
@@ -90,7 +93,7 @@ dist: all
 	@mkdir -p dist
 	COPYFILE_DISABLE=1 tar -czf "$(DIST_SOURCE)" \
 		--exclude='./build' --exclude='./private' --exclude='./dist' --exclude='./.git' \
-		--exclude='.DS_Store' --exclude='__pycache__' --exclude='*.pyc' .
+		--exclude='./.workbuddy-ai' --exclude='.DS_Store' --exclude='__pycache__' --exclude='*.pyc' .
 	ditto -c -k --norsrc --noextattr --keepParent $(APP_BUNDLE) "$(DIST_APP)"
 	@tmp=$$(mktemp -d "$(TMPDIR)/wcrefine-dist.XXXXXX"); \
 		unzip -q "$(DIST_APP)" -d "$$tmp" && \

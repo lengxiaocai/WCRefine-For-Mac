@@ -22,10 +22,12 @@
 // x0 是视图模型，4 个参数，返回 x0。返回后 MessageData 嵌在 +0x130，不是指针。
 // 270351 虚表 0xa002468。其它构建用 profile 里的 messageDataVtableAddress。
 // 类型 +8，发送者 +0x10，接收者 +0x28，真正发送者 +0x40，服务器 id +0x90。
-// 官方「转文字」是 sub_7954DC(视图模型, 1)。菜单用 +0x100 的最低位决定传 0 还是 1，
+// 官方「转文字」是点击函数(视图模型, 1)。菜单用 +0x100 的最低位决定传 0 还是 1，
 // 但 operator new 不会把这一位清零，所以这里不读它，固定传 1。
 // 读不到消息时，私聊或群聊任一打开就转。读不到自己的 wxid 时不拦截。
 // 录音条 SetState 0x93ce38 不是收到语音的路径，不要再钩。
+// 270604 的点击是 0x68f070。0x68fa34 只是另一条槽，返回值一直是
+// 0x100000000000，调用它不会转出文字。
 
 NSString *const kWCRVoiceAutoTextPrivateEnabledKey = @"WCRefineMacVoiceAutoTextPrivateEnabled";
 NSString *const kWCRVoiceAutoTextGroupEnabledKey = @"WCRefineMacVoiceAutoTextGroupEnabled";
@@ -46,6 +48,7 @@ constexpr uintptr_t kPointerMask = 0x0000FFFFFFFFFFFFULL;
 constexpr uint32_t kVoiceWireType = 34;
 constexpr int kSeenCap = 256;
 constexpr int kCallLogCap = 80;
+constexpr int kMaxAttempts = 3;
 
 std::atomic_bool gInstalled(false);
 uint8_t gSavedEntry[kPatchBytes] = {};
@@ -63,6 +66,7 @@ std::mutex gSeenMutex;
 struct SeenVoice {
     uint64_t serverID = 0;
     void *viewModel = nullptr;
+    int attempts = 0;
 };
 std::vector<SeenVoice> gSeen;
 thread_local int gDepth = 0;
@@ -78,9 +82,10 @@ bool PrefOn(NSString *key) {
     return stored ? [stored boolValue] : NO;
 }
 
-// 临时诊断：沙盒里 Data/tmp/wcr-voice-auto.log。确认收到语音会进这里之后再删。
+// 诊断日志默认关闭，需要排查时定义 WCR_VOICE_AUTO_DEBUG 再输出到沙盒 tmp。
 void VoiceLog(const char *step, const void *bubble, uint32_t state, uint64_t mode,
               uint64_t progress, const char *detail) {
+#ifdef WCR_VOICE_AUTO_DEBUG
     @autoreleasepool {
         static NSString *path;
         static dispatch_once_t once;
@@ -112,6 +117,14 @@ void VoiceLog(const char *step, const void *bubble, uint32_t state, uint64_t mod
         }
         [handle closeFile];
     }
+#else
+    (void)step;
+    (void)bubble;
+    (void)state;
+    (void)mode;
+    (void)progress;
+    (void)detail;
+#endif
 }
 
 const char *Tail(const std::string &value, char *out, size_t outSize) {
@@ -280,22 +293,27 @@ bool ShouldTranscribe(const VoiceMessage &message) {
     return message.from != self && message.realSender != self;
 }
 
-// 同一条语音滚出再滚回来会新建视图模型。服务器 id 相同就不再转一次。
-// id 为 0 时只能记住这次的对象指针。
-bool Claim(uint64_t serverID, void *viewModel) {
+// 同一条语音滚出再滚回来会新建视图模型。同一个视图模型只调用一次。
+// 同一个服务器 id 最多调用 kMaxAttempts 次。
+bool BeginAttempt(uint64_t serverID, void *viewModel, int *attempt) {
     std::lock_guard<std::mutex> lock(gSeenMutex);
-    for (const SeenVoice &item : gSeen) {
-        if (serverID != 0) {
-            if (item.serverID == serverID) return false;
-        } else if (item.viewModel == viewModel) {
-            return false;
+    for (SeenVoice &item : gSeen) {
+        if (serverID != 0 && item.serverID == serverID) {
+            if (item.viewModel == viewModel || item.attempts >= kMaxAttempts) return false;
+            item.attempts += 1;
+            item.viewModel = viewModel;
+            if (attempt) *attempt = item.attempts;
+            return true;
         }
+        if (serverID == 0 && item.serverID == 0 && item.viewModel == viewModel) return false;
     }
     if (static_cast<int>(gSeen.size()) >= kSeenCap) gSeen.erase(gSeen.begin());
     SeenVoice item;
     item.serverID = serverID;
-    item.viewModel = serverID == 0 ? viewModel : nullptr;
+    item.viewModel = viewModel;
+    item.attempts = 1;
     gSeen.push_back(item);
+    if (attempt) *attempt = 1;
     return true;
 }
 
@@ -334,11 +352,12 @@ void TranscribeViewModel(void *viewModel) {
     }
 
     uint64_t serverID = matched ? message.serverID : 0;
-    if (!Claim(serverID, viewModel)) {
+    int attempt = 0;
+    if (!BeginAttempt(serverID, viewModel, &attempt)) {
         static int seenLogs = 0;
         if (seenLogs < 24) {
             seenLogs += 1;
-            char detail[64];
+            char detail[80];
             snprintf(detail, sizeof(detail), "seen server=%llu", (unsigned long long)serverID);
             VoiceLog("skip", viewModel, matched ? 1 : 0, serverID, 0, detail);
         }
@@ -352,11 +371,11 @@ void TranscribeViewModel(void *viewModel) {
         char detail[160];
         if (matched) {
             char fromTail[16];
-            snprintf(detail, sizeof(detail), "call matched=1 from=…%s server=%llu",
-                     Tail(message.from, fromTail, sizeof(fromTail)),
+            snprintf(detail, sizeof(detail), "call matched=1 attempt=%d from=…%s server=%llu",
+                     attempt, Tail(message.from, fromTail, sizeof(fromTail)),
                      (unsigned long long)message.serverID);
         } else {
-            snprintf(detail, sizeof(detail), "call matched=0");
+            snprintf(detail, sizeof(detail), "call matched=0 attempt=%d", attempt);
         }
         VoiceLog("call", viewModel, matched ? 1 : 0, serverID, 1, detail);
     }
@@ -381,9 +400,11 @@ void TranscribeViewModel(void *viewModel) {
         VoiceLog("throw", viewModel, matched ? 1 : 0, serverID, 0, "transcribe");
         return;
     }
-    char afterDetail[64];
-    snprintf(afterDetail, sizeof(afterDetail), "called result=%lld", (long long)result);
-    VoiceLog("called", viewModel, matched ? 1 : 0, serverID, 1, afterDetail);
+    char afterDetail[96];
+    snprintf(afterDetail, sizeof(afterDetail),
+             "called attempt=%d result=%lld",
+             attempt, (long long)result);
+    VoiceLog("called", viewModel, matched ? 1 : 0, serverID, 0, afterDetail);
 }
 
 extern "C" void WCRVoiceAutoTextNoteInstalled(void) {

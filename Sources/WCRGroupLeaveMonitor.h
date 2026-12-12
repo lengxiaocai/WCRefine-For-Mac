@@ -37,9 +37,9 @@ void WCRGroupLeaveOnMessage(const void *object);
 }
 #endif
 
-/// 聊天灰字的格式。变量：{name} 群昵称（有用户名时可点开资料页）
+/// 聊天灰字的格式。变量：{name} 群昵称
 /// {time} 逃离时间（yyyy-MM-dd HH:mm:ss）{wxid} {group}。
-/// 灰色气泡由微信渲染，不能改字体颜色。
+/// 这是居中的系统灰字，不是群里发出的聊天气泡。
 NSString *WCRGroupLeaveDefaultTemplate(void);
 NSString *WCRGroupLeaveStoredTemplate(void);
 /// nil、空串或超长时恢复默认格式。

@@ -14,13 +14,9 @@
 #include <mutex>
 #include <string>
 
-// 消息终结器约定（270135 0x4CBC3AC / 270115 0x4B573B8）：
-//   x0 = 消息对象
-//   对象内偏移：+0x0C 消息类型(u32)、+0xF8 服务器消息 ID、+0x130 正文(libc++ string)
-//   入口前 4 条指令含一条 b.eq（PC 相对），跳板里必须重编码，不能整块拷贝。
-constexpr uint64_t kObjTypeOffset = 0x0C;
-constexpr uint64_t kObjServerIDOffset = 0xF8;
-constexpr uint64_t kObjContentOffset = 0x130;
+// 消息终结器约定：x0 = 消息对象。字段偏移来自构建 profile。
+// 入口前 4 条指令可能含 B.cond / CBZ / TBZ 一类 PC 相对跳转，
+// 跳板里必须重编码，不能整块拷贝。
 constexpr size_t kTrampBytes = 48;
 constexpr size_t kMaxCapturedMessages = 1024;
 
@@ -42,6 +38,9 @@ struct CapturedMessage {
 std::mutex gMutex;
 std::map<uint64_t, CapturedMessage> gCaptured;
 uint64_t gCreateTimeSecOffset = 0;
+uint64_t gTypeOffset = 0;
+uint64_t gServerIDOffset = 0;
+uint64_t gContentOffset = 0;
 
 std::atomic<WCRMessageCaptureObjectObserver> gObjectObserver{nullptr};
 
@@ -119,12 +118,13 @@ extern "C" void WCRMessageCaptureCapturePoint(void *object) {
             const auto *base = reinterpret_cast<const uint8_t *>(object);
             uint32_t type = 0;
             uint64_t serverID = 0;
-            if (!IsAddressRangeReadable(base + kObjTypeOffset, sizeof(type)) ||
-                !IsAddressRangeReadable(base + kObjServerIDOffset, sizeof(serverID))) {
+            if (gTypeOffset == 0 || gServerIDOffset == 0 ||
+                !IsAddressRangeReadable(base + gTypeOffset, sizeof(type)) ||
+                !IsAddressRangeReadable(base + gServerIDOffset, sizeof(serverID))) {
                 return;
             }
-            memcpy(&type, base + kObjTypeOffset, sizeof(type));
-            memcpy(&serverID, base + kObjServerIDOffset, sizeof(serverID));
+            memcpy(&type, base + gTypeOffset, sizeof(type));
+            memcpy(&serverID, base + gServerIDOffset, sizeof(serverID));
             if (serverID == 0) return;
 
             const uint64_t generation = gCaptureGeneration.load(std::memory_order_relaxed);
@@ -132,8 +132,9 @@ extern "C" void WCRMessageCaptureCapturePoint(void *object) {
             std::string content;
             uint32_t createTimeSec = 0;
             if (captureContent) {
-                if (IsAddressRangeReadable(base + kObjContentOffset, 24)) {
-                    ReadLibcppStringAt(base + kObjContentOffset, content);
+                if (gContentOffset != 0 &&
+                    IsAddressRangeReadable(base + gContentOffset, 24)) {
+                    ReadLibcppStringAt(base + gContentOffset, content);
                 }
                 if (content.size() > 4096) content.resize(4096);
                 if (gCreateTimeSecOffset != 0 &&
@@ -174,7 +175,7 @@ extern "C" { void *gCaptureTrampolineTarget = nullptr; }
 
 // 裸函数桩：被入口补丁（ldr x16/br x16）跳入。保存 x0-x18/x29/x30 →
 // 调用捕获点（x0 原样作为参数）→ 恢复全部寄存器 → 跳到跳板执行原
-// prologue 语义。NZCV 无需保存：跳板里的 cmp/ccmp 在 b.eq 前会重建标志位。
+// prologue 语义。NZCV 一并保存：入口分支可能依赖调用前的标志位。
 __attribute__((naked)) static void WCRCaptureStub(void) {
     __asm__ volatile(
         "stp x29, x30, [sp, #-0xB0]!\n"
@@ -188,6 +189,8 @@ __attribute__((naked)) static void WCRCaptureStub(void) {
         "stp x14, x15, [sp, #0x80]\n"
         "stp x16, x17, [sp, #0x90]\n"
         "str x18, [sp, #0xA0]\n"
+        "mrs x18, nzcv\n"
+        "str x18, [sp, #0xA8]\n"
         "bl _WCRMessageCaptureCapturePoint\n"
         "ldp x0, x1, [sp, #0x10]\n"
         "ldp x2, x3, [sp, #0x20]\n"
@@ -198,6 +201,8 @@ __attribute__((naked)) static void WCRCaptureStub(void) {
         "ldp x12, x13, [sp, #0x70]\n"
         "ldp x14, x15, [sp, #0x80]\n"
         "ldp x16, x17, [sp, #0x90]\n"
+        "ldr x18, [sp, #0xA8]\n"
+        "msr nzcv, x18\n"
         "ldr x18, [sp, #0xA0]\n"
         "ldp x29, x30, [sp], #0xB0\n"
         "adrp x16, _gCaptureTrampolineTarget@PAGE\n"
@@ -220,41 +225,122 @@ void Put64(uint8_t *out, size_t offset, uint64_t value) {
 constexpr uint32_t kLdrX17Pc8 = 0x58000051u;  // ldr x17, [pc, #8]
 constexpr uint32_t kBrX17 = 0xD61F0220u;      // br x17
 
-// 重编码 b.eq：imm19 相对当前指令，指向 entry + continueOffset。
-uint32_t EncodeBEq(int64_t byteOffset) {
-    const int64_t words = byteOffset / 4;
-    return 0x54000000u | ((static_cast<uint32_t>(words) & 0x7FFFF) << 5) | 0x0u;  // cond=EQ
+enum class BranchKind {
+    None,
+    BCond,
+    CompareAndBranch,
+    TestAndBranch,
+    Unconditional,
+};
+
+BranchKind BranchKindOf(uint32_t insn, int *immBits) {
+    if ((insn & 0xFF000010u) == 0x54000000u) {
+        if (immBits) *immBits = 19;
+        return BranchKind::BCond;
+    }
+    if ((insn & 0x7E000000u) == 0x34000000u) {
+        if (immBits) *immBits = 19;
+        return BranchKind::CompareAndBranch;
+    }
+    if ((insn & 0x7E000000u) == 0x36000000u) {
+        if (immBits) *immBits = 14;
+        return BranchKind::TestAndBranch;
+    }
+    if ((insn & 0x7C000000u) == 0x14000000u) {
+        if (immBits) *immBits = 26;
+        return BranchKind::Unconditional;
+    }
+    return BranchKind::None;
+}
+
+bool IsPcRelativeNonBranch(uint32_t insn) {
+    if ((insn & 0x1F000000u) == 0x10000000u) return true;  // ADR / ADRP
+    return (insn & 0x3B000000u) == 0x18000000u;            // LDR literal
+}
+
+int64_t SignExtend(uint64_t value, int bits) {
+    const uint64_t sign = 1ULL << (bits - 1);
+    return static_cast<int64_t>((value ^ sign) - sign);
+}
+
+uint32_t ReencodeBranch(uint32_t insn, BranchKind kind, int64_t byteOffset) {
+    const uint32_t words = static_cast<uint32_t>(byteOffset / 4);
+    switch (kind) {
+        case BranchKind::BCond:
+        case BranchKind::CompareAndBranch:
+            return (insn & ~(0x7FFFFu << 5)) | ((words & 0x7FFFFu) << 5);
+        case BranchKind::TestAndBranch:
+            return (insn & ~(0x3FFFu << 5)) | ((words & 0x3FFFu) << 5);
+        case BranchKind::Unconditional:
+            return (insn & 0xFC000000u) | (words & 0x03FFFFFFu);
+        case BranchKind::None:
+            return insn;
+    }
+    return insn;
 }
 
 // 跳板布局（48 字节）：
-//   [0x00] ldrb w8,[x0,#typeOff]        ← 原 insn1（非 PC 相对，直接拷贝）
-//   [0x04] cmp  w8,#1                   ← 原 insn2
-//   [0x08] ccmp w1,#0,#0,eq             ← 原 insn3
-//   [0x0C] b.eq +0x14 → [0x20]          ← 原 insn4 重编码（内部短跳）
-//   [0x10] ldr x17,[pc,#8] / br x17     → 回到 entry+0x10（原函数继续）
-//   [0x18] <entry+0x10>
-//   [0x20] ldr x17,[pc,#8] / br x17     → 原 b.eq 的目标（早退 ret 路径）
-//   [0x28] <entry 的 b.eq 目标>
+//   [0x00..0x0C] 原 4 条序言。PC 相对跳转就地重编码，目标指向 [0x20]。
+//   [0x10] ldr x17,[pc,#8] / br x17     → 入口补丁之后（原函数继续）
+//   [0x18] <continuation runtime address>
+//   [0x20] ldr x17,[pc,#8] / br x17     → 原跳转目标（早退或其它分支）
+//   [0x28] <branch target>
+// messageFinalizerContinuation 是镜像虚拟地址。这里必须换成
+// entryAddress 同一基址上的运行时地址，否则 br x17 会跳到未加 slide 的低地址。
 BOOL BuildTrampoline(uint64_t entryAddress,
+                     const WCRPatchProfile *profile,
                      uint8_t *trampolineOut,
                      size_t trampolineCap,
                      NSError **error) {
-    if (!trampolineOut || trampolineCap < kTrampBytes) {
+    if (!profile || !trampolineOut || trampolineCap < kTrampBytes) {
         if (error) *error = CaptureError(@"跳板缓冲区不足");
         return NO;
     }
     uint8_t *t = trampolineOut;
-    Put32(t, 0x00, 0x39496008u);      // ldrb w8, [x0, #0x258]
-    Put32(t, 0x04, 0x7100051Fu);      // cmp w8, #1
-    Put32(t, 0x08, 0x7A400820u);      // ccmp w1, #0, #0, eq
-    Put32(t, 0x0C, EncodeBEq(0x14));  // b.eq → 0x20
+    bool sawBranch = false;
+    uint64_t branchTarget = 0;
+    for (size_t index = 0; index < 4; ++index) {
+        uint32_t insn = profile->messageFinalizerPrologue[index];
+        const size_t slot = index * sizeof(uint32_t);
+        int immBits = 0;
+        BranchKind kind = BranchKindOf(insn, &immBits);
+        if (kind == BranchKind::None) {
+            if (IsPcRelativeNonBranch(insn)) {
+                if (error) *error = CaptureError(@"消息终结器序言含 PC 相对非跳转指令，拒绝安装");
+                return NO;
+            }
+            Put32(t, slot, insn);
+            continue;
+        }
+        if (sawBranch) {
+            if (error) *error = CaptureError(@"消息终结器序言含多条跳转，拒绝安装");
+            return NO;
+        }
+        sawBranch = true;
+        const uint64_t imm = (insn >> 5) &
+            (immBits == 26 ? 0x03FFFFFFULL : (immBits == 14 ? 0x3FFFULL : 0x7FFFFULL));
+        branchTarget = entryAddress + slot + static_cast<uint64_t>(SignExtend(imm, immBits) * 4);
+        Put32(t, slot, ReencodeBranch(insn, kind, static_cast<int64_t>(0x20 - slot)));
+    }
+    if (profile->messageFinalizerContinuation < profile->messageFinalizerAddress) {
+        if (error) *error = CaptureError(@"消息终结器续点在入口之前");
+        return NO;
+    }
+    // 入口补丁覆盖 16 字节。续点若落在这段里面（旧构建把 b.eq 自己的地址
+    // 记成续点，入口 +0xC），条件不成立时要落到补丁之后，不能跳回补丁中间。
+    uint64_t resumeDelta =
+        profile->messageFinalizerContinuation - profile->messageFinalizerAddress;
+    if (resumeDelta > 64) {
+        if (error) *error = CaptureError(@"消息终结器续点离入口过远");
+        return NO;
+    }
+    if (resumeDelta < 16) resumeDelta = 16;
     Put32(t, 0x10, kLdrX17Pc8);
     Put32(t, 0x14, kBrX17);
-    Put64(t, 0x18, entryAddress + 0x10);
+    Put64(t, 0x18, entryAddress + resumeDelta);
     Put32(t, 0x20, kLdrX17Pc8);
     Put32(t, 0x24, kBrX17);
-    // 原 b.eq（entry+0xC，imm19=0x1B）目标 = entry + 0xC + 0x6C = entry + 0x78
-    Put64(t, 0x28, entryAddress + 0x78);
+    Put64(t, 0x28, branchTarget);
     sys_icache_invalidate(t, kTrampBytes);
     return YES;
 }
@@ -310,7 +396,7 @@ BOOL WCRMessageCaptureInstall(const WCRPatchProfile *profile, NSError **error) {
         return NO;
     }
     if (!BuildTrampoline(
-            reinterpret_cast<uint64_t>(entry),
+            reinterpret_cast<uint64_t>(entry), profile,
             static_cast<uint8_t *>(trampoline), kTrampBytes, error)) {
         munmap(trampoline, kTrampBytes);
         return NO;
@@ -346,6 +432,9 @@ BOOL WCRMessageCaptureInstall(const WCRPatchProfile *profile, NSError **error) {
     }
 
     gCreateTimeSecOffset = profile->messageCreateTimeSecOffset;
+    gTypeOffset = profile->messageTypeOffset;
+    gServerIDOffset = profile->messageServerIDOffset;
+    gContentOffset = profile->messageContentOffset;
     gInstalled.store(true);
     return YES;
 }

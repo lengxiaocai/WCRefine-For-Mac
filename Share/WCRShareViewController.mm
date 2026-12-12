@@ -36,12 +36,40 @@
 }
 
 static NSString *WCRShareRealHome(void) {
+    NSString *fixed = NSProcessInfo.processInfo.environment[@"CFFIXED_USER_HOME"];
+    if ([fixed hasPrefix:@"/"]) return fixed;
     struct passwd *entry = getpwuid(getuid());
     if (entry && entry->pw_dir) {
         NSString *home = [NSString stringWithUTF8String:entry->pw_dir];
-        if (home.length > 0) return home;
+        if ([home hasPrefix:@"/"]) return home;
+    }
+    NSString *here = NSHomeDirectory();
+    NSRange marker = [here rangeOfString:@"/Library/Containers/"];
+    if (marker.location != NSNotFound && marker.location > 0) {
+        return [here substringToIndex:marker.location];
     }
     return nil;
+}
+
+static void WCRShareAppexWakeHost(NSString *home) {
+    NSURL *hostApp = [[NSWorkspace sharedWorkspace]
+        URLForApplicationWithBundleIdentifier:@"com.wcrefine.mac.sharehost"];
+    if (hostApp) {
+        NSWorkspaceOpenConfiguration *configuration = [NSWorkspaceOpenConfiguration configuration];
+        configuration.activates = NO;
+        configuration.addsToRecentItems = NO;
+        [[NSWorkspace sharedWorkspace] openApplicationAtURL:hostApp
+                                             configuration:configuration
+                                         completionHandler:^(NSRunningApplication *app, NSError *error) {
+            (void)app;
+            WCRShareAppexLog(home, error.localizedDescription ?: @"woke host");
+        }];
+        WCRShareAppexLog(home, @"wake host by bundle");
+        return;
+    }
+    NSURL *deliver = [NSURL URLWithString:@"wcrefine-share://deliver"];
+    BOOL opened = deliver && [[NSWorkspace sharedWorkspace] openURL:deliver];
+    WCRShareAppexLog(home, [NSString stringWithFormat:@"wake host by scheme opened=%d", opened ? 1 : 0]);
 }
 
 static NSString *WCRShareSafeName(NSString *suggested, NSUInteger index) {
@@ -295,8 +323,7 @@ static NSData *WCRShareMaterialize(id item) {
                                                               userInfo:@{NSLocalizedDescriptionKey : @"没能记下要交给哪个应用。"}]];
             return;
         }
-        NSURL *deliver = [NSURL URLWithString:@"wcrefine-share://deliver"];
-        if (deliver) [[NSWorkspace sharedWorkspace] openURL:deliver];
+        WCRShareAppexWakeHost(home);
         [context completeRequestReturningItems:@[] completionHandler:nil];
     });
 }

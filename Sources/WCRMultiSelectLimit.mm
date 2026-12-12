@@ -128,7 +128,10 @@ BOOL WCRMultiSelectLimitInstall(const WCRPatchProfile *profile, NSError **error)
         const uint32_t original = site.window[site.patchIndex];
         const bool forwardGate = site.address == profile->multiSelectForwardGateAddress;
         const bool reachGate = site.address == profile->multiSelectReachGateAddress;
-        bool wordOK = original == site.expected;
+        const bool movGate =
+            site.address == profile->multiSelectControllerAddress ||
+            site.address == profile->multiSelectTipAddress;
+        bool wordOK = false;
         uint32_t replacement = site.replacement;
         if (forwardGate || reachGate) {
             const uint32_t cond = original & 0xFu;
@@ -136,6 +139,13 @@ BOOL WCRMultiSelectLimitInstall(const WCRPatchProfile *profile, NSError **error)
             const uint32_t want = reachGate ? 0xBu : 0x3u;
             wordOK = (original & 0xFF000010u) == 0x54000000u && cond == want;
             replacement = 0x14000000u | imm19;
+        } else if (movGate) {
+            wordOK = original == kMovLimit100;
+        } else {
+            // 对象字段偏移可能随版本变（例如提示条数 0x200 → 0x210），
+            // 这里只要求是一条读 x19 的 ldr w8；完整窗口已逐字节核对。
+            wordOK = (original & 0xFFC00000u) == 0xB9400000u &&
+                     ((original >> 5) & 31) == 19 && (original & 31) == 8;
         }
         if (memcmp(entry, site.window, length) != 0 || !wordOK) {
             if (error) {

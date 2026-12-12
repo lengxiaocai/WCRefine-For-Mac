@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.7 - 2026-12-12
+
+- 兼容最新版微信 [4.2.1.98（270690）](https://dldir1v6.qq.com/weixin/Universal/Mac/WeChatMac_4.2.1.dmg)
+- 修复公众号页面点搜索闪退
+- 其他细节优化
+
+## 1.0.6 - 2026-12-07
+
+- 兼容微信 [4.2.1（270604）](https://dldir1v6.qq.com/weixin/Universal/Mac/WeChatMac_4.2.1.dmg)
+
 ## 1.0.5 - 2026-11-17
 
 修复：退群监控重复或多人退群闪退问题。

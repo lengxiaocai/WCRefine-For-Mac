@@ -2,6 +2,7 @@
 
 #import "WCROriginalID.h"
 #import "WCRContactName.h"
+#import "WCRGroupName.h"
 
 #import <Foundation/Foundation.h>
 #import <os/log.h>
@@ -117,6 +118,32 @@ static const NotifySites kNotifySites[] = {
         0x9d596e8,
         0,
     },
+    {
+        // 复制、析构、收件人、转发与复读同一批入口。转发服务是 0x3c30574
+        // 这条 ADRP+LDR+RET 读到的 0x8a1d330。复制和转发的序言与 270390
+        // 不同。转换函数仍不调用。
+        "270604",
+        0x414dbf4,
+        0x414eff4,
+        0x15e9448,
+        0x165b3c8,
+        0x862aac0,
+        0x8a1d330,
+        0,
+    },
+    {
+        // 270690（4.2.1.98）：复制 0x42630b0、析构 0x4264508、收件人 0x1648008、
+        // 转发 0x16b9da8 与复读同批入口；转发服务是 0x3d2f464 读到的 0x8d83860。
+        // MessageData 尾部 +0x2d8 后新增了字段，字符串槽位用 kStringOffsets270690。
+        "270690",
+        0x42630b0,
+        0x4264508,
+        0x1648008,
+        0x16b9da8,
+        0x897ffc8,
+        0x8d83860,
+        0,
+    },
 };
 
 static const NotifySites *gSites = nullptr;
@@ -139,6 +166,7 @@ constexpr size_t kMessageBodyOffset = 0xB8;
 constexpr size_t kMessageSourceIDOffset = 0x90;
 constexpr size_t kWrapTypeOffset = 0x0C;
 constexpr size_t kWrapServerIDOffset = 0xF8;
+constexpr size_t kWrapContentOffset = 0x130;
 constexpr size_t kMaxSnapshots = 48;
 constexpr size_t kMaxTemplateBytes = 1000;
 constexpr size_t kMaxNoticeBytes = 4000;
@@ -149,14 +177,47 @@ constexpr size_t kStringOffsets[] = {
     0x140, 0x158, 0x170, 0x188, 0x1A0, 0x1B8, 0x1E0, 0x1F8, 0x248, 0x260,
     0x278, 0x290, 0x2A8, 0x2C0, 0x2D8,
 };
+// 270690（4.2.1.98）的 MessageData 在 +0x2D8 插入了非字符串字段，尾部的两个
+// std::string 挪到 +0x2E0 和 +0x2F8，shared_ptr 控制块挪到 +0x320。
+constexpr size_t kStringOffsets270690[] = {
+    0x10, 0x28, 0x40, 0x58, 0x78, kMessageBodyOffset, 0xD0, 0x108, 0x120,
+    0x140, 0x158, 0x170, 0x188, 0x1A0, 0x1B8, 0x1E0, 0x1F8, 0x248, 0x260,
+    0x278, 0x290, 0x2A8, 0x2C0, 0x2E0, 0x2F8,
+};
 
 constexpr uint32_t kCopyPrologue[4] = {0xa9bd57f6, 0xa9014ff4, 0xa9027bfd, 0x910083fd};
 constexpr uint32_t kDestroyPrologue[4] = {0xa9be4ff4, 0xa9017bfd, 0x910043fd, 0xaa0003f3};
 constexpr uint32_t kAddRecipientPrologue[4] = {0xd10183ff, 0xa9025ff8, 0xa90357f6, 0xa9044ff4};
-// 270390 收件人多留了 0x10 栈，参数寄存器没变。
+// 270390 收件人多留了 0x10 栈，参数寄存器没变。270604 沿用这组序言。
 constexpr uint32_t kAddRecipientPrologue270390[4] = {0xd101c3ff, 0xa9035ff8, 0xa90457f6, 0xa9054ff4};
 constexpr uint32_t kForwardPrologue[4] = {0xd10643ff, 0xa9136ffc, 0xa91467fa, 0xa9155ff8};
+// 270604 转发栈帧是 0x1a0。入口与 270135 的 kForwardPrologue 不同。
+constexpr uint32_t kForwardPrologue270604[4] = {0xd10683ff, 0xa9146ffc, 0xa91567fa, 0xa9165ff8};
+// 270604 消息复制把 x20 直接接在 x19 后面入栈，不再用 270135 的 kCopyPrologue。
+constexpr uint32_t kCopyPrologue270604[4] = {0xa9be4ff4, 0xa9017bfd, 0x910043fd, 0xaa0103f4};
 constexpr uint32_t kConvertPrologue[4] = {0xd101c3ff, 0xa9035ff8, 0xa90457f6, 0xa9054ff4};
+
+bool Is421Build(const char *build) {
+    return build && (strcmp(build, "270604") == 0 || strcmp(build, "270690") == 0);
+}
+
+bool WideRecipient(const char *build) {
+    return build && (strcmp(build, "270390") == 0 || Is421Build(build));
+}
+
+const uint32_t *CopyPrologueFor(const char *build) {
+    if (Is421Build(build)) return kCopyPrologue270604;
+    return kCopyPrologue;
+}
+
+const uint32_t *AddPrologueFor(const char *build) {
+    return WideRecipient(build) ? kAddRecipientPrologue270390 : kAddRecipientPrologue;
+}
+
+const uint32_t *ForwardPrologueFor(const char *build) {
+    if (Is421Build(build)) return kForwardPrologue270604;
+    return kForwardPrologue;
+}
 
 struct WrapNestedSlot {
     size_t wrapOffset;
@@ -231,6 +292,9 @@ std::atomic<uintptr_t> gDestroy{0};
 std::atomic<uintptr_t> gAddRecipient{0};
 std::atomic<uintptr_t> gForward{0};
 std::atomic<uintptr_t> gConvert{0};
+std::atomic<size_t> gWrapTypeOffset{kWrapTypeOffset};
+std::atomic<size_t> gWrapServerIDOffset{kWrapServerIDOffset};
+std::atomic<size_t> gWrapContentOffset{kWrapContentOffset};
 std::atomic_bool gMaster{false};
 std::atomic_bool gNotifySelf{true};
 std::atomic_bool gNotifySession{false};
@@ -409,10 +473,13 @@ NSString *RenderNotice(NSString *templateString, NSString *name, NSString *timeT
                        NSString *content, NSString *wxid, NSString *session) {
     NSString *tpl = templateString.length ? templateString : WCRRecallNotifyDefaultTemplate();
     NSString *contentValue = content ?: @"";
-    if (contentValue.length == 0) {
+    NSString *group = WCRGroupNameTitle(session) ?: @"";
+    BOOL templateHasGroup = [tpl rangeOfString:@"{group}"].location != NSNotFound;
+    if (contentValue.length == 0 || group.length == 0) {
         NSMutableArray<NSString *> *kept = [NSMutableArray array];
         for (NSString *line in [tpl componentsSeparatedByString:@"\n"]) {
-            if ([line containsString:@"{content}"]) continue;
+            if (contentValue.length == 0 && [line containsString:@"{content}"]) continue;
+            if (group.length == 0 && [line containsString:@"{group}"]) continue;
             [kept addObject:line];
         }
         tpl = [kept componentsJoinedByString:@"\n"];
@@ -423,6 +490,7 @@ NSString *RenderNotice(NSString *templateString, NSString *name, NSString *timeT
         @"content": contentValue,
         @"wxid": wxid ?: @"",
         @"session": session ?: @"",
+        @"group": group,
     };
     NSMutableString *out = [NSMutableString string];
     NSUInteger cursor = 0;
@@ -462,13 +530,21 @@ NSString *RenderNotice(NSString *templateString, NSString *name, NSString *timeT
         }
         [lines addObject:line];
     }
+    if (group.length > 0 && !templateHasGroup) {
+        [lines addObject:[NSString stringWithFormat:@"群：%@", group]];
+    }
     return [lines componentsJoinedByString:@"\n"] ?: @"";
 }
 
 bool MakeTextShell(uint8_t *bytes) {
     try {
-        for (size_t offset : kStringOffsets) {
-            reinterpret_cast<std::string *>(bytes + offset)->assign("");
+        const bool is270690 = gSites && strcmp(gSites->build, "270690") == 0;
+        const size_t *offsets = is270690 ? kStringOffsets270690 : kStringOffsets;
+        const size_t count = is270690
+            ? (sizeof(kStringOffsets270690) / sizeof(kStringOffsets270690[0]))
+            : (sizeof(kStringOffsets) / sizeof(kStringOffsets[0]));
+        for (size_t i = 0; i < count; ++i) {
+            reinterpret_cast<std::string *>(bytes + offsets[i])->assign("");
         }
         uint32_t type = 1;
         uint32_t subtype = 0;
@@ -521,10 +597,11 @@ bool AssignTextShellString(const void *wrap, size_t wrapOffset,
 bool BuildTextSnapshot(const void *wrap, uint64_t serverID, OwnedMessage *out) {
     if (!wrap || serverID == 0 || !out) return false;
     if (!InitializeEmptyTextShell(out)) return false;
+    const size_t contentOffset = gWrapContentOffset.load(std::memory_order_acquire);
     if (!AssignTextShellString(wrap, 0x18, out->bytes, 0x10) ||
         !AssignTextShellString(wrap, 0x30, out->bytes, 0x28) ||
         !AssignTextShellString(wrap, 0x48, out->bytes, 0x40) ||
-        !AssignTextShellString(wrap, 0x130, out->bytes, kMessageBodyOffset)) {
+        !AssignTextShellString(wrap, contentOffset, out->bytes, kMessageBodyOffset)) {
         out->clear();
         return false;
     }
@@ -705,8 +782,10 @@ void StoreWrap(const void *wrap) {
     uint32_t type = 0;
     uint64_t serverID = 0;
     const auto *base = reinterpret_cast<const uint8_t *>(wrap);
-    if (!SafeRead(base + kWrapTypeOffset, &type, sizeof(type)) ||
-        !SafeRead(base + kWrapServerIDOffset, &serverID, sizeof(serverID))) {
+    const size_t typeOffset = gWrapTypeOffset.load(std::memory_order_acquire);
+    const size_t serverIDOffset = gWrapServerIDOffset.load(std::memory_order_acquire);
+    if (!SafeRead(base + typeOffset, &type, sizeof(type)) ||
+        !SafeRead(base + serverIDOffset, &serverID, sizeof(serverID))) {
         return;
     }
     if (type == 0 || type >= 10000) return;
@@ -794,7 +873,7 @@ bool Submit(void *message, const std::string &recipient, const char *kind) {
             return false;
         }
     } else if (!slide || !forwardOffset ||
-               !VerifyEntry(slide, forwardOffset, kForwardPrologue,
+               !VerifyEntry(slide, forwardOffset, ForwardPrologueFor(gSites ? gSites->build : nullptr),
                             @"撤回通知转发", nullptr)) {
         os_log_error(NotifyLog(), "%{public}s skipped: forward entry changed", kind);
         return false;
@@ -1060,7 +1139,9 @@ BOOL WCRRecallNotifySupportsProfile(const WCRPatchProfile *profile) {
         strcmp(profile->buildVersion, "270351") != 0 &&
         strcmp(profile->buildVersion, "270353") != 0 &&
         strcmp(profile->buildVersion, "270387") != 0 &&
-        strcmp(profile->buildVersion, "270390") != 0) return NO;
+        strcmp(profile->buildVersion, "270390") != 0 &&
+        strcmp(profile->buildVersion, "270604") != 0 &&
+        strcmp(profile->buildVersion, "270690") != 0) return NO;
     return profile->messageFinalizerAddress != 0 &&
            NotifySitesFor(profile->buildVersion) != nullptr;
 }
@@ -1089,18 +1170,22 @@ BOOL WCRRecallNotifyPrepare(NSError **error) {
             !VerifyEntry(slide, kForwardMessageOffset, kForwardPrologue, @"撤回通知转发", error)) {
             return NO;
         }
-    } else if (!VerifyEntry(slide, gSites->messageCopy, kCopyPrologue, @"撤回通知消息复制", error) ||
+    } else if (!VerifyEntry(slide, gSites->messageCopy, CopyPrologueFor(gSites->build), @"撤回通知消息复制", error) ||
                !VerifyEntry(slide, gSites->messageDestroy, kDestroyPrologue, @"撤回通知消息析构", error) ||
-               !VerifyEntry(slide, gSites->addRecipient,
-                            strcmp(gSites->build, "270390") == 0
-                                ? kAddRecipientPrologue270390
-                                : kAddRecipientPrologue,
+               !VerifyEntry(slide, gSites->addRecipient, AddPrologueFor(gSites->build),
                             @"撤回通知收件人", error) ||
-               !VerifyEntry(slide, gSites->forwardMessage, kForwardPrologue, @"撤回通知转发", error)) {
+               !VerifyEntry(slide, gSites->forwardMessage, ForwardPrologueFor(gSites->build),
+                            @"撤回通知转发", error)) {
         return NO;
     }
 
     gSlide.store(slide, std::memory_order_release);
+    gWrapTypeOffset.store(profile->messageTypeOffset ?: kWrapTypeOffset,
+                          std::memory_order_release);
+    gWrapServerIDOffset.store(profile->messageServerIDOffset ?: kWrapServerIDOffset,
+                              std::memory_order_release);
+    gWrapContentOffset.store(profile->messageContentOffset ?: kWrapContentOffset,
+                             std::memory_order_release);
     gCopy.store(slide + gSites->messageCopy, std::memory_order_release);
     gDestroy.store(slide + gSites->messageDestroy, std::memory_order_release);
     gAddRecipient.store(slide + gSites->addRecipient, std::memory_order_release);
@@ -1275,7 +1360,7 @@ void WCRRecallNotifySendLeaveText(NSString *body, NSString *groupID) {
 }
 
 NSString *WCRRecallNotifyDefaultTemplate(void) {
-    return @"拦截一条撤回消息\n撤回人：{name}\n撤回时间：{time}\n撤回内容：{content}";
+    return @"拦截一条撤回消息\n撤回人：{name}\n撤回时间：{time}\n撤回内容：{content}\n群：{group}";
 }
 
 NSString *WCRRecallNotifyStoredTemplate(void) {

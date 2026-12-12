@@ -23,6 +23,7 @@
 #import "WCRSessionSelect.h"
 #import "WCRRecallNotify.h"
 #import "WCRMultiSelectLimit.h"
+#import "WCRMessageFold.h"
 #import "WCRContactName.h"
 #import "WCRContactPicker.h"
 #import "WCRConfigStore.h"
@@ -41,6 +42,7 @@ static NSString *const kWCRDefaultsKeyFloatingIDEnabled = @"WCRefineMacFloatingI
 static NSString *const kWCRDefaultsKeyVoiceForwardEnabled = @"WCRefineMacVoiceForwardEnabled";
 static NSString *const kWCRDefaultsKeyMessageRepeatEnabled = @"WCRefineMacMessageRepeatEnabled";
 static NSString *const kWCRDefaultsKeyMultiSelectLimitEnabled = @"WCRefineMacMultiSelectLimitEnabled";
+static NSString *const kWCRDefaultsKeyMessageNoFoldEnabled = @"WCRefineMacMessageNoFoldEnabled";
 static NSString *const kWCRDefaultsKeyCommentRepeatEnabled = @"WCRefineMacCommentRepeatEnabled";
 static NSString *const kWCRDefaultsKeyAvatarRoundEnabled = @"WCRefineMacAvatarRoundEnabled";
 static NSString *const kWCRDefaultsKeyGroupLeaveEnabled = @"WCRefineMacGroupLeaveEnabled";
@@ -48,7 +50,7 @@ static NSString *const kWCRDefaultsKeyScreenCaptureBypassEnabled = @"WCRefineMac
 static NSString *const kWCRDefaultsKeyAutoUpdateDisabled = @"WCRefineMacAutoUpdateDisabled";
 
 /// 菜单里展示的插件版本号；随功能变更手动递增。
-static NSString *const kWCRPluginVersion = @"1.0.5";
+static NSString *const kWCRPluginVersion = @"1.0.7";
 
 /// Menu items with a tag >= this value are rebuilt every time the submenu
 /// opens (original-ID rows and the option-key diagnostics entry).
@@ -80,7 +82,7 @@ static NSString *WCRRecallNotifyTargetLabel(void) {
     if (target.length == 0) return @"给自己";
     NSString *name = WCRContactNameDisplay(target);
     if (name.length == 0) name = target;
-    return [target hasSuffix:@"@chatroom"]
+    return ([target hasSuffix:@"@chatroom"] || [target hasSuffix:@"@im.chatroom"])
         ? [NSString stringWithFormat:@"群 · %@", name]
         : [NSString stringWithFormat:@"联系人 · %@", name];
 }
@@ -107,6 +109,7 @@ static NSString *WCRRecallNotifyTargetLabel(void) {
 @property(nonatomic, strong) NSMenuItem *voiceAutoTextIgnoreSelfItem;
 @property(nonatomic, strong) NSMenuItem *messageRepeatItem;
 @property(nonatomic, strong) NSMenuItem *multiSelectLimitItem;
+@property(nonatomic, strong) NSMenuItem *messageFoldItem;
 @property(nonatomic, strong) NSMenuItem *commentRepeatItem;
 @property(nonatomic, strong) NSMenuItem *messageBlockItem;
 @property(nonatomic, strong) NSMenuItem *messageBlockParentItem;
@@ -160,6 +163,8 @@ static NSString *WCRRecallNotifyTargetLabel(void) {
 - (BOOL)syncMessageRepeat:(NSError **)error;
 /// 多选突破跟随偏好改写条数上限和转发校验。关闭时恢复原来的 100 条。
 - (BOOL)syncMultiSelectLimit:(NSError **)error;
+/// 禁用消息折叠跟随偏好改掉长消息截断。关闭时恢复「…更多」。
+- (BOOL)syncMessageFold:(NSError **)error;
 /// 朋友圈评论复读跟随偏好安装评论菜单 Hook。关闭时卸掉。
 - (BOOL)syncCommentRepeat:(NSError **)error;
 /// 消息屏蔽跟随偏好安装新消息过滤 Hook。关闭时恢复微信原生行为。
@@ -655,6 +660,11 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     return stored ? [stored boolValue] : NO;
 }
 
+- (BOOL)messageNoFoldEnabled {
+    id stored = [[NSUserDefaults standardUserDefaults] objectForKey:kWCRDefaultsKeyMessageNoFoldEnabled];
+    return stored ? [stored boolValue] : NO;
+}
+
 - (BOOL)commentRepeatEnabled {
     id stored = [[NSUserDefaults standardUserDefaults] objectForKey:kWCRDefaultsKeyCommentRepeatEnabled];
     return stored ? [stored boolValue] : NO;
@@ -723,6 +733,10 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kWCRDefaultsKeyMultiSelectLimitEnabled];
 }
 
+- (void)setMessageNoFoldEnabled:(BOOL)enabled {
+    [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kWCRDefaultsKeyMessageNoFoldEnabled];
+}
+
 - (void)setCommentRepeatEnabled:(BOOL)enabled {
     [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kWCRDefaultsKeyCommentRepeatEnabled];
 }
@@ -775,6 +789,11 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
 - (BOOL)currentProfileSupportsMultiSelectLimit {
     NSError *error = nil;
     return WCRMultiSelectLimitSupportsProfile(WCRCurrentProcessProfile(&error));
+}
+
+- (BOOL)currentProfileSupportsMessageFold {
+    NSError *error = nil;
+    return WCRMessageFoldSupportsProfile(WCRCurrentProcessProfile(&error));
 }
 
 - (BOOL)currentProfileSupportsCommentRepeat {
@@ -987,6 +1006,23 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
         return NO;
     }
     return WCRMultiSelectLimitInstall(profile, error);
+}
+
+/// 禁用消息折叠打开时，长消息不再截成前几个字加「…更多」；关闭时写回原跳转。
+/// 启动早期 wechat.dylib 还没映射时保留偏好，由启动重试补装。
+/// 已经打开的会话仍是旧排版，重新进入后才显示全文。
+- (BOOL)syncMessageFold:(NSError **)error {
+    if (![self messageNoFoldEnabled]) {
+        return WCRMessageFoldUninstall(error);
+    }
+    if (WCRMessageFoldIsInstalled()) return YES;
+    NSError *profileError = nil;
+    const WCRPatchProfile *profile = WCRCurrentProcessProfile(&profileError);
+    if (!profile) {
+        if (error) *error = profileError;
+        return NO;
+    }
+    return WCRMessageFoldInstall(profile, error);
 }
 
 /// 朋友圈评论复读打开时安装评论菜单 Hook；关闭时恢复原生菜单。
@@ -1388,6 +1424,9 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     self.multiSelectLimitItem = [self persistentMenuItemWithTitle:@"多选突破上限"
                                                            action:@selector(toggleMultiSelectLimit:)
                                                              menu:submenu];
+    self.messageFoldItem = [self persistentMenuItemWithTitle:@"禁用消息折叠"
+                                                      action:@selector(toggleMessageFold:)
+                                                        menu:submenu];
     self.commentRepeatItem = [self persistentMenuItemWithTitle:@"友圈评论复读"
                                                         action:@selector(toggleCommentRepeat:)
                                                           menu:submenu];
@@ -1757,7 +1796,8 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
         if (front.length) {
             NSString *frontName = WCRContactNameDisplay(front);
             if (frontName.length == 0) frontName = front;
-            NSString *frontKind = [front hasSuffix:@"@chatroom"] ? @"群" : @"联系人";
+            NSString *frontKind = ([front hasSuffix:@"@chatroom"] || [front hasSuffix:@"@im.chatroom"])
+                ? @"群" : @"联系人";
             NSMenuItem *frontRow = [self persistentMenuItemWithTitle:
                 [NSString stringWithFormat:@"当前会话 · %@ · %@", frontKind, frontName]
                                                              action:@selector(selectRecallNotifyTarget:)
@@ -2127,6 +2167,14 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     self.multiSelectLimitItem.toolTip = supportsMultiSelect
         ? @"可以选择并转发超过 100 条。提示和条数判断不再读对象里旧的 100。"
         : @"当前微信版本还不支持多选突破 100 条";
+    BOOL supportsMessageFold = [self currentProfileSupportsMessageFold];
+    BOOL messageFoldOn = [self messageNoFoldEnabled];
+    self.messageFoldItem.state = messageFoldOn
+        ? NSControlStateValueOn : NSControlStateValueOff;
+    self.messageFoldItem.enabled = supportsMessageFold || messageFoldOn;
+    self.messageFoldItem.toolTip = supportsMessageFold
+        ? @"长消息显示全文，不再收成开头几个字和「…更多」。重新进入会话后生效。"
+        : @"当前微信版本还不支持禁用消息折叠";
     BOOL supportsCommentRepeat = [self currentProfileSupportsCommentRepeat];
     self.commentRepeatItem.state = (supportsCommentRepeat && [self commentRepeatEnabled])
         ? NSControlStateValueOn : NSControlStateValueOff;
@@ -2347,8 +2395,8 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     alert.messageText = @"自定义撤回格式";
     alert.informativeText =
         @"可用变量：{name} 撤回人　{time} 撤回时间（秒）　{content} 内容（前 20 字）\n"
-        @"{wxid} 对方 wxid　{session} 会话 ID\n"
-        @"关闭“显示撤回内容”时，含 {content} 的整行会被去掉。\n"
+        @"{wxid} 对方 wxid　{session} 会话 ID　{group} 群名\n"
+        @"关闭“显示撤回内容”时，含 {content} 的整行会被去掉。读不到群名时，含 {group} 的整行也会去掉。\n"
         @"灰色气泡由微信渲染，无法改字体颜色，可用 emoji 增色。";
     [alert addButtonWithTitle:@"保存"];
     [alert addButtonWithTitle:@"恢复默认"];
@@ -2515,8 +2563,8 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     alert.informativeText =
         @"这条通知和灰色撤回提示是两套文案。\n"
         @"可用变量：{name} 撤回人　{time} 撤回时间　{content} 完整内容\n"
-        @"{wxid} 对方 wxid　{session} 会话 ID\n"
-        @"内容为空时，含 {content} 的整行会被去掉。内容不会截成 20 字。\n"
+        @"{wxid} 对方 wxid　{session} 会话 ID　{group} 群名\n"
+        @"内容为空时，含 {content} 的整行会被去掉。读不到群名时，含 {group} 的整行也会去掉。内容不会截成 20 字。\n"
         @"需要同时打开「显示撤回提示」。文字通知要等开关打开后，有一条文字消息经过收口，才能发出。\n"
         @"“通知给自己”收到文字撤回时直接发这条文字；图片、语音等支持类型改为微信官方转发。";
     [alert addButtonWithTitle:@"保存"];
@@ -2655,6 +2703,27 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     }
     [self refreshState];
     os_log_info(WCRLog(), "multi-select limit changed enabled=%{public}d", enable ? 1 : 0);
+}
+
+- (void)toggleMessageFold:(NSMenuItem *)sender {
+    BOOL enable = !WCRMenuItemChecked(sender);
+    [self setMessageNoFoldEnabled:enable];
+    NSError *error = nil;
+    BOOL ok = [self syncMessageFold:&error];
+    if (!ok) {
+        NSString *message = error.localizedDescription ?: @"";
+        BOOL pending = [message containsString:@"尚未加载"];
+        if (enable && !pending) {
+            [self setMessageNoFoldEnabled:NO];
+            [self syncMessageFold:nil];
+            [self showFailureTitle:@"无法开启禁用消息折叠" error:error];
+        } else if (!enable) {
+            [self setMessageNoFoldEnabled:YES];
+            [self showFailureTitle:@"无法关闭禁用消息折叠" error:error];
+        }
+    }
+    [self refreshState];
+    os_log_info(WCRLog(), "message fold changed enabled=%{public}d", enable ? 1 : 0);
 }
 
 - (void)toggleCommentRepeat:(NSMenuItem *)sender {
@@ -3069,6 +3138,22 @@ static void WCRRefreshMenu(void) {
 static BOOL WCRApplyStartupMode(NSError **error) {
     // 收口 Hook（撤回原文捕获/原始 ID 记录/退群监控共用）独立于防撤回开关，
     // 启动时先同步一次。
+    NSError *guardError = nil;
+    if (!WCRInstallNullProfileGuard(&guardError)) {
+        os_log_error(WCRLog(), "null profile guard failed: %{public}@",
+                     guardError.localizedDescription ?: @"unknown");
+    }
+    // 公众号搜索上报遇到非法 UTF-8 会直接 abort。字节对不上就不写。
+    // wechat.dylib 还没映射时下一次启动重试再装，不当成失败。
+    NSError *searchGuardError = nil;
+    if (!WCRInstallBrandSearchDumpGuard(&searchGuardError)) {
+        NSString *message = searchGuardError.localizedDescription ?: @"";
+        if ([message containsString:@"尚未加载"]) {
+            os_log_debug(WCRLog(), "brand search dump guard pending: %{public}@", message);
+        } else {
+            os_log_error(WCRLog(), "brand search dump guard failed: %{public}@", message);
+        }
+    }
     [gMenuController syncMessageCapture:nil];
     // 头像圆角开着就安装绘制钩子。失败不清偏好。
     [gMenuController syncAvatarRound:nil];
@@ -3080,6 +3165,8 @@ static BOOL WCRApplyStartupMode(NSError **error) {
     [gMenuController syncMessageRepeat:nil];
     // 多选突破默认关闭；开启后把 100 条上限和转发校验改掉。失败不清偏好。
     [gMenuController syncMultiSelectLimit:nil];
+    // 禁用消息折叠默认关闭；开启后长消息不再截成「…更多」。失败不清偏好。
+    [gMenuController syncMessageFold:nil];
     // 朋友圈评论复读默认关闭；开启后安装评论菜单 Hook。失败不清偏好。
     [gMenuController syncCommentRepeat:nil];
     // 消息屏蔽默认关闭；开启后在新消息入库前过滤命中的会话。

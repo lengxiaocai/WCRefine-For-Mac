@@ -4,7 +4,8 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// 微信「其他应用」只列出能接收一个 zip 的系统共享扩展。
 /// 这些应用自己没有这种扩展，所以不会出现。WorkBuddy 官方已经带了入口，不再重复添加。
-/// 勾选后由 WCRefineShare 在本机生成对应入口，转发时把微信打好的压缩包交给那个应用。
+/// 勾选后由 WCRefineShare 在本机生成对应入口。微信会打开这个入口并把压缩包交给它，
+/// 再由入口转给真正的应用。
 typedef struct {
     __unsafe_unretained NSString *identifier;
     __unsafe_unretained NSString *title;

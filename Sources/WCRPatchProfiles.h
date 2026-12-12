@@ -35,6 +35,9 @@ typedef struct {
     uint64_t messageServerIDOffset;
     uint64_t messageTypeOffset;
     uint64_t messageContentOffset;
+    /// 解析器把源记录 +0x38 的字符串抄到这里，消息屏蔽用。
+    /// 0 = 旧构建的 +0x160。
+    uint64_t messagePushOffset;
     /// 0 = 本构建还没核实。这是 0x278 聊天消息的时间，不是撤回解析参数。
     /// 270135 构造函数 0x4cbb198：秒在 +0x114，同一时刻的毫秒在 +0x100。
     /// 捕获原消息时间用它们。解析对象把 revoketime 放在 +0x288，不能写这里。
@@ -78,6 +81,10 @@ typedef struct {
     /// 100% forces mode 2; smaller percents use mode 1.
     uint64_t avatarShapeAddress;
     uint32_t avatarShapePrologue[4];
+    /// 头像绘制读的形状模式与半径。0 表示 270135 起沿用的 468/472/476。
+    uint64_t avatarModeOffset;
+    uint64_t avatarRadiusXOffset;
+    uint64_t avatarRadiusYOffset;
 
     /// ChatMasterView::OnSelectedSession(std::string) 发射桩。
     /// 270135: 0x1361b8。x0 是视图，x1 是用户名 std::string*。
@@ -138,11 +145,18 @@ typedef struct {
     /// 第 11 条是 bl，留在原地。0 表示这一构建还没核实。
     uint64_t voiceAutoTextSetStateAddress;
     uint32_t voiceAutoTextSetStateWindow[11];
-    /// 官方「转文字」sub_7954DC。x0 是同一个视图模型，w1 必须是 1。
+    /// 官方「转文字」。x0 是同一个视图模型，w1 必须是 1。
     /// 只核对 32 字节，不改这条。270351 第 8 条是 adrp。
     /// 270390 第 7 条是 adrp，第 8 条是 ldr。
+    /// 270604 菜单槽尾是 0x68f070。0x68fa34 序言更像旧点击，但菜单不调用它。
     uint64_t voiceAutoTextOnClickAddress;
     uint32_t voiceAutoTextOnClickWindow[8];
+    /// 长消息折叠。字数达到 8 时截成前 7 个字并接上「…更多」。
+    /// 270604 之前窗口第 2 条是 b.ge；270604 是 csetm + b.lt。
+    /// 窗口 6 条，0 表示这一构建还没核实，不能猜。
+    uint64_t messageFoldGateAddress;
+    uint32_t messageFoldGateWindow[6];
+
     /// 旧的录音条开关。不再作为安装条件，保持 0。
     uint64_t voiceAutoTextFeatureCheckAddress;
     uint32_t voiceAutoTextFeatureCheckWindow[6];
@@ -175,6 +189,20 @@ const WCRPatchProfile * _Nullable WCRCurrentProcessProfile(NSError **error);
 /// com.tencent.xinWeChat.WCRefineMulti<N>，插件必须同样放行。
 /// selfTest 为真时另外接受 com.tencent.xinWeChat.WCRefineTest 前缀。
 BOOL WCRHostBundleIdentifierAllowed(NSString *bundleIdentifier, BOOL selfTest);
+
+/// 270390：资料链接查不到记录时，0x7311f4 的 csinc 把标志强制置 1，
+/// 下一条 ldr w8, [x21, #0x1c4] 在 x21 为 0 时闪退。
+/// 不能改成 csel：那会掉进 0x731250，两条固定文案分别是
+/// 「你撤回了一条群公告」和「你撤回了一条消息」。
+/// x22 为空时改跳 0x73127c 的普通文本。字节对不上就不写。其它构建直接返回 YES。
+BOOL WCRInstallNullProfileGuard(NSError **error);
+
+/// 270604：公众号搜索的上报在 0x2ff880 调用 nlohmann::json::dump，
+/// w4=0 是 error_handler::strict。log_buffer 里的历史词若含非法 UTF-8，
+/// dump 在 0xafdf8 抛 type_error.316，调用方没有 catch，进程 abort。
+/// 这 28 字节只出现一次。把 mov w4,#0 改成 mov w4,#1（replace），
+/// 非法字节换成 U+FFFD。字节对不上就不写。其它构建直接返回 YES。
+BOOL WCRInstallBrandSearchDumpGuard(NSError **error);
 
 /// Applies or restores the memory-only patch in the current WeChat process.
 BOOL WCRApplyAntiRevokePatch(NSError **error);

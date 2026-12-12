@@ -75,6 +75,8 @@ uint8_t *gPrepareEntry = nullptr;
 void *gPrepareTrampoline = nullptr;
 uintptr_t gPrepareTrampolineEntry = 0;
 StringAssignFn gStringAssign = nullptr;
+uint64_t gMessageContentOffset = kMessageContentOffset;
+uint64_t gMessagePushOffset = kMessagePushOffset;
 
 NSError *MessageBlockError(NSString *message) {
     return [NSError errorWithDomain:@"WCRefineMac.MessageBlock"
@@ -186,11 +188,25 @@ bool EndsWithChatroom(NSString *value) {
 bool LooksLikeUserName(NSString *value) {
     NSString *text = TrimmedString(value);
     if (text.length < 4 || text.length > 128) return false;
-    NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:
-        @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-@"];
-    if ([text rangeOfCharacterFromSet:allowed.invertedSet].location != NSNotFound) return false;
-    if ([text containsString:@"@"]) return EndsWithChatroom(text);
-    return true;
+    NSCharacterSet *localAllowed = [NSCharacterSet characterSetWithCharactersInString:
+        @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"];
+    if ([text hasSuffix:@"@im.chatroom"]) {
+        NSString *prefix = [text substringToIndex:text.length - 12];
+        return prefix.length > 0 &&
+               [prefix rangeOfCharacterFromSet:localAllowed.invertedSet].location == NSNotFound;
+    }
+    if ([text hasSuffix:@"@openim"]) {
+        NSString *prefix = [text substringToIndex:text.length - 7];
+        return prefix.length > 0 &&
+               [prefix rangeOfCharacterFromSet:localAllowed.invertedSet].location == NSNotFound;
+    }
+    if ([text hasSuffix:@"@chatroom"]) {
+        NSString *prefix = [text substringToIndex:text.length - 9];
+        return prefix.length > 0 &&
+               [prefix rangeOfCharacterFromSet:localAllowed.invertedSet].location == NSNotFound;
+    }
+    if ([text containsString:@"@"]) return false;
+    return [text rangeOfCharacterFromSet:localAllowed.invertedSet].location == NSNotFound;
 }
 
 bool HumanName(NSString *value) {
@@ -444,34 +460,10 @@ const void *HolderString(const void *source, uint64_t holderOffset) {
     return text;
 }
 
-void AppendCDATA(std::string *out, const std::string &text) {
-    *out += "<![CDATA[";
-    size_t start = 0;
-    while (start < text.size()) {
-        size_t marker = text.find("]]>", start);
-        if (marker == std::string::npos) {
-            out->append(text, start, std::string::npos);
-            break;
-        }
-        out->append(text, start, marker - start);
-        *out += "]]]]><![CDATA[>";
-        start = marker + 3;
-    }
-    *out += "]]>";
-}
-
 std::string SystemTipXML(const std::string &plain, NSString *session) {
-    std::string xml = "<sysmsg type=\"sysmsgtemplate\"><sysmsgtemplate>"
-                      "<content_template type=\"tmpl_type_profile\">"
-                      "<plain><![CDATA[]]></plain><template>";
-    AppendCDATA(&xml, plain);
-    xml += "</template><link_list></link_list>"
-           "</content_template></sysmsgtemplate></sysmsg>";
-    if (EndsWithChatroom(session) && session.length > 0) {
-        std::string prefix = std::string(session.UTF8String ?: "") + ":\n";
-        if (xml.compare(0, prefix.size(), prefix) != 0) xml = prefix + xml;
-    }
-    return xml;
+    (void)session;
+    // 空的 link_list 会让资料渲染在 0x7311fc 读到空记录。屏蔽提示用纯文本。
+    return plain;
 }
 
 bool WriteSourceType(void *source, uint32_t type) {
@@ -546,9 +538,9 @@ BOOL WCRMessageBlockShouldFilterMessageObject(const void *message) {
             bool grouped = EndsWithChatroom(from) || EndsWithChatroom(to);
             NSString *content = nil;
             if (system || grouped || type == 49) {
-                content = StringAt(message, kMessageContentOffset, kMaxContentBytes);
+                content = StringAt(message, gMessageContentOffset, kMaxContentBytes);
             }
-            NSString *push = (system || grouped) ? StringAt(message, kMessagePushOffset, 512) : nil;
+            NSString *push = (system || grouped) ? StringAt(message, gMessagePushOffset, 512) : nil;
             // 10000/10002 里只有拍一拍进入屏蔽。改写成功的提示也是 10000，
             // 正文不含拍了拍，这里会放行。不能再改已经解析好的消息。
             return ShouldDropInbound(type, from, to, content, push, nullptr, nullptr, nullptr);
@@ -905,7 +897,7 @@ BOOL WCRMessageBlockTypeIsSelectedForSession(NSString *session, NSString *typeKe
 BOOL WCRMessageBlockShowTip(void) {
     id stored = [[NSUserDefaults standardUserDefaults]
         objectForKey:kWCRMessageBlockShowTipDefaultsKey];
-    return stored ? [stored boolValue] : NO;
+    return stored ? [stored boolValue] : YES;
 }
 
 void WCRMessageBlockSetShowTip(BOOL show) {
@@ -1062,6 +1054,10 @@ BOOL WCRMessageBlockInstall(const WCRPatchProfile *profile, NSError **error) {
             @"当前微信构建尚未登记消息过滤入口，消息屏蔽保持关闭");
         return NO;
     }
+    gMessageContentOffset = profile->messageContentOffset != 0
+        ? profile->messageContentOffset : kMessageContentOffset;
+    gMessagePushOffset = profile->messagePushOffset != 0
+        ? profile->messagePushOffset : kMessagePushOffset;
 
     uintptr_t wechatSlide = 0;
     bool found = false;

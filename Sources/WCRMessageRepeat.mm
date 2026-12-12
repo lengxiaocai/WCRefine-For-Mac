@@ -56,6 +56,11 @@ constexpr uint64_t kMenuItemMoveOffset = 0xcf558c;
 constexpr uint64_t kMenuItemDestroyOffset = 0x1fa03c;
 constexpr uint64_t kMessageDataVtableOffset = 0x9eb6620;
 constexpr uint32_t kForwardPrologue[4] = {0xd10643ff, 0xa9136ffc, 0xa91467fa, 0xa9155ff8};
+// 270604 的转发栈帧是 0x1a0，保存的寄存器从 [sp,#0x140] 起。
+// 入口 +0x48 是 ldrb w8, [x21,#0x47]，读的是转发目标里的企微收件人。
+constexpr uint32_t kForwardPrologue270604[4] = {0xd10683ff, 0xa9146ffc, 0xa91567fa, 0xa9165ff8};
+constexpr uint32_t kForwardTargetProbe270604 = 0x39411ea8;
+constexpr uint64_t kForwardTargetProbeOffset270604 = 0x48;
 
 // 运行时按构建取地址。270135 的数字就是上面的常量，测试仍核对那些字面量。
 // 270351 的入口由两份 arm64 切片的唯一指令窗口对上，序言与 270135 相同。
@@ -201,9 +206,67 @@ static const RepeatSites kRepeatSites[] = {
         0x1fe4e4,
         0x979f158,
     },
+    {
+        // 270604：菜单 0xc1df34，添加项 0xc1d934。标题是 0x631a598，
+        // 空指针后紧跟 cmn w1,#-1，32 字节只命中这一处。0x1dd89d0 前 16
+        // 字节相同，但是对象方法：会把字符串读成指针。动作表从
+        // 0x86ce3f8+0x10 起：+0x10 clone 0x50f814c，+0x30 是到真正
+        // invoke 0x34a98b8 的调整跳转 0x50f81bc。
+        // 转发是 0x165b3c8。它仍读目标结构 +0x47。0x3f29e50 只是
+        // 前 16 字节相同的另一函数，会把 x0 当成 shared_ptr 去做
+        // dynamic_cast，点复读就闪退。
+        "270604",
+        0xc1df34,
+        0xc1d934,
+        0x631a598,
+        0x86ce408,
+        0x50f814c,
+        0x50f81bc,
+        0x653a650,
+        0x653ab3c,
+        0x62c3698,
+        0x414dbf4,
+        0x414eff4,
+        0x15e9448,
+        0x165b3c8,
+        0x8a16cf0,
+        0xc1e714,
+        0xc1ec38,
+        0x1ec470,
+        0x862aac0,
+    },
+    {
+        // 270690（4.2.1.98）：菜单 0xc6aba4，添加项 0xc6a5a4，标题 0x65e482c。
+        // 动作表 0x8a314a8（0x8a31498+0x10）：+0x10 clone 0x53caba4，+0x30 invoke 0x53cac14。
+        // operator new 0x6804b90，1 参 operator delete 0x680507c。
+        // 转发 0x16b9da8 序言及 +0x48 处的 ldrb w8,[x21,#0x47] 与 270604 一致。
+        "270690",
+        0xc6aba4,
+        0xc6a5a4,
+        0x65e482c,
+        0x8a314a8,
+        0x53caba4,
+        0x53cac14,
+        0x6804b90,
+        0x680507c,
+        0x658d92c,
+        0x42630b0,
+        0x4264508,
+        0x1648008,
+        0x16b9da8,
+        0x8d7d1e0,
+        0xc6b384,
+        0xc6b8a8,
+        0x1f4404,
+        0x897ffc8,
+    },
 };
 
 static const RepeatSites *gSites = nullptr;
+
+static bool Is421Build(const char *build) {
+    return build && (strcmp(build, "270604") == 0 || strcmp(build, "270690") == 0);
+}
 
 static const RepeatSites *RepeatSitesFor(const char *build) {
     if (!build) return nullptr;
@@ -382,6 +445,28 @@ static bool VerifyEntry(uintptr_t slide, uint64_t offset, const uint32_t expecte
             *error = RepeatError([NSString stringWithFormat:
                 @"%s字节不匹配（当前 %@）", name, hex]);
         }
+        return false;
+    }
+    return true;
+}
+
+static const uint32_t *ForwardPrologue(void) {
+    if (gSites && Is421Build(gSites->build)) return kForwardPrologue270604;
+    return kForwardPrologue;
+}
+
+static bool VerifyForwardEntry(uintptr_t slide, NSError **error) {
+    if (!gSites || !VerifyEntry(slide, gSites->forwardMessage, ForwardPrologue(),
+                                "复读原生转发", error)) {
+        return false;
+    }
+    if (!Is421Build(gSites->build)) return true;
+    uint32_t word = 0;
+    if (!SafeRead(reinterpret_cast<const void *>(
+                      slide + gSites->forwardMessage + kForwardTargetProbeOffset270604),
+                  &word, sizeof(word)) ||
+        word != kForwardTargetProbe270604) {
+        if (error) *error = RepeatError(@"复读原生转发没有读取转发目标");
         return false;
     }
     return true;
@@ -730,9 +815,7 @@ static bool SubmitMessage(RepeatPayload *payload) {
         return false;
     }
     const uintptr_t slide = gSlide.load(std::memory_order_acquire);
-    if (!slide || !gSites ||
-        !VerifyEntry(slide, gSites->forwardMessage, kForwardPrologue,
-                               "复读原生转发", nil)) {
+    if (!slide || !gSites || !VerifyForwardEntry(slide, nil)) {
         LogLine(@"invoke: native forward entry changed; skipped");
         return false;
     }
@@ -894,30 +977,52 @@ BOOL WCRMessageRepeatInstall(const WCRPatchProfile *profile, NSError **error) {
     }
 
     static const uint32_t menuPrologue[4] = {0xa9bb67fa, 0xa9015ff8, 0xa90257f6, 0xa9034ff4};
+    // 270604 的菜单项添加函数改成 6 个寄存器一起入栈。
+    static const uint32_t menuPrologue270604[4] = {
+        0xa9ba6ffc, 0xa90167fa, 0xa9025ff8, 0xa90357f6};
     static const uint32_t titlePrologue[4] = {0xd100c3ff, 0xa9014ff4, 0xa9027bfd, 0x910083fd};
+    // 前 16 字节和对象方法 0x1dd89d0 相同。后面这 4 条才是 fromUtf8：
+    // cbz x0 / cmn w1,#-1 / b.ne / mov x19,x0。
+    static const uint32_t titleFollow270604[4] = {
+        0xb4000100, 0x3100043f, 0x540000c1, 0xaa0003f3};
     static const uint32_t messageCopyPrologue[4] = {0xa9bd57f6, 0xa9014ff4, 0xa9027bfd, 0x910083fd};
+    // 270604 的消息复制序言不同：x20 直接接在 x19 后面入栈。
+    static const uint32_t messageCopyPrologue270604[4] = {
+        0xa9be4ff4, 0xa9017bfd, 0x910043fd, 0xaa0103f4};
     static const uint32_t messageDestroyPrologue[4] = {0xa9be4ff4, 0xa9017bfd, 0x910043fd, 0xaa0003f3};
     static const uint32_t addRecipientPrologue[4] = {0xd10183ff, 0xa9025ff8, 0xa90357f6, 0xa9044ff4};
     // 270390 的收件人多留了 0x10 栈。x0/x1/x2 的用法没变，前 4 条因此不同。
     static const uint32_t addRecipientPrologue270390[4] = {
         0xd101c3ff, 0xa9035ff8, 0xa90457f6, 0xa9054ff4};
     const uint32_t *addPrologue = addRecipientPrologue;
-    if (strcmp(gSites->build, "270390") == 0) addPrologue = addRecipientPrologue270390;
+    const uint32_t *addMenuPrologue = menuPrologue;
+    const uint32_t *copyPrologue = messageCopyPrologue;
+    if (strcmp(gSites->build, "270390") == 0 || Is421Build(gSites->build)) {
+        addPrologue = addRecipientPrologue270390;
+    }
+    if (Is421Build(gSites->build)) {
+        addMenuPrologue = menuPrologue270604;
+        copyPrologue = messageCopyPrologue270604;
+    }
     // 0xcf5264 复制 0x190 字节菜单项，序言与 0xcf4058 相同；不能套用
     // 附近 vector 搬运函数的较短序言。
     static const uint32_t itemCopyPrologue[4] = {0xa9bb67fa, 0xa9015ff8, 0xa90257f6, 0xa9034ff4};
     static const uint32_t itemMovePrologue[4] = {0xa9bd57f6, 0xa9014ff4, 0xa9027bfd, 0x910083fd};
     static const uint32_t itemDestroyPrologue[4] = {0xa9be4ff4, 0xa9017bfd, 0x910043fd, 0xaa0003f3};
 
-    if (!VerifyEntry(slide, gSites->addMenuItem, menuPrologue, "复读添加菜单项", error) ||
+    if (!VerifyEntry(slide, gSites->addMenuItem, addMenuPrologue, "复读添加菜单项", error) ||
         !VerifyEntry(slide, gSites->makeTitle, titlePrologue, "复读标题构造", error) ||
-        !VerifyEntry(slide, gSites->messageCopy, messageCopyPrologue, "复读消息快照", error) ||
+        !VerifyEntry(slide, gSites->messageCopy, copyPrologue, "复读消息快照", error) ||
         !VerifyEntry(slide, gSites->messageDestroy, messageDestroyPrologue, "复读消息快照析构", error) ||
         !VerifyEntry(slide, gSites->addRecipient, addPrologue, "复读目标插入", error) ||
-        !VerifyEntry(slide, gSites->forwardMessage, kForwardPrologue, "复读原生转发", error) ||
+        !VerifyForwardEntry(slide, error) ||
         !VerifyEntry(slide, gSites->menuItemCopy, itemCopyPrologue, "复读菜单项复制", error) ||
         !VerifyEntry(slide, gSites->menuItemMove, itemMovePrologue, "复读菜单项移动", error) ||
         !VerifyEntry(slide, gSites->menuItemDestroy, itemDestroyPrologue, "复读菜单项析构", error)) {
+        return NO;
+    }
+    if (Is421Build(gSites->build) &&
+        !VerifyEntry(slide, gSites->makeTitle + 16, titleFollow270604, "复读标题构造", error)) {
         return NO;
     }
 

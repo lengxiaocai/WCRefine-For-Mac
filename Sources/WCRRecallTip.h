@@ -19,8 +19,9 @@ NSArray<NSDictionary<NSString *, NSString *> *> *WCRRecallTipRecentEvents(void);
 void WCRRecallTipClearRecentEvents(void);
 
 /// Tip text template. Supported variables: {name} {time} {content} {wxid}
-/// {session}. Lines containing {content} are dropped entirely when content
-/// display is disabled or the content is unavailable. The gray tip bubble is
+/// {session} {group}. Lines containing {content} are dropped entirely when
+/// content display is disabled or the content is unavailable. Lines containing
+/// {group} are dropped when the room title cannot be resolved. The gray tip is
 /// rendered by WeChat itself, so font color cannot be changed — emoji are the
 /// only way to add color.
 NSString *WCRRecallTipDefaultTemplate(void);

@@ -1,6 +1,7 @@
 #import "WCRGroupLeaveMonitor.h"
 #import "WCRRecallNotify.h"
 #import "WCRContactName.h"
+#import "WCROriginalID.h"
 
 #import <Foundation/Foundation.h>
 #import <os/log.h>
@@ -24,26 +25,28 @@
 // 群系统事件经过同一收口时有三种形态：10000 是灰字提示（「张三退出了群聊」），
 // 10002 是原始 sysmsg XML（delchatroommember / sysmsgtemplate），49 是部分群
 // 机器人/群助手发出的退群通知 appmsg。只认前两种时，实测的「检测到 F 退出本群」
-// 会直接被丢掉。三条都会显示，所以同一个人短时间里只保留第一条。
-// 后面的明文收成空格；XML 保持原样，也不改消息类型。
-// 内容仍必须像退群，普通聊天和撤回 XML 排除。
-//
-// 认出来之后改写正文：有用户名时换成和进群提示一样的 sysmsgtemplate，
-// {name} 落在 link_profile 上，点群昵称打开资料页。49 的 appmsg 外壳无法显示
-// 资料链接，因此改成 10000 系统提示，并把 fromUsr 归一为群 ID。没有用户名就写
-// 纯文本。零宽哨兵避免同一条消息再次经过收口时把提示套进提示。
+// 会直接被丢掉。官方那句留在原文里，监控模板接在后面。有且只有一个真实用户名时，
+// {name} 写成和进群提示一样的 $token$，挂在 tmpl_type_profile / link_profile 上，
+// 名字才是蓝字、点得开资料页。这是 1.0.5 的做法。多人塞进同一条链接、或成员表
+// 为空，微信渲染时会去读空记录并闪退，所以这两种退回普通灰字。49 的卡片外壳
+// 画不了资料链接，改成 10000 再套这份模板。已经是 10002 的 sysmsg 保持原类型，
+// 只改 template，避免把 XML 收成纯文本后解析器抛异常。
+// 同一人 10 分钟内的文字通知只发一次。文字通知本身仍是纯文本。
+// 零宽哨兵避免同一条消息再套一层。
 constexpr uint32_t kSystemTipType = 10000;
 constexpr uint32_t kSystemCommandType = 10002;
 constexpr uint32_t kAppMessageType = 49;
 // fromUsr，与 WCROriginalID 同一套字段。部分 XML 落在这里
 // 而不是正文；只在该字段以 '<' 开头时才当作退群载荷。
 constexpr uint64_t kCalibratedFromOffset = 0x18;
+// 群消息的成员 wxid。系统退群灰字正文经常只有昵称，用户名在这里。
+constexpr uint64_t kActualSenderOffset = 0x48;
 constexpr size_t kMaxContentBytes = 65536;
 constexpr size_t kMaxScanBytes = 0x200;
 constexpr char kChatroomSuffix[] = "@chatroom";
 constexpr size_t kChatroomSuffixLength = 9;
-// 同一次退群的灰字、XML、群助手卡片会隔几秒各到一条。按看到的时刻去重。
-constexpr double kLeaveDedupSeconds = 60.0;
+// 同一次退群的灰字、XML、群助手卡片可能隔几分钟才到齐。按消息自己的时间去重。
+constexpr double kLeaveDedupSeconds = 600.0;
 
 NSString *const kTemplateDefaultsKey = @"WCRefineMacGroupLeaveTemplate";
 constexpr size_t kMaxTemplateBytes = 1000;
@@ -219,6 +222,9 @@ std::string FindChatroomIDInMessage(const void *message) {
 struct Member {
     std::string id;
     std::string name;
+    // 只有 <member><username> 或正文里的 wxid_ 能做资料链接。
+    // 群助手卡片的「账号」不是这个字段，写进 link_profile 会查到空记录。
+    bool serverUser = false;
 };
 
 struct GroupLeaveEvent {
@@ -243,7 +249,7 @@ bool ContainsAny(const std::string &text, const char *const *markers, size_t cou
 }
 
 const char *const kQuitMarkers[] = {"退出了群聊", "退出群聊", "left the group"};
-const char *const kKickMarkers[] = {"移出了群聊", "被移出群聊", "移出群聊"};
+const char *const kKickMarkers[] = {"移出了群聊", "被移出群聊", "移除了群聊", "移出群聊"};
 const char *const kAppLeaveTitleMarkers[] = {
     "退出本群", "退出了本群", "退群人员", "退群成员", "退出了群聊", "移出了群聊", "退出群聊"
 };
@@ -285,16 +291,38 @@ std::string GroupIDFromPayload(const std::string &content, void *message) {
     return FindChatroomIDInMessage(message);
 }
 
+bool ConsumeWrapped(std::string &value, const char *open, const char *close) {
+    size_t openLength = strlen(open);
+    size_t closeLength = strlen(close);
+    if (value.size() < openLength + closeLength) return false;
+    if (value.compare(0, openLength, open) != 0) return false;
+    if (value.compare(value.size() - closeLength, closeLength, close) != 0) return false;
+    value = Trim(value.substr(openLength, value.size() - openLength - closeLength));
+    return true;
+}
+
 std::string StripOuterQuotes(std::string value) {
     value = Trim(value);
-    if (value.size() >= 2) {
-        unsigned char first = value.front();
-        unsigned char last = value.back();
-        if ((first == '"' && last == '"') || (first == '\'' && last == '\'')) {
-            value = Trim(value.substr(1, value.size() - 2));
-        }
+    if (ConsumeWrapped(value, "\"", "\"") || ConsumeWrapped(value, "'", "'")) return value;
+    if (ConsumeWrapped(value, "“", "”") || ConsumeWrapped(value, "「", "」") ||
+        ConsumeWrapped(value, "『", "』")) {
+        return value;
     }
     return value;
+}
+
+// 「你将张三移出了群聊」的前缀是整句，不是被移出的人。先拿掉操作者，再剥引号。
+std::string StripOperatorPrefix(std::string name) {
+    name = Trim(name);
+    const char *prefixes[] = {"你将", "你把"};
+    for (const char *prefix : prefixes) {
+        size_t length = strlen(prefix);
+        if (name.compare(0, length, prefix) == 0) {
+            name = Trim(name.substr(length));
+            break;
+        }
+    }
+    return StripOuterQuotes(name);
 }
 
 std::string WxidFromText(const std::string &text) {
@@ -329,7 +357,7 @@ std::string PlainDisplayName(const std::string &content, size_t marker) {
         prefix.find('$') != std::string::npos) {
         return "未知成员";
     }
-    std::string who = DisplayNameForSelf(prefix);
+    std::string who = DisplayNameForSelf(StripOperatorPrefix(prefix));
     return who.empty() ? std::string("未知成员") : who;
 }
 
@@ -440,10 +468,10 @@ void CollectMembers(const std::string &xml,
         if (blockEnd == std::string::npos) break;
         std::string block = xml.substr(blockStart, blockEnd - blockStart);
         cursor = blockEnd + 9;
-        std::string id = TagValue(block, "username");
+        std::string id = FirstTagValue(block, {"username", "userName"});
         if (id.empty() || id == groupID || EndsWithChatroom(id)) continue;
         std::string name = PreferredMemberName(block);
-        out->push_back({id, name.empty() ? id : name});
+        out->push_back({id, name.empty() ? id : name, true});
     }
 
     if (out->empty()) {
@@ -451,7 +479,7 @@ void CollectMembers(const std::string &xml,
         TagAllValues(xml, "username", &ids);
         for (const auto &id : ids) {
             if (id == groupID || EndsWithChatroom(id)) continue;
-            out->push_back({id, id});
+            out->push_back({id, id, true});
         }
     }
 }
@@ -511,6 +539,8 @@ bool ParseGroupLeaveEvent(const std::string &content, void *message, GroupLeaveE
         Member member;
         member.name = NameFromAppMessageLeave(content);
         member.id = AccountFromAppMessageLeave(content);
+        // 卡片「账号」经常不是用户名。只有 wxid_/gh_ 才挂资料链，别名会查到空记录。
+        member.serverUser = member.id.rfind("wxid_", 0) == 0 || member.id.rfind("gh_", 0) == 0;
         if (!member.name.empty() || !member.id.empty()) out->members.push_back(member);
     } else if (kicked) {
         out->kind = "kicked";
@@ -528,6 +558,7 @@ bool ParseGroupLeaveEvent(const std::string &content, void *message, GroupLeaveE
         Member member;
         member.name = PlainDisplayName(content, marker);
         member.id = WxidFromText(content);
+        member.serverUser = member.id.rfind("wxid_", 0) == 0;
         out->members.push_back(member);
     }
     if (out->members.empty()) {
@@ -560,71 +591,28 @@ NSString *OwnedUTF8(const std::string &value) {
 
 #pragma mark - 灰字通知
 
+bool ContainsProfileLink(const std::string &text) {
+    return text.find("tmpl_type_profile") != std::string::npos ||
+           text.find("link_profile") != std::string::npos;
+}
+
 bool AlreadyRewritten(const std::string &text) {
     return text.find(kLeaveSentinel) != std::string::npos;
 }
 
-bool ValidToken(const std::string &token) {
-    if (token.empty() || token.size() > 32) return false;
-    for (unsigned char c : token) {
-        if (!std::isalnum(c) && c != '_') return false;
+bool CanProfileLink(const Member &member) {
+    // 成员表 <username>、正文里的 wxid_，或 +0x48 的 wxid_/gh_。
+    // 群助手卡片的普通「账号」不是这个字段。
+    if (!member.serverUser || member.id.size() < 4 || member.id.size() > 64) return false;
+    if (EndsWithChatroom(member.id)) return false;
+    for (unsigned char c : member.id) {
+        if (!std::isalnum(c) && c != '_' && c != '-') return false;
     }
     return true;
 }
 
 bool MemberLinkable(const Member &member) {
     return !member.id.empty() && !EndsWithChatroom(member.id);
-}
-
-std::string EscapeCDATA(const std::string &value) {
-    std::string out;
-    out.reserve(value.size());
-    size_t cursor = 0;
-    while (true) {
-        size_t pos = value.find("]]>", cursor);
-        if (pos == std::string::npos) {
-            out.append(value, cursor, std::string::npos);
-            break;
-        }
-        out.append(value, cursor, pos - cursor);
-        out += "]]]]><![CDATA[>";
-        cursor = pos + 3;
-    }
-    return out;
-}
-
-std::string AttributeNear(const std::string &xml, size_t anchor, const char *key) {
-    size_t begin = anchor > 180 ? anchor - 180 : 0;
-    size_t end = std::min(xml.size(), anchor + 180);
-    std::string slice = xml.substr(begin, end - begin);
-    std::string pattern = std::string(key) + "=\"";
-    size_t pos = slice.find(pattern);
-    if (pos == std::string::npos) return "";
-    pos += pattern.size();
-    size_t quote = slice.find('"', pos);
-    if (quote == std::string::npos) return "";
-    return slice.substr(pos, quote - pos);
-}
-
-std::string ProfileLinkToken(const std::string &xml) {
-    size_t pos = 0;
-    while ((pos = xml.find("link_profile", pos)) != std::string::npos) {
-        std::string name = AttributeNear(xml, pos, "name");
-        if (ValidToken(name)) return name;
-        pos += 12;
-    }
-    pos = 0;
-    while ((pos = xml.find('$', pos)) != std::string::npos) {
-        size_t end = xml.find('$', pos + 1);
-        if (end == std::string::npos || end - pos > 40) {
-            pos++;
-            continue;
-        }
-        std::string name = xml.substr(pos + 1, end - pos - 1);
-        if (ValidToken(name)) return name;
-        pos = end + 1;
-    }
-    return "";
 }
 
 // 单次扫描替换，用户填进 {time} 的正文里如果再出现 {name} 不会被展开。
@@ -694,90 +682,6 @@ std::string RenderLeaveTemplate(const std::string &name,
     }
 }
 
-bool SetTagCDATA(std::string *xml, const char *tag, const std::string &body) {
-    std::string openPrefix = std::string("<") + tag;
-    std::string close = std::string("</") + tag + ">";
-    size_t open = xml->find(openPrefix);
-    if (open == std::string::npos) return false;
-    size_t after = open + openPrefix.size();
-    if (after < xml->size()) {
-        char next = (*xml)[after];
-        if (next != '>' && next != ' ' && next != '\t' && next != '\n' && next != '\r' && next != '/') {
-            return false;
-        }
-    }
-    size_t gt = xml->find('>', open);
-    if (gt == std::string::npos) return false;
-    size_t end = xml->find(close, gt);
-    if (end == std::string::npos) return false;
-    xml->replace(gt + 1, end - (gt + 1), "<![CDATA[" + EscapeCDATA(body) + "]]>");
-    return true;
-}
-
-bool ReplaceMatchingTag(std::string *xml, const char *tag, const std::string &body) {
-    std::string openPrefix = std::string("<") + tag;
-    std::string close = std::string("</") + tag + ">";
-    size_t cursor = 0;
-    while (cursor < xml->size()) {
-        size_t open = xml->find(openPrefix, cursor);
-        if (open == std::string::npos) return false;
-        size_t after = open + openPrefix.size();
-        if (after < xml->size()) {
-            char next = (*xml)[after];
-            if (next != '>' && next != ' ' && next != '\t' && next != '\n' && next != '\r' && next != '/') {
-                cursor = after;
-                continue;
-            }
-        }
-        size_t gt = xml->find('>', open);
-        if (gt == std::string::npos) return false;
-        size_t end = xml->find(close, gt);
-        if (end == std::string::npos) return false;
-        std::string inner = xml->substr(gt + 1, end - (gt + 1));
-        bool matches = inner.find('$') != std::string::npos || LooksLikeGroupLeave(inner);
-        if (!matches) {
-            cursor = end + close.size();
-            continue;
-        }
-        std::string cdata = "<![CDATA[" + EscapeCDATA(body) + "]]>";
-        xml->replace(gt + 1, end - (gt + 1), cdata);
-        return true;
-    }
-    return false;
-}
-
-void ApplyPreferredNicknames(std::string *xml) {
-    std::string rebuilt;
-    size_t last = 0;
-    size_t cursor = 0;
-    bool changed = false;
-    while (true) {
-        size_t blockStart = xml->find("<member>", cursor);
-        if (blockStart == std::string::npos) break;
-        size_t blockEnd = xml->find("</member>", blockStart);
-        if (blockEnd == std::string::npos) break;
-        std::string block = xml->substr(blockStart, blockEnd - blockStart);
-        std::string preferred = PreferredMemberName(block);
-        if (!preferred.empty()) {
-            std::string updated = block;
-            // 资料链接显示的是 <nickname>。群名片在 displayname 时要写进这个标签，
-            // 点开看到的才是群昵称，不是微信昵称。
-            if (!SetTagCDATA(&updated, "nickname", preferred)) {
-                updated += "<nickname><![CDATA[" + EscapeCDATA(preferred) + "]]></nickname>";
-            }
-            rebuilt.append(*xml, last, blockStart - last);
-            rebuilt += updated;
-            last = blockEnd;
-            changed = true;
-        }
-        cursor = blockEnd + 9;
-    }
-    if (changed) {
-        rebuilt.append(*xml, last, std::string::npos);
-        *xml = rebuilt;
-    }
-}
-
 // 微信把正文放进 JSON 时用严格 UTF-8，遇到坏字节会抛 type_error.316 且无人捕获。
 bool ValidUTF8(const std::string &value) {
     const auto *bytes = reinterpret_cast<const unsigned char *>(value.data());
@@ -837,16 +741,226 @@ std::string UTF8Safe(const std::string &value) {
     return out;
 }
 
+std::string NormalizeLeaveName(std::string name);
+
+std::string CutAtLeaveMarker(const std::string &text) {
+    const char *markers[] = {
+        "退出了群聊", "退出群聊", "left the group",
+        "移出了群聊", "被移出群聊", "移除了群聊", "移出群聊",
+    };
+    size_t best = std::string::npos;
+    size_t bestLength = 0;
+    for (const char *marker : markers) {
+        size_t position = text.find(marker);
+        if (position == std::string::npos) continue;
+        if (best != std::string::npos && position >= best) continue;
+        best = position;
+        bestLength = strlen(marker);
+    }
+    if (best == std::string::npos) return Trim(text);
+    return Trim(text.substr(0, best + bestLength));
+}
+
+// 官方灰字。XML 取 template 里的那句，纯文本取到「退出/移出了群聊」为止，丢掉后面的 wxid。
+std::string VisibleOfficialLine(const std::string &content) {
+    std::string templ = TagValue(content, "template");
+    if (!templ.empty()) return CutAtLeaveMarker(templ);
+    if (content.find('<') != std::string::npos) return "";
+    return CutAtLeaveMarker(content);
+}
+
+// 官方 template 里的 $kickoutname$ 换成显示名。灰字没有链接表，占位符会原样露出来。
+std::string ReplaceDollarTokens(std::string text, const std::string &name) {
+    if (name.empty() || name.find('$') != std::string::npos) return text;
+    size_t pos = 0;
+    while (pos < text.size()) {
+        size_t open = text.find('$', pos);
+        if (open == std::string::npos) break;
+        size_t close = text.find('$', open + 1);
+        if (close == std::string::npos || close == open + 1) break;
+        bool ident = true;
+        for (size_t i = open + 1; i < close; i++) {
+            unsigned char c = static_cast<unsigned char>(text[i]);
+            if (!std::isalnum(c) && c != '_') {
+                ident = false;
+                break;
+            }
+        }
+        if (!ident) {
+            pos = open + 1;
+            continue;
+        }
+        text.replace(open, close - open + 1, name);
+        pos = open + name.size();
+    }
+    return text;
+}
+
+bool ValidToken(const std::string &token) {
+    if (token.empty() || token.size() > 32) return false;
+    for (unsigned char c : token) {
+        if (!std::isalnum(c) && c != '_') return false;
+    }
+    return true;
+}
+
+std::string EscapeCDATA(const std::string &value) {
+    std::string out;
+    out.reserve(value.size());
+    size_t cursor = 0;
+    while (true) {
+        size_t pos = value.find("]]>", cursor);
+        if (pos == std::string::npos) {
+            out.append(value, cursor, std::string::npos);
+            break;
+        }
+        out.append(value, cursor, pos - cursor);
+        out += "]]]]><![CDATA[>";
+        cursor = pos + 3;
+    }
+    return out;
+}
+
+std::string AttributeNear(const std::string &xml, size_t anchor, const char *key) {
+    size_t begin = anchor > 180 ? anchor - 180 : 0;
+    size_t end = std::min(xml.size(), anchor + 180);
+    std::string slice = xml.substr(begin, end - begin);
+    std::string pattern = std::string(key) + "=\"";
+    size_t pos = slice.find(pattern);
+    if (pos == std::string::npos) return "";
+    pos += pattern.size();
+    size_t quote = slice.find('"', pos);
+    if (quote == std::string::npos) return "";
+    return slice.substr(pos, quote - pos);
+}
+
+// 沿用官方链接的名字（kickoutname / adder）。自造 leaver 时，Mac 对不上成员，
+// 蓝字会显示成 Link。没有现成名字就用 kickoutname，这是退群模板本来就认的。
+std::string ProfileLinkToken(const std::string &xml) {
+    size_t pos = 0;
+    while ((pos = xml.find("link_profile", pos)) != std::string::npos) {
+        std::string name = AttributeNear(xml, pos, "name");
+        if (ValidToken(name)) return name;
+        pos += 12;
+    }
+    pos = 0;
+    while ((pos = xml.find('$', pos)) != std::string::npos) {
+        size_t end = xml.find('$', pos + 1);
+        if (end == std::string::npos || end - pos > 40) {
+            pos++;
+            continue;
+        }
+        std::string name = xml.substr(pos + 1, end - pos - 1);
+        if (ValidToken(name)) return name;
+        pos = end + 1;
+    }
+    return "";
+}
+
+bool SetTagCDATA(std::string *xml, const char *tag, const std::string &body) {
+    std::string openPrefix = std::string("<") + tag;
+    std::string close = std::string("</") + tag + ">";
+    size_t open = xml->find(openPrefix);
+    if (open == std::string::npos) return false;
+    size_t after = open + openPrefix.size();
+    if (after < xml->size()) {
+        char next = (*xml)[after];
+        if (next != '>' && next != ' ' && next != '\t' && next != '\n' && next != '\r' && next != '/') {
+            return false;
+        }
+    }
+    size_t gt = xml->find('>', open);
+    if (gt == std::string::npos) return false;
+    size_t end = xml->find(close, gt);
+    if (end == std::string::npos) return false;
+    xml->replace(gt + 1, end - (gt + 1), "<![CDATA[" + EscapeCDATA(body) + "]]>");
+    return true;
+}
+
+bool ReplaceMatchingTag(std::string *xml, const char *tag, const std::string &body) {
+    std::string openPrefix = std::string("<") + tag;
+    std::string close = std::string("</") + tag + ">";
+    size_t cursor = 0;
+    while (cursor < xml->size()) {
+        size_t open = xml->find(openPrefix, cursor);
+        if (open == std::string::npos) return false;
+        size_t after = open + openPrefix.size();
+        if (after < xml->size()) {
+            char next = (*xml)[after];
+            if (next != '>' && next != ' ' && next != '\t' && next != '\n' && next != '\r' && next != '/') {
+                cursor = after;
+                continue;
+            }
+        }
+        size_t gt = xml->find('>', open);
+        if (gt == std::string::npos) return false;
+        size_t end = xml->find(close, gt);
+        if (end == std::string::npos) return false;
+        std::string inner = xml->substr(gt + 1, end - (gt + 1));
+        bool matches = inner.find('$') != std::string::npos || LooksLikeGroupLeave(inner);
+        if (!matches) {
+            cursor = end + close.size();
+            continue;
+        }
+        xml->replace(gt + 1, end - (gt + 1), "<![CDATA[" + EscapeCDATA(body) + "]]>");
+        return true;
+    }
+    return false;
+}
+
+void ApplyPreferredNicknames(std::string *xml) {
+    std::string rebuilt;
+    size_t last = 0;
+    size_t cursor = 0;
+    bool changed = false;
+    while (true) {
+        size_t blockStart = xml->find("<member>", cursor);
+        if (blockStart == std::string::npos) break;
+        size_t blockEnd = xml->find("</member>", blockStart);
+        if (blockEnd == std::string::npos) break;
+        std::string block = xml->substr(blockStart, blockEnd - blockStart);
+        std::string preferred = PreferredMemberName(block);
+        if (!preferred.empty()) {
+            std::string updated = block;
+            if (!SetTagCDATA(&updated, "nickname", preferred)) {
+                updated += "<nickname><![CDATA[" + EscapeCDATA(preferred) + "]]></nickname>";
+            }
+            rebuilt.append(*xml, last, blockStart - last);
+            rebuilt += updated;
+            last = blockEnd;
+            changed = true;
+        }
+        cursor = blockEnd + 9;
+    }
+    if (changed) {
+        rebuilt.append(*xml, last, std::string::npos);
+        *xml = rebuilt;
+    }
+}
+
+std::string EscapeXMLText(const std::string &value) {
+    std::string out;
+    out.reserve(value.size());
+    for (unsigned char c : value) {
+        if (c == '&') out += "&amp;";
+        else if (c == '<') out += "&lt;";
+        else if (c == '>') out += "&gt;";
+        else out.push_back(static_cast<char>(c));
+    }
+    return out;
+}
+
 std::string MemberListXML(const std::vector<Member> &members) {
     std::string xml;
     for (const auto &member : members) {
-        if (!MemberLinkable(member)) continue;
+        if (!CanProfileLink(member)) continue;
         std::string id = UTF8Safe(member.id);
         std::string name = UTF8Safe(member.name.empty() ? member.id : member.name);
         if (id.empty() || name.empty()) continue;
-        xml += "<member><username><![CDATA[" + EscapeCDATA(id) +
-               "]]></username><nickname><![CDATA[" + EscapeCDATA(name) +
-               "]]></nickname></member>";
+        xml += "<member><username>" + EscapeXMLText(id) +
+               "</username><nickname>" + EscapeXMLText(name) +
+               "</nickname></member>";
+        break;
     }
     return xml;
 }
@@ -854,12 +968,13 @@ std::string MemberListXML(const std::vector<Member> &members) {
 std::string BuildProfileSysmsg(const std::string &body,
                                const std::string &token,
                                const std::vector<Member> &members) {
+    std::string list = MemberListXML(members);
+    if (list.empty() || !ValidToken(token)) return "";
     return "<sysmsg type=\"sysmsgtemplate\"><sysmsgtemplate>"
            "<content_template type=\"tmpl_type_profile\">"
-           "<plain><![CDATA[]]></plain>"
            "<template><![CDATA[" + EscapeCDATA(body) + "]]></template>"
            "<link_list><link name=\"" + token + "\" type=\"link_profile\"><memberlist>" +
-           MemberListXML(members) +
+           list +
            "</memberlist></link></link_list>"
            "</content_template></sysmsgtemplate></sysmsg>";
 }
@@ -868,72 +983,108 @@ void InjectProfileLink(std::string *xml,
                        const std::string &token,
                        const std::vector<Member> &members) {
     if (xml->find("link_profile") != std::string::npos) return;
+    std::string list = MemberListXML(members);
+    if (list.empty() || !ValidToken(token)) return;
     std::string link = "<link name=\"" + token + "\" type=\"link_profile\"><memberlist>" +
-                       MemberListXML(members) + "</memberlist></link>";
+                       list + "</memberlist></link>";
     size_t listEnd = xml->find("</link_list>");
     if (listEnd != std::string::npos) {
         xml->insert(listEnd, link);
         return;
     }
-    std::string list = "<link_list>" + link + "</link_list>";
+    std::string wrapped = "<link_list>" + link + "</link_list>";
     const char *anchors[] = {"</content_template>", "</sysmsgtemplate>", "</sysmsg>"};
     for (const char *anchor : anchors) {
         size_t pos = xml->find(anchor);
         if (pos != std::string::npos) {
-            xml->insert(pos, list);
+            xml->insert(pos, wrapped);
             return;
         }
     }
-    *xml += list;
+    *xml += wrapped;
 }
 
-std::string EnsureSessionPrefix(const std::string &xml, const std::string &groupID) {
-    if (groupID.empty()) return xml;
-    std::string prefix = groupID + ":";
-    if (xml.rfind(prefix, 0) == 0) return xml;
-    return groupID + ":\n" + xml;
+// 官方那句里的人名换成 $token$。已有同一个占位符就不动，蓝字还是原来那条链接。
+std::string OfficialLineForLink(const std::string &content,
+                                const std::string &token,
+                                const std::string &displayName) {
+    std::string official = VisibleOfficialLine(content);
+    std::string placeholder = "$" + token + "$";
+    if (official.find(placeholder) != std::string::npos) return official;
+    size_t pos = 0;
+    while (pos < official.size()) {
+        size_t open = official.find('$', pos);
+        if (open == std::string::npos) break;
+        size_t close = official.find('$', open + 1);
+        if (close == std::string::npos || close == open + 1) break;
+        bool ident = true;
+        for (size_t i = open + 1; i < close; i++) {
+            unsigned char c = static_cast<unsigned char>(official[i]);
+            if (!std::isalnum(c) && c != '_') {
+                ident = false;
+                break;
+            }
+        }
+        if (!ident) {
+            pos = open + 1;
+            continue;
+        }
+        official.replace(open, close - open + 1, placeholder);
+        pos = open + placeholder.size();
+    }
+    if (!displayName.empty() && official.find(placeholder) == std::string::npos) {
+        size_t namePos = official.find(displayName);
+        if (namePos != std::string::npos) {
+            official.replace(namePos, displayName.size(), placeholder);
+        }
+    }
+    return official;
 }
 
 std::string RenderedPayload(const std::string &content, const GroupLeaveEvent &event) {
-    std::string token;
-    // 一条资料链接只放一个人。多人塞进同一个 link_profile 时，后面的 JSON 编码会崩。
-    int linkableCount = 0;
+    std::string name = UTF8Safe(event.who);
+    // 认不出人就不改原文。官方系统灰字留着，避免空名字把整段吃掉。
+    // NormalizeLeaveName 会去掉空格，只用来判断空名，显示仍保留「Dollar Max」。
+    if (NormalizeLeaveName(name).empty()) return content;
+
+    std::vector<Member> linked;
     for (const auto &member : event.members) {
-        if (MemberLinkable(member)) linkableCount++;
+        if (CanProfileLink(member)) linked.push_back(member);
     }
-    bool canLink = linkableCount == 1;
+    // 一条资料链接只放一个人。多人或没有用户名时退回普通灰字。
+    bool canLink = linked.size() == 1;
+    std::string token;
     if (canLink) {
         token = ProfileLinkToken(content);
-        if (!ValidToken(token)) token = "leaver";
+        if (!ValidToken(token)) token = "kickoutname";
     }
-    std::string nameForTemplate = canLink ? ("$" + token + "$") : UTF8Safe(event.who);
-    std::string body = RenderLeaveTemplate(nameForTemplate, event.timeText, event.whoID,
-                                           event.groupID, true);
-    if (body.empty()) return content;
+    std::string nameForTemplate = canLink ? ("$" + token + "$") : name;
+    std::string monitor = RenderLeaveTemplate(nameForTemplate, event.timeText, event.whoID,
+                                              event.groupID, true);
+    if (monitor.empty() || ContainsProfileLink(monitor)) return content;
 
-    // 49 appmsg 的卡片外壳没有 link_profile 渲染能力。把正文换成微信进群提示
-    // 同款的 sysmsgtemplate，并由调用方把消息类型改成 10000，群昵称才能点开资料页。
-    if (content.find("<appmsg") != std::string::npos) {
-        if (!canLink) return body;
-        return EnsureSessionPrefix(BuildProfileSysmsg(body, token, event.members), event.groupID);
-    }
+    std::string displayName = name;
+    if (canLink && !linked[0].name.empty()) displayName = UTF8Safe(linked[0].name);
+    std::string official = canLink ? OfficialLineForLink(content, token, displayName)
+                                   : ReplaceDollarTokens(VisibleOfficialLine(content), name);
+    std::string body = official.empty() ? monitor : official + "\n" + monitor;
+    if (!canLink) return body;
 
-    if (content.find('<') == std::string::npos) {
-        if (!canLink) return body;
-        return EnsureSessionPrefix(BuildProfileSysmsg(body, token, event.members), event.groupID);
-    }
+    std::string built = BuildProfileSysmsg(body, token, linked);
+    if (built.empty()) return body;
+
+    bool existingLink = content.find("link_profile") != std::string::npos &&
+                        content.find("<appmsg") == std::string::npos;
+    if (!existingLink) return built;
 
     std::string xml = content;
     ApplyPreferredNicknames(&xml);
     bool replaced = ReplaceMatchingTag(&xml, "template", body);
     replaced = ReplaceMatchingTag(&xml, "text", body) || replaced;
-    if (!replaced) {
-        if (!canLink) return body;
-        return EnsureSessionPrefix(BuildProfileSysmsg(body, token, event.members), event.groupID);
-    }
-    if (canLink) InjectProfileLink(&xml, token, event.members);
+    if (!replaced) return built;
+    InjectProfileLink(&xml, token, linked);
     if (xml.find(kLeaveSentinel) == std::string::npos) xml += kLeaveSentinel;
-    return EnsureSessionPrefix(xml, event.groupID);
+    return xml;
 }
 
 struct LeaveSlot {
@@ -990,59 +1141,149 @@ struct SeenLeave {
     std::string groupID;
     std::string kind;   // id / name
     std::string value;
-    double at = 0;
+    double epoch = 0;
+    bool linked = false;
 };
 
 std::mutex gSeenMutex;
 std::vector<SeenLeave> gSeenLeaves;
 
-bool RealLeaveName(const std::string &name) {
-    return !name.empty() && name != "未知成员";
+std::string NormalizeLeaveName(std::string name) {
+    std::string out;
+    out.reserve(name.size());
+    for (size_t i = 0; i < name.size();) {
+        if (name.compare(i, 3, "\xE2\x80\x8B") == 0) {
+            i += 3;
+            continue;
+        }
+        unsigned char c = static_cast<unsigned char>(name[i]);
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+            i++;
+            continue;
+        }
+        out.push_back(name[i]);
+        i++;
+    }
+    if (out == "未知成员") return "";
+    return out;
 }
 
-bool LeaveIsLive(double epoch, double now) {
-    if (epoch <= 0) return false;
-    double age = now - epoch;
-    // 刚到的灰字、XML、群助手卡片。更早的历史记录滚进视野时照常改写，不参与去重。
-    return age >= -5.0 && age <= kLeaveDedupSeconds;
+bool SameLeaveMoment(double left, double right) {
+    if (left <= 0 || right <= 0) return false;
+    double gap = left - right;
+    if (gap < 0) gap = -gap;
+    return gap <= kLeaveDedupSeconds;
 }
 
-void PruneSeenLeaves(double now) {
-    gSeenLeaves.erase(std::remove_if(gSeenLeaves.begin(), gSeenLeaves.end(), [&](const SeenLeave &item) {
-        return now - item.at > kLeaveDedupSeconds;
-    }), gSeenLeaves.end());
+void PruneSeenLeaves() {
     if (gSeenLeaves.size() > 64) {
         gSeenLeaves.erase(gSeenLeaves.begin(), gSeenLeaves.end() - 64);
     }
 }
 
 bool SeenLeaveValue(const std::string &group, const std::string &kind,
-                    const std::string &value, double now) {
+                    const std::string &value, double epoch) {
     if (value.empty()) return false;
     for (const auto &item : gSeenLeaves) {
         if (item.kind != kind || item.value != value) continue;
-        if (now - item.at > kLeaveDedupSeconds) continue;
+        if (!SameLeaveMoment(epoch, item.epoch)) continue;
         if (!group.empty() && !item.groupID.empty() && group != item.groupID) continue;
         return true;
     }
     return false;
 }
 
+bool SeenLeaveMatches(const SeenLeave &item, const std::string &group,
+                      const std::string &kind, const std::string &value, double epoch) {
+    if (value.empty() || item.kind != kind || item.value != value) return false;
+    if (!SameLeaveMoment(epoch, item.epoch)) return false;
+    if (!group.empty() && !item.groupID.empty() && group != item.groupID) return false;
+    return true;
+}
+
+bool SeenLeaveWasLinked(const std::string &group, const std::string &kind,
+                        const std::string &value, double epoch) {
+    for (const auto &item : gSeenLeaves) {
+        if (SeenLeaveMatches(item, group, kind, value, epoch) && item.linked) return true;
+    }
+    return false;
+}
+
+void MarkLeaveLinked(const std::string &group, const std::string &kind,
+                     const std::string &value, double epoch) {
+    for (auto &item : gSeenLeaves) {
+        if (SeenLeaveMatches(item, group, kind, value, epoch)) item.linked = true;
+    }
+}
+
 void RememberLeaveValue(const std::string &group, const std::string &kind,
-                        const std::string &value, double now) {
+                        const std::string &value, double epoch, bool linked) {
     if (value.empty()) return;
-    if (SeenLeaveValue(group, kind, value, now)) return;
-    gSeenLeaves.push_back({group, kind, value, now});
+    if (SeenLeaveValue(group, kind, value, epoch)) {
+        if (linked) MarkLeaveLinked(group, kind, value, epoch);
+        return;
+    }
+    gSeenLeaves.push_back({group, kind, value, epoch, linked});
+}
+
+bool TrustedAccountID(const std::string &id) {
+    if (id.rfind("wxid_", 0) != 0 && id.rfind("gh_", 0) != 0) return false;
+    if (id.size() < 4 || id.size() > 64 || EndsWithChatroom(id)) return false;
+    for (unsigned char c : id) {
+        if (!std::isalnum(c) && c != '_' && c != '-') return false;
+    }
+    return true;
+}
+
+std::string ActualSenderID(const void *message) {
+    if (!message) return "";
+    std::string value;
+    const auto *base = reinterpret_cast<const uint8_t *>(message);
+    if (!ReadLibcppStringAt(base + kActualSenderOffset, value)) return "";
+    return value;
+}
+
+// 灰字经常只有「阿远退出了群聊」，用户名在 +0x48。已经有成员表账号时不覆盖。
+void ApplyActualSender(GroupLeaveEvent *event, const std::string &sender) {
+    if (!event || !TrustedAccountID(sender) || sender == event->groupID) return;
+    @autoreleasepool {
+        NSString *selfID = WCROriginalIDSelfWXID();
+        const char *selfBytes = selfID.UTF8String;
+        if (selfBytes && sender == selfBytes) return;
+    }
+    for (const auto &member : event->members) {
+        if (CanProfileLink(member)) return;
+    }
+    if (event->members.size() > 1) return;
+    if (event->members.empty()) {
+        std::string name = NormalizeLeaveName(event->who);
+        if (name.empty()) name = sender;
+        event->members.push_back({sender, name, true});
+    } else if (event->members[0].id.empty() || !event->members[0].serverUser) {
+        event->members[0].id = sender;
+        event->members[0].serverUser = true;
+    }
+    if (event->whoID.empty()) event->whoID = sender;
+}
+
+bool EventCanProfileLink(const GroupLeaveEvent &event) {
+    int linkable = 0;
+    for (const auto &member : event.members) {
+        if (CanProfileLink(member)) linkable++;
+    }
+    return linkable == 1;
 }
 
 std::string MemberDisplayName(const Member &member) {
-    if (!RealLeaveName(member.name) || member.name == member.id) return "";
-    return member.name;
+    std::string name = NormalizeLeaveName(member.name);
+    if (name.empty() || name == member.id) return "";
+    return name;
 }
 
-// 这条里每个能对上的人之前都提示过，才算同一次退群的重复。
+// 同一群、消息时间相差 10 分钟内，显示名或账号对上过，就是同一次退群。
+// 用消息自己的时间，不用当前时钟：收口晚了，按当前时钟会把早已分开的几条一起放行。
 // 有新人时仍提示，避免「A 已提示、随后 A 和 B 被一起移出」把 B 吞掉。
-bool ClaimLeaveNotice(const GroupLeaveEvent &event, double now) {
+bool ClaimLeaveNotice(const GroupLeaveEvent &event) {
     struct Identity {
         std::string id;
         std::string name;
@@ -1050,15 +1291,17 @@ bool ClaimLeaveNotice(const GroupLeaveEvent &event, double now) {
     std::vector<Identity> people;
     for (const auto &member : event.members) {
         std::string name = MemberDisplayName(member);
-        if (member.id.empty() && name.empty()) continue;
-        people.push_back({member.id, name});
+        std::string id = member.id;
+        if (id.empty() && name.empty()) continue;
+        people.push_back({id, name});
     }
-    if (people.empty() && RealLeaveName(event.who)) {
-        people.push_back({"", event.who});
+    std::string who = NormalizeLeaveName(event.who);
+    if (people.empty() && !who.empty()) {
+        people.push_back({"", who});
     }
 
     std::lock_guard<std::mutex> lock(gSeenMutex);
-    PruneSeenLeaves(now);
+    PruneSeenLeaves();
     int comparable = 0;
     bool allSeen = true;
     for (const auto &person : people) {
@@ -1066,54 +1309,112 @@ bool ClaimLeaveNotice(const GroupLeaveEvent &event, double now) {
         bool hasName = !person.name.empty();
         if (!hasID && !hasName) continue;
         comparable++;
-        bool idSeen = hasID && SeenLeaveValue(event.groupID, "id", person.id, now);
-        bool nameSeen = hasName && SeenLeaveValue(event.groupID, "name", person.name, now);
-        // 名字已经伴随资料链接提示过时，群助手卡片里的另一套账号也算同一个人。
-        // 之前只有明文、这条才带用户名，则再提示一次，把可点的昵称留下来。
-        bool linked = hasName && SeenLeaveValue(event.groupID, "link", person.name, now);
-        bool seen = idSeen || nameSeen;
-        if (hasID && !idSeen && nameSeen && !linked) seen = false;
-        if (!seen) allSeen = false;
+        bool idSeen = hasID && SeenLeaveValue(event.groupID, "id", person.id, event.epoch);
+        bool nameSeen = hasName && SeenLeaveValue(event.groupID, "name", person.name, event.epoch);
+        if (!(idSeen || nameSeen)) allSeen = false;
+    }
+    if (!who.empty() && SeenLeaveValue(event.groupID, "name", who, event.epoch)) {
+        comparable++;
+        // who 已经提示过，这一条就是重复，即使成员表里还有一个对不上的别名。
+        allSeen = true;
     }
     if (comparable == 0) return true;
-    if (allSeen) return false;
+    // 先到的灰字没有用户名时，后面那条带资料链的不要吞掉，名字才能点开。
+    bool incomingLink = EventCanProfileLink(event);
+    if (allSeen) {
+        if (!incomingLink) return false;
+        bool priorLinked = false;
+        for (const auto &person : people) {
+            if (!person.id.empty() &&
+                SeenLeaveWasLinked(event.groupID, "id", person.id, event.epoch)) {
+                priorLinked = true;
+            }
+            if (!person.name.empty() &&
+                SeenLeaveWasLinked(event.groupID, "name", person.name, event.epoch)) {
+                priorLinked = true;
+            }
+        }
+        if (!who.empty() &&
+            SeenLeaveWasLinked(event.groupID, "name", who, event.epoch)) {
+            priorLinked = true;
+        }
+        if (priorLinked) return false;
+        for (const auto &person : people) {
+            MarkLeaveLinked(event.groupID, "id", person.id, event.epoch);
+            MarkLeaveLinked(event.groupID, "name", person.name, event.epoch);
+        }
+        if (!who.empty()) MarkLeaveLinked(event.groupID, "name", who, event.epoch);
+        return true;
+    }
 
     for (const auto &person : people) {
-        RememberLeaveValue(event.groupID, "id", person.id, now);
-        RememberLeaveValue(event.groupID, "name", person.name, now);
-        if (!person.id.empty() && !person.name.empty()) {
-            RememberLeaveValue(event.groupID, "link", person.name, now);
-        }
+        RememberLeaveValue(event.groupID, "id", person.id, event.epoch, incomingLink);
+        RememberLeaveValue(event.groupID, "name", person.name, event.epoch, incomingLink);
     }
-    if (RealLeaveName(event.who)) {
-        RememberLeaveValue(event.groupID, "name", event.who, now);
+    if (!who.empty()) {
+        RememberLeaveValue(event.groupID, "name", who, event.epoch, incomingLink);
     }
     return true;
 }
 
-// 重复的明文改成一长段空格。短于 23 字节会落进短字符串，微信再按严格 UTF-8
-// 编 JSON 时会读到尾部垃圾并抛出未捕获的 type_error.316。
-// 不改消息类型，也不改 XML：10002 被换成非 XML 后，解析器同样会抛异常。
+// 短于 23 字节会落进短字符串。微信再按严格 UTF-8 编 JSON 时会读到尾部垃圾。
 std::string HiddenLeaveText() {
     std::string hidden(24, ' ');
     hidden += kLeaveSentinel;
     return hidden;
 }
 
-void HideDuplicateLeave(const std::vector<LeaveSlot> &slots) {
+void EraseTagBlock(std::string *xml, const char *open, const char *close) {
+    size_t openLength = strlen(open);
+    size_t closeLength = strlen(close);
+    while (true) {
+        size_t start = xml->find(open);
+        if (start == std::string::npos) return;
+        size_t end = xml->find(close, start + openLength);
+        if (end == std::string::npos) return;
+        xml->erase(start, end + closeLength - start);
+    }
+}
+
+// 同一人后面的那几条不再写监控模板。明文收成空格；10002 只把正文改成空格并拆掉
+// 资料链接，不改消息类型，也不把 XML 换成非 XML。空的 link_profile 会在渲染时闪退。
+void HideDuplicateLeave(void *message, uint32_t messageType,
+                        const std::vector<LeaveSlot> &slots,
+                        const std::string &groupID) {
     const std::string hidden = HiddenLeaveText();
+    bool hideApp = false;
     for (const auto &slot : slots) {
         if (AlreadyRewritten(slot.text) || !LooksLikeGroupLeave(slot.text)) continue;
-        if (slot.text.find('<') != std::string::npos) continue;
-        AssignLeaveText(slot.address, hidden);
+        if (slot.text.find('<') == std::string::npos) {
+            if (messageType == kSystemCommandType) continue;
+            AssignLeaveText(slot.address, hidden);
+            continue;
+        }
+        if (messageType == kAppMessageType) {
+            AssignLeaveText(slot.address, hidden);
+            hideApp = true;
+            continue;
+        }
+        std::string xml = slot.text;
+        bool replaced = ReplaceMatchingTag(&xml, "template", " ");
+        replaced = ReplaceMatchingTag(&xml, "text", " ") || replaced;
+        if (!replaced) continue;
+        EraseTagBlock(&xml, "<link_list>", "</link_list>");
+        if (xml.find(kLeaveSentinel) == std::string::npos) xml += kLeaveSentinel;
+        AssignLeaveText(slot.address, xml);
+    }
+    if (hideApp) {
+        AssignMessageType(message, kSystemTipType);
+        if (!groupID.empty()) AssignFromUser(message, groupID);
     }
 }
 
 }  // namespace
 
 // 捕获点观察者回调：每条进入收口函数的消息都会经过这里。先认 10000/10002/49，
-// 再认退群文案。灰字每次都改，除非正文里已经有哨兵。同一群同一成员 60 秒内
-// 只保留第一条。后面的明文灰字收成空格，XML 和群助手卡片不再改写。
+// 再认退群文案。官方那句保留，监控接在后面；有一个真实用户名时名字做成资料链接。
+// 正文里已有哨兵就不再接。同一人 10 分钟内只留第一条监控提示，后面的明文和 XML
+// 收掉，不再各发一条。文字通知同样只发一次。
 // 任何异常都必须吞掉——绝不能让解析器带病运行。
 extern "C" void WCRGroupLeaveOnMessage(const void *message) {
     if (!message || !gEnabled.load()) return;
@@ -1135,14 +1436,21 @@ extern "C" void WCRGroupLeaveOnMessage(const void *message) {
             GroupLeaveEvent noticeEvent;
             bool haveNotice = false;
             int noticeRank = -1;
-            bool convertedAppMessage = false;
             std::string convertedGroupID;
             bool anyRewritten = false;
+            bool wroteProfile = false;
+            // 同一人 10 分钟内只保留第一条监控提示。后面的灰字、XML、群助手卡片
+            // 收掉，避免聊天里连出好几条「检测有人逃离此群」。
+            bool notify = true;
             for (const auto &slot : slots) {
                 if (AlreadyRewritten(slot.text) || !LooksLikeGroupLeave(slot.text)) continue;
                 GroupLeaveEvent event;
                 if (!ParseGroupLeaveEvent(slot.text, const_cast<void *>(message), &event)) continue;
-                bool memberTable = slot.text.find("<member>") != std::string::npos;
+                if (messageType != kAppMessageType) {
+                    ApplyActualSender(&event, ActualSenderID(message));
+                }
+                bool memberTable = slot.text.find("<member>") != std::string::npos ||
+                                   slot.text.find("<Member>") != std::string::npos;
                 int rank = memberTable ? 4 : 0;
                 std::vector<Member> linkable;
                 for (const auto &member : event.members) {
@@ -1164,14 +1472,11 @@ extern "C" void WCRGroupLeaveOnMessage(const void *message) {
                 }
             }
 
-            if (haveNotice) {
-                double now = [[NSDate date] timeIntervalSince1970];
-                if (LeaveIsLive(noticeEvent.epoch, now) &&
-                    !ClaimLeaveNotice(noticeEvent, now)) {
-                    HideDuplicateLeave(slots);
-                    os_log_info(WCRLeaveLog(), "group leave duplicate suppressed");
-                    return;
-                }
+            if (haveNotice && !ClaimLeaveNotice(noticeEvent)) {
+                HideDuplicateLeave(const_cast<void *>(message), messageType, slots,
+                                   noticeEvent.groupID);
+                os_log_info(WCRLeaveLog(), "group leave duplicate suppressed");
+                return;
             }
 
             for (const auto &slot : slots) {
@@ -1185,24 +1490,37 @@ extern "C" void WCRGroupLeaveOnMessage(const void *message) {
                 if (borrowedFromTable || (!slotCanLink && !borrowed.empty())) {
                     event.members = borrowed;
                 }
+                if (messageType != kAppMessageType) {
+                    ApplyActualSender(&event, ActualSenderID(message));
+                }
                 std::string rewritten = RenderedPayload(slot.text, event);
                 if (rewritten != slot.text) {
                     AssignLeaveText(slot.address, rewritten);
                     anyRewritten = true;
-                    if (messageType == kAppMessageType) {
-                        convertedAppMessage = true;
-                        if (convertedGroupID.empty()) convertedGroupID = event.groupID;
-                    }
+                    if (rewritten.find("tmpl_type_profile") != std::string::npos) wroteProfile = true;
+                    if (convertedGroupID.empty()) convertedGroupID = event.groupID;
                 }
             }
 
-            if (convertedAppMessage) {
+            // 资料链接必须留在能画蓝字的类型上。10002 的 sysmsg 保持原类型；
+            // 49 的卡片改成 10000，否则还是发送者头像下的「不支持的消息」。
+            // 没有用户名、退回普通灰字时，10002/49 仍收成 10000，避免解析器
+            // 拿纯文本当 XML。
+            if (anyRewritten && wroteProfile && messageType == kAppMessageType) {
                 AssignMessageType(const_cast<void *>(message), kSystemTipType);
-                AssignFromUser(const_cast<void *>(message), convertedGroupID);
+                if (!convertedGroupID.empty()) {
+                    AssignFromUser(const_cast<void *>(message), convertedGroupID);
+                }
                 os_log_info(WCRLeaveLog(), "group leave appmsg converted to system tip");
+            } else if (anyRewritten && !wroteProfile && messageType != kSystemTipType) {
+                AssignMessageType(const_cast<void *>(message), kSystemTipType);
+                if (!convertedGroupID.empty()) {
+                    AssignFromUser(const_cast<void *>(message), convertedGroupID);
+                }
+                os_log_info(WCRLeaveLog(), "group leave converted to plain system tip");
             }
 
-            if (anyRewritten && haveNotice) {
+            if (anyRewritten && haveNotice && notify) {
                 std::string notice = RenderLeaveTemplate(noticeEvent.who, noticeEvent.timeText,
                                                          noticeEvent.whoID, noticeEvent.groupID,
                                                          false);

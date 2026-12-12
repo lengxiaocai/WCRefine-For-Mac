@@ -3,7 +3,7 @@
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 
-static NSString *const kWCRShareGeneratorVersion = @"2";
+static NSString *const kWCRShareGeneratorVersion = @"3";
 static NSString *const kWCRSharePluginkit = @"/usr/bin/pluginkit";
 static NSString *const kWCRShareLsregister =
     @"/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
@@ -11,6 +11,7 @@ static NSString *const kWCRShareLsregister =
 static BOOL gHasEnabledList = NO;
 static NSString *gEnabledList = nil;
 static BOOL gWantsDeliver = NO;
+static NSMutableArray<NSURL *> *gOpenedFiles = nil;
 
 static NSString *WCRShareSupportDirectory(void) {
     return [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/WCRefine"];
@@ -155,7 +156,7 @@ static NSDictionary *WCRShareExtensionInfo(const WCROtherAppSpec *spec,
         @"CFBundleInfoDictionaryVersion" : @"6.0",
         @"CFBundleName" : spec->title,
         @"CFBundlePackageType" : @"XPC!",
-        @"CFBundleShortVersionString" : @"1.0.5",
+        @"CFBundleShortVersionString" : @"1.0.7",
         @"CFBundleVersion" : @"1",
         @"LSMinimumSystemVersion" : @"12.0",
         @"WCRTargetBundleIdentifier" : targetBundleIdentifier,
@@ -168,7 +169,9 @@ static NSDictionary *WCRShareExtensionInfo(const WCROtherAppSpec *spec,
     };
 }
 
-static NSDictionary *WCRShareHostInfo(const WCROtherAppSpec *spec, NSString *hostIdentifier) {
+static NSDictionary *WCRShareHostInfo(const WCROtherAppSpec *spec,
+                                      NSString *hostIdentifier,
+                                      NSString *targetBundleIdentifier) {
     return @{
         @"CFBundleDevelopmentRegion" : @"zh-Hans",
         @"CFBundleDisplayName" : spec->title,
@@ -178,11 +181,13 @@ static NSDictionary *WCRShareHostInfo(const WCROtherAppSpec *spec, NSString *hos
         @"CFBundleInfoDictionaryVersion" : @"6.0",
         @"CFBundleName" : spec->title,
         @"CFBundlePackageType" : @"APPL",
-        @"CFBundleShortVersionString" : @"1.0.5",
+        @"CFBundleShortVersionString" : @"1.0.7",
         @"CFBundleVersion" : @"1",
         @"LSMinimumSystemVersion" : @"12.0",
         @"LSUIElement" : @YES,
         @"NSHighResolutionCapable" : @YES,
+        @"WCRTargetBundleIdentifier" : targetBundleIdentifier ?: @"",
+        @"WCRTargetDisplayName" : spec->title,
     };
 }
 
@@ -209,10 +214,13 @@ static void WCRShareRemoveEntry(NSString *appPath) {
 static NSString *WCRShareStamp(const WCROtherAppSpec *spec,
                                NSString *templatePath,
                                NSString *targetBundleIdentifier) {
-    NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath:templatePath error:nil];
-    return [NSString stringWithFormat:@"%@|%@|%@|%@|%@",
+    NSFileManager *files = [NSFileManager defaultManager];
+    NSDictionary *attributes = [files attributesOfItemAtPath:templatePath error:nil];
+    NSDictionary *hostAttributes = [files attributesOfItemAtPath:[NSBundle.mainBundle executablePath] error:nil];
+    return [NSString stringWithFormat:@"%@|%@|%@|%@|%@|%@",
         kWCRShareGeneratorVersion, spec->identifier, spec->title, targetBundleIdentifier,
-        attributes[NSFileModificationDate] ?: @0];
+        attributes[NSFileModificationDate] ?: @0,
+        hostAttributes[NSFileModificationDate] ?: @0];
 }
 
 static BOOL WCRShareInstall(const WCROtherAppSpec *spec, NSString **errorMessage) {
@@ -221,9 +229,13 @@ static BOOL WCRShareInstall(const WCROtherAppSpec *spec, NSString **errorMessage
         @"Contents/Helpers/WCRefineShare.appex"];
     NSString *templateBinary = [templateAppex stringByAppendingPathComponent:@"Contents/MacOS/WCRefineShare"];
     NSString *stub = [host.bundlePath stringByAppendingPathComponent:@"Contents/Helpers/WCRefineShareHost"];
+    // 微信选中「其他应用」时打开的是外层 App，不再保证会跑里面的扩展。
+    // 外层可执行文件必须能接手压缩包。空壳 main 直接 return 会把这次转发丢掉。
+    NSString *hostBinary = [NSBundle.mainBundle executablePath];
+    if (![[NSFileManager defaultManager] isExecutableFileAtPath:hostBinary]) hostBinary = stub;
     NSString *entitlements = [host.bundlePath stringByAppendingPathComponent:@"Contents/Resources/Share.entitlements"];
     if (![[NSFileManager defaultManager] isExecutableFileAtPath:templateBinary] ||
-        ![[NSFileManager defaultManager] isExecutableFileAtPath:stub]) {
+        ![[NSFileManager defaultManager] isExecutableFileAtPath:hostBinary]) {
         if (errorMessage) *errorMessage = @"其他应用扩展缺少入口文件，请重新覆盖安装。";
         return NO;
     }
@@ -269,7 +281,7 @@ static BOOL WCRShareInstall(const WCROtherAppSpec *spec, NSString **errorMessage
                                 error:nil];
     }
     NSError *copyError = nil;
-    if (![files copyItemAtPath:stub toPath:[contents stringByAppendingPathComponent:@"MacOS/WCRefineShareHost"] error:&copyError] ||
+    if (![files copyItemAtPath:hostBinary toPath:[contents stringByAppendingPathComponent:@"MacOS/WCRefineShareHost"] error:&copyError] ||
         ![files copyItemAtPath:templateAppex toPath:appex error:&copyError]) {
         [files removeItemAtPath:staging error:nil];
         if (errorMessage) *errorMessage = @"没能生成共享入口。";
@@ -281,7 +293,7 @@ static BOOL WCRShareInstall(const WCROtherAppSpec *spec, NSString **errorMessage
             &iconError)) {
         WCRShareLog(iconError.localizedDescription ?: @"图标没能写入");
     }
-    NSDictionary *hostInfo = WCRShareHostInfo(spec, hostIdentifier);
+    NSDictionary *hostInfo = WCRShareHostInfo(spec, hostIdentifier, targetBundleIdentifier);
     NSDictionary *appexInfo = WCRShareExtensionInfo(spec, appexIdentifier, targetBundleIdentifier);
     if (![hostInfo writeToFile:[contents stringByAppendingPathComponent:@"Info.plist"] atomically:YES] ||
         ![appexInfo writeToFile:[appex stringByAppendingPathComponent:@"Contents/Info.plist"] atomically:YES] ||
@@ -381,6 +393,35 @@ static BOOL WCRShareFileIsZip(NSString *path) {
     if (magic.length < 4) return NO;
     const unsigned char *bytes = (const unsigned char *)magic.bytes;
     return bytes[0] == 'P' && bytes[1] == 'K' && bytes[2] == 3 && bytes[3] == 4;
+}
+
+static BOOL WCRShareClaimDelivery(NSString *bundleIdentifier, NSArray<NSURL *> *files) {
+    NSMutableString *marker = [NSMutableString stringWithString:bundleIdentifier ?: @""];
+    for (NSURL *file in files) {
+        NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath:file.path error:nil];
+        NSFileHandle *handle = [NSFileHandle fileHandleForReadingAtPath:file.path];
+        NSData *prefix = [handle readDataOfLength:16];
+        [handle closeFile];
+        [marker appendFormat:@"|%@:%llu:%@",
+            file.lastPathComponent, [attributes fileSize], prefix ?: [NSData data]];
+    }
+    unsigned long hash = 5381;
+    for (NSUInteger index = 0; index < marker.length; ++index) {
+        hash = ((hash << 5) + hash) + [marker characterAtIndex:index];
+    }
+    NSString *directory = [WCRShareSupportDirectory() stringByAppendingPathComponent:@"deliver-claims"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:directory
+                              withIntermediateDirectories:YES
+                                               attributes:nil
+                                                    error:nil];
+    NSString *path = [directory stringByAppendingPathComponent:[NSString stringWithFormat:@"%lx", hash]];
+    NSDate *modified = [[NSFileManager defaultManager] attributesOfItemAtPath:path error:nil][NSFileModificationDate];
+    if ([modified isKindOfClass:[NSDate class]] && [[NSDate date] timeIntervalSinceDate:modified] < 90) {
+        WCRShareLog([NSString stringWithFormat:@"skip duplicate handoff %@", bundleIdentifier]);
+        return NO;
+    }
+    [marker writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    return YES;
 }
 
 static void WCRShareHandOff(NSString *bundleIdentifier, NSString *displayName, NSArray<NSURL *> *files) {
@@ -499,11 +540,77 @@ static NSUInteger WCRShareDrainRelay(void) {
             }
             continue;
         }
+        if (!WCRShareClaimDelivery(bundleIdentifier, files)) {
+            WCRShareMarkDelivered(batch);
+            finished += 1;
+            continue;
+        }
         WCRShareHandOff(bundleIdentifier, displayName, files);
         WCRShareMarkDelivered(batch);
         finished += 1;
     }
     return finished;
+}
+
+/// 微信现在直接打开外层入口并把压缩包作为文件交过来。写进 Relay，交给固定的宿主去打开和粘贴。
+static NSUInteger WCRShareEnqueueOpenedFiles(void) {
+    NSArray<NSURL *> *urls = [gOpenedFiles copy];
+    gOpenedFiles = nil;
+    if (urls.count == 0) return 0;
+    NSString *bundleIdentifier = [NSBundle.mainBundle objectForInfoDictionaryKey:@"WCRTargetBundleIdentifier"];
+    NSString *displayName = [NSBundle.mainBundle objectForInfoDictionaryKey:@"WCRTargetDisplayName"];
+    if (bundleIdentifier.length == 0) {
+        WCRShareLog([NSString stringWithFormat:@"ignore opened files=%lu", (unsigned long)urls.count]);
+        return 0;
+    }
+    NSString *batch = [WCRShareRelayDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    if (![[NSFileManager defaultManager] createDirectoryAtPath:batch
+                                   withIntermediateDirectories:YES
+                                                    attributes:@{NSFilePosixPermissions : @0755}
+                                                         error:nil]) {
+        WCRShareLog(@"enqueue mkdir failed");
+        return 0;
+    }
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    [urls enumerateObjectsUsingBlock:^(NSURL *url, NSUInteger index, BOOL *stop) {
+        (void)stop;
+        if (!url.isFileURL) return;
+        BOOL scoped = [url startAccessingSecurityScopedResource];
+        NSString *name = url.lastPathComponent;
+        if (name.length == 0 || [name isEqualToString:@"."] || [name isEqualToString:@".."]) {
+            name = [NSString stringWithFormat:@"文件-%lu.zip", (unsigned long)index + 1];
+        }
+        name = [name stringByReplacingOccurrencesOfString:@"/" withString:@"-"];
+        NSString *destination = [batch stringByAppendingPathComponent:name];
+        NSError *error = nil;
+        BOOL copied = [[NSFileManager defaultManager] copyItemAtURL:url
+                                                              toURL:[NSURL fileURLWithPath:destination]
+                                                              error:&error];
+        if (scoped) [url stopAccessingSecurityScopedResource];
+        if (!copied || !WCRShareFileIsZip(destination)) {
+            [[NSFileManager defaultManager] removeItemAtPath:destination error:nil];
+            WCRShareLog(error.localizedDescription ?: [NSString stringWithFormat:@"skip opened %@", name]);
+            return;
+        }
+        [names addObject:name];
+    }];
+    if (names.count == 0) {
+        [[NSFileManager defaultManager] removeItemAtPath:batch error:nil];
+        return 0;
+    }
+    NSDictionary *intent = @{
+        @"bundleIdentifier" : bundleIdentifier,
+        @"displayName" : displayName ?: bundleIdentifier,
+        @"files" : names,
+    };
+    NSData *data = [NSJSONSerialization dataWithJSONObject:intent options:0 error:nil];
+    if (![data writeToFile:[batch stringByAppendingPathComponent:@"intent.json"] atomically:YES]) {
+        [[NSFileManager defaultManager] removeItemAtPath:batch error:nil];
+        WCRShareLog(@"enqueue intent failed");
+        return 0;
+    }
+    WCRShareLog([NSString stringWithFormat:@"enqueued %@ files=%lu", displayName ?: bundleIdentifier, (unsigned long)names.count]);
+    return names.count;
 }
 
 @interface WCRShareHostApp : NSObject <NSApplicationDelegate>
@@ -526,10 +633,27 @@ static NSUInteger WCRShareDrainRelay(void) {
     }
 }
 
+- (void)noteFile:(NSURL *)url {
+    if (!url.isFileURL) return;
+    if (!gOpenedFiles) gOpenedFiles = [NSMutableArray array];
+    [gOpenedFiles addObject:url];
+}
+
 - (void)application:(NSApplication *)application openURLs:(NSArray<NSURL *> *)urls {
     (void)application;
-    for (NSURL *url in urls) [self noteURL:url];
+    for (NSURL *url in urls) {
+        if (url.isFileURL) [self noteFile:url];
+        else [self noteURL:url];
+    }
     [self scheduleWork];
+}
+
+- (BOOL)application:(NSApplication *)sender openFile:(NSString *)filename {
+    (void)sender;
+    if (filename.length == 0) return NO;
+    [self noteFile:[NSURL fileURLWithPath:filename]];
+    [self scheduleWork];
+    return YES;
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
@@ -543,14 +667,39 @@ static NSUInteger WCRShareDrainRelay(void) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         @autoreleasepool {
-            if (gHasEnabledList) WCRShareSynchronizeList(gEnabledList ?: @"");
-            if (gWantsDeliver) {
-                for (int attempt = 0; attempt < 20; ++attempt) {
-                    if (WCRShareDrainRelay() > 0) break;
-                    [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
+            BOOL isEntry = [[NSBundle.mainBundle objectForInfoDictionaryKey:@"WCRTargetBundleIdentifier"] length] > 0;
+            NSUInteger enqueued = WCRShareEnqueueOpenedFiles();
+            if (isEntry) {
+                // 入口的 bundle id 每次都不同，辅助功能权限认的是宿主。这里只叫醒宿主。
+                if (enqueued > 0) {
+                    NSURL *deliver = [NSURL URLWithString:@"wcrefine-share://deliver"];
+                    NSWorkspaceOpenConfiguration *configuration = [NSWorkspaceOpenConfiguration configuration];
+                    configuration.activates = NO;
+                    configuration.addsToRecentItems = NO;
+                    __block BOOL settled = NO;
+                    __block BOOL opened = NO;
+                    [[NSWorkspace sharedWorkspace] openURL:deliver
+                                              configuration:configuration
+                                          completionHandler:^(NSRunningApplication *app, NSError *error) {
+                        (void)app;
+                        opened = (error == nil);
+                        if (error) WCRShareLog(error.localizedDescription);
+                        settled = YES;
+                    }];
+                    for (int attempt = 0; attempt < 40 && !settled; ++attempt) {
+                        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+                    }
+                    WCRShareLog([NSString stringWithFormat:@"entry wake host opened=%d", opened]);
+                    if (!opened) WCRShareDrainRelay();
                 }
             } else {
-                WCRShareDrainRelay();
+                if (gHasEnabledList) WCRShareSynchronizeList(gEnabledList ?: @"");
+                NSInteger limit = gWantsDeliver ? 20 : (!gHasEnabledList ? 3 : 1);
+                for (NSInteger attempt = 0; attempt < limit; ++attempt) {
+                    if (WCRShareDrainRelay() > 0) break;
+                    if (attempt + 1 >= limit) break;
+                    [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
+                }
             }
         }
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)),
@@ -566,10 +715,18 @@ int main(void) {
     @autoreleasepool {
         NSApplication *application = [NSApplication sharedApplication];
         WCRShareHostApp *delegate = [[WCRShareHostApp alloc] init];
-        for (NSString *argument in NSProcessInfo.processInfo.arguments) {
+        NSArray<NSString *> *arguments = NSProcessInfo.processInfo.arguments;
+        for (NSUInteger index = 1; index < arguments.count; ++index) {
+            NSString *argument = arguments[index];
             if ([argument hasPrefix:@"--on="]) {
                 gEnabledList = [argument substringFromIndex:@"--on=".length];
                 gHasEnabledList = YES;
+                continue;
+            }
+            if ([argument hasPrefix:@"/"] &&
+                [[NSFileManager defaultManager] fileExistsAtPath:argument]) {
+                if (!gOpenedFiles) gOpenedFiles = [NSMutableArray array];
+                [gOpenedFiles addObject:[NSURL fileURLWithPath:argument]];
             }
         }
         application.delegate = delegate;

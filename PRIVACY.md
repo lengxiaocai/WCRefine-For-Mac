@@ -58,6 +58,13 @@ ID to the macOS general pasteboard when the user clicks the pet.
 
 ## Cleanup
 
-Quit the enhanced copy, then remove its container, logs and any exported plist.
-Removing `~/Applications/WCRefine-WeChat.app` does not remove the original
-WeChat installation or its data.
+Quit the enhanced copy and move `~/Applications/WCRefine-WeChat.app` to the
+Trash. That does not remove the original WeChat installation or its data.
+The manager's "清理本地残留…" command then lists WCRefine files that are no
+longer in use: diagnostics, the share-extension host, a removed multi-instance
+container, and the `WCRefine` directory left inside the shared WeChat
+container. The WeChat container itself, its caches and its preferences file
+are not deleted. Preferences shared with WeChat start unticked; choosing them
+removes only keys that start with `WCRefineMac`. Chosen files go to the Trash.
+A still-installed copy is omitted. Running apps are asked to quit and are
+never force-quit; if one stays open, its files are left in place.

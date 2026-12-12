@@ -96,8 +96,30 @@ constexpr uint64_t kAvatarVtables270390[] = {
     0x947f0f8,
     0x94de070,
 };
+// 270604。绘制函数 0x1cee440，头像虚表 +0x1f0 指向它。
+// 0x84d1458 mmui::XAvatarImage
+// 0x82db888 mmui::ContactHeadView。会话列表和聊天头像是这张表。
+// 0x833d5f0 mmui::SNSAvatarHeadView
+// 标题栏品牌占位不是头像，不能放进这张表。
+constexpr uint64_t kAvatarVtables270604[] = {
+    0x84d1458,
+    0x82db888,
+    0x833d5f0,
+};
+// 270690（4.2.1.98）。绘制函数 0x1d60c40，头像虚表 +0x1f0 指向它。
+// 0x8823fc0 mmui::XAvatarImage
+// 0x8629c50 mmui::ContactHeadView（会话列表和聊天头像）
+// 0x868c148 mmui::SNSAvatarHeadView（朋友圈头像）
+constexpr uint64_t kAvatarVtables270690[] = {
+    0x8823fc0,
+    0x8629c50,
+    0x868c148,
+};
 static const uint64_t *gAvatarVtables = kAvatarVtableOffsets;
 static size_t gAvatarVtableCount = sizeof(kAvatarVtableOffsets) / sizeof(kAvatarVtableOffsets[0]);
+static size_t gModeOffset = kModeOffset;
+static size_t gRadiusXOffset = kRadiusXOffset;
+static size_t gRadiusYOffset = kRadiusYOffset;
 
 static bool WCRWidgetVtableIn(void *widget, const uint64_t *table, size_t count) {
     uintptr_t vtable = 0;
@@ -189,17 +211,17 @@ static void WCRShapeApplyPercent(void *widget, int percent) {
     }
     char *base = (char *)widget;
     gSavedWidget.store(widget);
-    gSavedMode.store(*(uint32_t *)(base + kModeOffset));
-    gSavedRadiusX.store(WCRFloatBits(*(float *)(base + kRadiusXOffset)));
-    gSavedRadiusY.store(WCRFloatBits(*(float *)(base + kRadiusYOffset)));
+    gSavedMode.store(*(uint32_t *)(base + gModeOffset));
+    gSavedRadiusX.store(WCRFloatBits(*(float *)(base + gRadiusXOffset)));
+    gSavedRadiusY.store(WCRFloatBits(*(float *)(base + gRadiusYOffset)));
     if (percent >= 100) {
         // 模式 2 是绘制函数自己的纯圆，不读半径字段。
-        *(uint32_t *)(base + kModeOffset) = kModeCircle;
+        *(uint32_t *)(base + gModeOffset) = kModeCircle;
     } else {
         // 模式 0 会跳过圆角裁剪，部分圆角必须走非 0 非 2 的半径路径。
-        *(uint32_t *)(base + kModeOffset) = kModeRounded;
-        *(float *)(base + kRadiusXOffset) = radius;
-        *(float *)(base + kRadiusYOffset) = radius;
+        *(uint32_t *)(base + gModeOffset) = kModeRounded;
+        *(float *)(base + gRadiusXOffset) = radius;
+        *(float *)(base + gRadiusYOffset) = radius;
     }
 }
 
@@ -219,9 +241,9 @@ void WCRAvatarRoundPostDraw(void *widget) {
     void *saved = gSavedWidget.load();
     if (saved != widget || !widget) return;
     char *base = (char *)widget;
-    *(uint32_t *)(base + kModeOffset) = gSavedMode.load();
-    *(float *)(base + kRadiusXOffset) = WCRBitsFloat(gSavedRadiusX.load());
-    *(float *)(base + kRadiusYOffset) = WCRBitsFloat(gSavedRadiusY.load());
+    *(uint32_t *)(base + gModeOffset) = gSavedMode.load();
+    *(float *)(base + gRadiusXOffset) = WCRBitsFloat(gSavedRadiusX.load());
+    *(float *)(base + gRadiusYOffset) = WCRBitsFloat(gSavedRadiusY.load());
     gSavedWidget.store(nullptr);
 }
 
@@ -277,10 +299,19 @@ BOOL WCRAvatarRoundInstall(NSError **error) {
     } else if (build && strcmp(build, "270390") == 0) {
         gAvatarVtables = kAvatarVtables270390;
         gAvatarVtableCount = sizeof(kAvatarVtables270390) / sizeof(kAvatarVtables270390[0]);
+    } else if (build && strcmp(build, "270604") == 0) {
+        gAvatarVtables = kAvatarVtables270604;
+        gAvatarVtableCount = sizeof(kAvatarVtables270604) / sizeof(kAvatarVtables270604[0]);
+    } else if (build && strcmp(build, "270690") == 0) {
+        gAvatarVtables = kAvatarVtables270690;
+        gAvatarVtableCount = sizeof(kAvatarVtables270690) / sizeof(kAvatarVtables270690[0]);
     } else {
         gAvatarVtables = kAvatarVtableOffsets;
         gAvatarVtableCount = sizeof(kAvatarVtableOffsets) / sizeof(kAvatarVtableOffsets[0]);
     }
+    gModeOffset = profile->avatarModeOffset ? profile->avatarModeOffset : kModeOffset;
+    gRadiusXOffset = profile->avatarRadiusXOffset ? profile->avatarRadiusXOffset : kRadiusXOffset;
+    gRadiusYOffset = profile->avatarRadiusYOffset ? profile->avatarRadiusYOffset : kRadiusYOffset;
 
     uintptr_t slide = 0;
     bool found = false;

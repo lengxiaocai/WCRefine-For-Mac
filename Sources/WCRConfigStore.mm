@@ -61,18 +61,30 @@ NSDictionary *WCRConfigStoreDocument(NSString *pluginVersion) {
     };
 }
 
+static BOOL SessionLocalOK(NSString *local) {
+    if (local.length == 0 || local.length > 96) return NO;
+    NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:
+        @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"];
+    return [local rangeOfCharacterFromSet:allowed.invertedSet].location == NSNotFound;
+}
+
 static BOOL UserNameOK(NSString *userName) {
     if (userName.length < 5 || userName.length > 128) return NO;
     if ([userName isEqualToString:@"filehelper"]) return NO;
-    NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:
-        @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-@"];
-    if ([userName rangeOfCharacterFromSet:allowed.invertedSet].location != NSNotFound) return NO;
-    if ([userName containsString:@"@"]) {
-        return [userName hasSuffix:@"@chatroom"] &&
-               [[userName substringToIndex:userName.length - 9] rangeOfCharacterFromSet:
+    if ([userName hasSuffix:@"@im.chatroom"]) {
+        return SessionLocalOK([userName substringToIndex:userName.length - 12]);
+    }
+    if ([userName hasSuffix:@"@openim"]) {
+        return SessionLocalOK([userName substringToIndex:userName.length - 7]);
+    }
+    if ([userName hasSuffix:@"@chatroom"]) {
+        NSString *prefix = [userName substringToIndex:userName.length - 9];
+        return prefix.length > 0 &&
+               [prefix rangeOfCharacterFromSet:
                     [NSCharacterSet decimalDigitCharacterSet].invertedSet].location == NSNotFound;
     }
-    return YES;
+    if ([userName containsString:@"@"]) return NO;
+    return SessionLocalOK(userName);
 }
 
 static BOOL ValidateContacts(id contacts, NSError **error) {

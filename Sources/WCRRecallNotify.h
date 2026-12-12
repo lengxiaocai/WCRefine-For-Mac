@@ -47,8 +47,9 @@ BOOL WCRRecallNotifyWantsCapture(void);
 /// 关掉不需要的快照。文字外壳和原消息快照分开丢。
 void WCRRecallNotifyReleaseHeldMessages(void);
 
-/// 占位符：{name} {time} {content} {wxid} {session}。
-/// 内容为空时丢掉含 {content} 的整行。不附加灰色提示用的零宽哨兵。
+/// 占位符：{name} {time} {content} {wxid} {session} {group}。
+/// 内容为空时丢掉含 {content} 的整行。群名读不到时丢掉含 {group} 的整行。
+/// 不附加灰色提示用的零宽哨兵。
 NSString *WCRRecallNotifyDefaultTemplate(void);
 NSString *WCRRecallNotifyStoredTemplate(void);
 void WCRRecallNotifySetStoredTemplate(NSString * _Nullable templateString);

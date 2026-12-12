@@ -99,6 +99,25 @@ constexpr uint32_t kFreePrologue270390[4] = {0xb0017110, 0xf9419a10, 0xd61f0200,
 constexpr uint32_t kQStringFreePrologue270390[4] = {0xf0019868, 0x9121e108, 0xeb08001f, 0x54000040};
 constexpr uint32_t kDynCastPrologue270390[4] = {0x90017110, 0xf940de10, 0xd61f0200, 0x90017110};
 constexpr uint32_t kEmojiTypeGetterPrologue270390[4] = {0xf002e928, 0xf9437500, 0xd65f03c0, 0xd100c3ff};
+// 270604 序言和 270351 不同的那些。没列出的仍用上面的基准。
+constexpr uint32_t kBuilderPrologue270604[4] = {0xa9ba6ffc, 0xa90167fa, 0xa9025ff8, 0xa90357f6};
+constexpr uint32_t kAddItemPrologue270604[4] = {0xa9bb67fa, 0xa9015ff8, 0xa90257f6, 0xa9034ff4};
+constexpr uint32_t kInsertActionPrologue270604[4] = {0xd10183ff, 0xa90357f6, 0xa9044ff4, 0xa9057bfd};
+constexpr uint32_t kConnectCleanupPrologue270604[4] = {0xa9be4ff4, 0xa9017bfd, 0x910043fd, 0xf9400013};
+constexpr uint32_t kMallocPrologue270604[4] = {0xd00111f0, 0xf9401a10, 0xd61f0200, 0xd00111f0};
+constexpr uint32_t kFreePrologue270604[4] = {0xd00111f0, 0xf9400610, 0xd61f0200, 0xd00111f0};
+constexpr uint32_t kQStringFreePrologue270604[4] = {0xb00137c8, 0x913f0108, 0xeb08001f, 0x54000040};
+constexpr uint32_t kRecordAssignPrologue270604[4] = {0xa9ba6ffc, 0xa90167fa, 0xa9025ff8, 0xa90357f6};
+constexpr uint32_t kEmojiTypeGetterPrologue270604[4] = {0xb0026f68, 0xf9419900, 0xd65f03c0, 0xd100c3ff};
+constexpr uint32_t kTextGetterPrologue270604[4] = {0xf941d409, 0xf9400120, 0xf9400009, 0xf940d921};
+constexpr uint32_t kShareCopyPrologue270604[4] = {0xf9400c09, 0x3dc00400, 0x3d800100, 0xb4000089};
+constexpr uint32_t kDynCastPrologue270604[4] = {0xb00111f0, 0xf9440210, 0xd61f0200, 0xb00111f0};
+// 270690（4.2.1.98）中仅 ADRP 页地址变化的 5 个跳板序言，其余与 270604 一致。
+constexpr uint32_t kMallocPrologue270690[4] = {0x900116d0, 0xf9401a10, 0xd61f0200, 0x900116d0};
+constexpr uint32_t kFreePrologue270690[4] = {0x900116d0, 0xf9400610, 0xd61f0200, 0x900116d0};
+constexpr uint32_t kQStringFreePrologue270690[4] = {0xb0013ca8, 0x91060108, 0xeb08001f, 0x54000040};
+constexpr uint32_t kEmojiTypeGetterPrologue270690[4] = {0x900282a8, 0xf9443100, 0xd65f03c0, 0xd100c3ff};
+constexpr uint32_t kDynCastPrologue270690[4] = {0xf00116b0, 0xf9440610, 0xd61f0200, 0xf00116b0};
 
 // 评论列表虚表有 kViewVptrOffset 和 kViewVptrAltOffset 两个兄弟类型。行和列表
 // 之间还有内容容器，要沿父链向上找。评论行有 A/B 两套布局，字段偏移见下方
@@ -212,15 +231,87 @@ static const CommentSites kCommentSites[] = {
         0x98a3568, 0x6341210, 0x96443e8, 0x9644468, 0x94dd8e0,
         0x94d8628, 0x964c450, 0x94d92d8, 0x9795118, 0x9c7a130,
     },
+    {
+        // 菜单构建 0x19affc0。两个长按入口 0x17f9180 / 0x1800440 都调用它。
+        // 主列表虚表 0x833cd80 的 +0x258 是 0x18c2bd4，备用列表 0x83383b8 的
+        // +0x258 是 0x1807170。两者都用同一对 typeinfo，控制器都在 +0x268。
+        // 文字虚表 0x8337708 的 +0x1f8 是 0x1dc09d0，片段从 +0x3a8 读到 +0x3b0。
+        // 发送函数 0x17f0690 从参数 +0x1e8 取表情对象，字符串在 +0x200、+0x218，
+        // 类型在 +0x230。右键行的文字控件对不上这个对象，表情虚表保持 0。
+        "270604",
+        0x19affc0, 0x1cdc830, 0x5e0cb4c, 0x6401dbc, 0x63fde78,
+        0x631a598, 0x653a650, 0x653a614, 0x62c3698, 0x20cbb0,
+        0x1604c, 0x18004, 0x18170, 0x17f0a98,
+        0x3c30574, 0x19ae600, 0x1dc09d0, 0x1dc430,
+        0xdb106c, 0x97ce0, 0x653b208, 0x19221b0, 0x84cb3a8,
+        0x873a3a0, 0x5ddc3b4, 0x84a7bf8, 0x84a7c78, 0x833cd80,
+        0x8337708, 0, 0x83383b8, 0, 0x8288000,
+    },
+    {
+        // 270690（4.2.1.98）：菜单构建 0x19cf880（由 0x185c884 / 0x1864184 调用）。
+        // 主列表虚表 0x868b8d8、备用列表虚表 0x8686ec8，控制器仍在 +0x268。
+        // 文字虚表 0x8686218 的 +0x1f8 是 0x1e35520，片段仍在 +0x3a8/+0x3b0。
+        // A 型行模型挪到 +0x230（270604 为 +0x240），B 型行模型仍在 +0x200。
+        // textQString 仅用于旧版 legacyTextFallback，270690 已内联且不走回退，填 0。
+        "270690",
+        0x19cf880, 0x1d4f030, 0x60d6e48, 0x66cc050, 0x66c810c,
+        0x65e482c, 0x6804b90, 0x6804b54, 0x658d92c, 0x2145b4,
+        0x1604c, 0x18004, 0x18170, 0x1850cd8,
+        0x3d2f464, 0, 0x1e35520, 0x1e3df0,
+        0xe067ac, 0x9b420, 0x6805754, 0x1978c78, 0x881df10,
+        0x8a9cdb0, 0x60a6518, 0x87f85d0, 0x87f8640, 0x868b8d8,
+        0x8686218, 0, 0x8686ec8, 0, 0x85d4000,
+    },
+};
+
+// 270604 的表情对象不在文字控件上，点击时只复读可见文字和模型正文。
+struct CommentFields {
+    const char *build;
+    size_t controller;
+    size_t textVector;
+    size_t textVectorEnd;
+    size_t layoutAWidget;
+    size_t layoutAModel;
+    size_t layoutBWidget;
+    size_t layoutBModel;
+    bool readModelText;
+    bool attachEmoji;
+    bool legacyTextFallback;
+    size_t emojiTextOffset;
+    size_t emojiText2Offset;
+    size_t emojiTypeOffset;
+    bool emojiOnTextWidget;
+};
+
+static const CommentFields kCommentFields[] = {
+    {"270351", kControllerOffset, kTextVectorOffset, kTextVectorEndOffset,
+     kLayoutAWidgetOffset, kLayoutAModelOffset, kLayoutBWidgetOffset, kLayoutBModelOffset,
+     true, true, true, 0, 0, 0, false},
+    {"270390", kControllerOffset, kTextVectorOffset, kTextVectorEndOffset,
+     kLayoutAWidgetOffset, kLayoutAModelOffset, kLayoutBWidgetOffset, kLayoutBModelOffset,
+     true, true, true, 0, 0, 0, false},
+    {"270604", 0x268, 0x3a8, 0x3b0, 0x200, 0x240, 0x1f8, 0x200,
+     true, false, false, 0, 0, 0, false},
+    {"270690", 0x268, 0x3a8, 0x3b0, 0x200, 0x230, 0x1f8, 0x200,
+     true, false, false, 0, 0, 0, false},
 };
 
 static const uint32_t *PrologueFor(const char *build, const uint32_t *baseline,
-                                   const uint32_t *override270390) {
+                                   const uint32_t *override270390,
+                                   const uint32_t *override270604 = nullptr,
+                                   const uint32_t *override270690 = nullptr) {
+    if (build && strcmp(build, "270690") == 0) {
+        if (override270690) return override270690;
+        if (override270604) return override270604;
+        return baseline;
+    }
+    if (build && override270604 && strcmp(build, "270604") == 0) return override270604;
     if (build && override270390 && strcmp(build, "270390") == 0) return override270390;
     return baseline;
 }
 
 static const CommentSites *gSites = nullptr;
+static const CommentFields *gFields = nullptr;
 static std::atomic_bool gInstalled(false);
 static std::atomic_bool gEnabled(false);
 static std::atomic_bool gInFlight(false);
@@ -268,6 +359,14 @@ static const CommentSites *CommentSitesFor(const char *build) {
     if (!build) return nullptr;
     for (const CommentSites &sites : kCommentSites) {
         if (strcmp(sites.build, build) == 0) return &sites;
+    }
+    return nullptr;
+}
+
+static const CommentFields *CommentFieldsFor(const char *build) {
+    if (!build) return nullptr;
+    for (const CommentFields &fields : kCommentFields) {
+        if (strcmp(fields.build, build) == 0) return &fields;
     }
     return nullptr;
 }
@@ -393,7 +492,7 @@ static bool ObjectParent(uintptr_t object, uintptr_t *parent) {
 
 // 评论行的直接父级是内容容器，不是 0x2c8 的评论列表。沿父链找到列表虚表。
 static bool FindCommentList(void *collect, uintptr_t slide, uintptr_t *view) {
-    if (!gSites) return false;
+    if (!gSites || !gFields) return false;
     uintptr_t current = reinterpret_cast<uintptr_t>(collect);
     uint64_t seen[kMaxParentWalk] = {};
     int count = 0;
@@ -403,9 +502,11 @@ static bool FindCommentList(void *collect, uintptr_t slide, uintptr_t *view) {
         uint64_t vptr = 0;
         if (!ReadU64(reinterpret_cast<void *>(parent), &vptr)) break;
         if (count < kMaxParentWalk) seen[count++] = vptr;
-        if (vptr == slide + gSites->viewVptr || vptr == slide + gSites->viewVptrAlt) {
+        const bool primary = gSites->viewVptr != 0 && vptr == slide + gSites->viewVptr;
+        const bool alternate = gSites->viewVptrAlt != 0 && vptr == slide + gSites->viewVptrAlt;
+        if (primary || alternate) {
             uint64_t raw = 0;
-            if (ReadU64(reinterpret_cast<void *>(parent + kControllerOffset), &raw) &&
+            if (ReadU64(reinterpret_cast<void *>(parent + gFields->controller), &raw) &&
                 PlausiblePointer(raw)) {
                 *view = parent;
                 return true;
@@ -494,16 +595,16 @@ static bool TextWidgetAt(void *collect, uintptr_t slide, size_t offset, uint64_t
 }
 
 static bool CommentRowLayoutFor(void *collect, uintptr_t slide, CommentRowLayout *layout) {
-    if (!collect || !slide || !layout) return false;
+    if (!collect || !slide || !layout || !gFields) return false;
     uint64_t widget = 0;
-    if (TextWidgetAt(collect, slide, kLayoutAWidgetOffset, &widget)) {
-        layout->widgetOffset = kLayoutAWidgetOffset;
-        layout->modelOffset = kLayoutAModelOffset;
+    if (TextWidgetAt(collect, slide, gFields->layoutAWidget, &widget)) {
+        layout->widgetOffset = gFields->layoutAWidget;
+        layout->modelOffset = gFields->layoutAModel;
         return true;
     }
-    if (TextWidgetAt(collect, slide, kLayoutBWidgetOffset, &widget)) {
-        layout->widgetOffset = kLayoutBWidgetOffset;
-        layout->modelOffset = kLayoutBModelOffset;
+    if (TextWidgetAt(collect, slide, gFields->layoutBWidget, &widget)) {
+        layout->widgetOffset = gFields->layoutBWidget;
+        layout->modelOffset = gFields->layoutBModel;
         return true;
     }
     return false;
@@ -512,7 +613,7 @@ static bool CommentRowLayoutFor(void *collect, uintptr_t slide, CommentRowLayout
 // 原生右键动作直接从评论模型的 +0x40 取正文；这比从可见文字里剥昵称更稳，
 // 也不会因为两套行布局的文字控件偏移不同而取空。
 static bool CopyModelComment(void *collect, const CommentRowLayout &layout, uint8_t *info) {
-    if (!gStringCopy) return false;
+    if (!gFields || !gFields->readModelText || !gStringCopy) return false;
     uint64_t model = 0;
     if (!ReadU64(static_cast<uint8_t *>(collect) + layout.modelOffset, &model) ||
         !PlausiblePointer(model)) {
@@ -543,7 +644,10 @@ static bool CopyVisibleComment(void *collect, uintptr_t slide, size_t widgetOffs
         LogLine(@"submit: visible text type mismatch");
         return false;
     }
-    if (!VerifyEntry(slide, gSites->textGetter, kTextGetterPrologue, @"可见评论文字", nullptr)) {
+    if (!gFields ||
+        !VerifyEntry(slide, gSites->textGetter,
+                     PrologueFor(gSites->build, kTextGetterPrologue, nullptr, kTextGetterPrologue270604),
+                     @"可见评论文字", nullptr)) {
         LogLine(@"submit: visible text getter changed");
         return false;
     }
@@ -555,8 +659,8 @@ static bool CopyVisibleComment(void *collect, uintptr_t slide, size_t widgetOffs
     }
     uint64_t begin = 0;
     uint64_t end = 0;
-    if (!ReadU64(reinterpret_cast<void *>(widget + kTextVectorOffset), &begin) ||
-        !ReadU64(reinterpret_cast<void *>(widget + kTextVectorEndOffset), &end) ||
+    if (!ReadU64(reinterpret_cast<void *>(widget + gFields->textVector), &begin) ||
+        !ReadU64(reinterpret_cast<void *>(widget + gFields->textVectorEnd), &end) ||
         !PlausiblePointer(begin) || end <= begin) {
         LogLine(@"submit: visible text runs empty");
         return false;
@@ -625,11 +729,77 @@ static void DestroyRecord(uint8_t *record) {
     }
 }
 
-// 文字控件 +0x9f8 上的评论模型把表情图片放在 +0xd8。对象是 0x40 字节，
-// 两段字符串在 +0x10 和 +0x28。270351 同一布局有两个表情虚表：普通表情
-// 0x9e8a360 和带 emoticon 字段的变体 0x9ff8428。发送记录由两段字符串加上
-// 作曲器同一条虚函数取出的类型码组成。第二段为空时微信自己也不会写入。
+// 270351 / 270390：评论模型在文字控件 +0x9f8，表情在 +0xd8。
+// 270604 不走这里。0x17e9abc 的两段字符串在另一个对象的 +0x200 / +0x218。
+static bool AttachEmojiFromTextWidget(void *collect, uintptr_t slide, size_t widgetOffset,
+                                       uint8_t *info) {
+    if (!gFields || !gFields->emojiOnTextWidget || !gStringCopyCtor || !gStringDestroy ||
+        !gRecordAssign || !gSites) {
+        return false;
+    }
+    uint64_t widget = 0;
+    if (!ReadU64(static_cast<uint8_t *>(collect) + widgetOffset, &widget) ||
+        !PlausiblePointer(widget)) {
+        return false;
+    }
+    uint64_t widgetVptr = 0;
+    if (!ReadU64(reinterpret_cast<void *>(widget), &widgetVptr) ||
+        widgetVptr != slide + gSites->textVptr) {
+        return false;
+    }
+    const uint8_t *base = reinterpret_cast<const uint8_t *>(widget);
+    if (!StringLayoutLooksValid(base + gFields->emojiTextOffset) ||
+        !StringLayoutLooksValid(base + gFields->emojiText2Offset)) {
+        LogLine(@"submit: widget emoji string layout mismatch");
+        return false;
+    }
+    if (!VerifyEntry(slide, gSites->stringCopyCtor, kStringCopyCtorPrologue, @"表情字符串复制", nullptr) ||
+        !VerifyEntry(slide, gSites->stringDestroy, kStringDestroyPrologue, @"表情字符串释放", nullptr) ||
+        !VerifyEntry(slide, gSites->recordAssign,
+                     PrologueFor(gSites->build, kRecordAssignPrologue, nullptr, kRecordAssignPrologue270604),
+                     @"表情记录写入", nullptr)) {
+        LogLine(@"submit: widget emoji entry changed");
+        return false;
+    }
+
+    alignas(16) uint8_t record[kRecordBytes] = {};
+    bool copied = false;
+    try {
+        reinterpret_cast<StringCopyCtorFn>(gStringCopyCtor)(
+            record, const_cast<uint8_t *>(base + gFields->emojiTextOffset));
+        copied = true;
+        reinterpret_cast<StringCopyCtorFn>(gStringCopyCtor)(
+            record + kInfoTextBytes, const_cast<uint8_t *>(base + gFields->emojiText2Offset));
+        uint32_t type = 0;
+        if (!SafeRead(base + gFields->emojiTypeOffset, &type, sizeof(type))) {
+            DestroyRecord(record);
+            return false;
+        }
+        memcpy(record + kRecordTypeOffset, &type, sizeof(type));
+        if (StringEmpty(record + kInfoTextBytes)) {
+            DestroyRecord(record);
+            LogLine(@"submit: widget emoji record incomplete");
+            return false;
+        }
+        reinterpret_cast<RecordAssignFn>(gRecordAssign)(
+            info + kInfoRecordOffset, record, record + kRecordBytes, 1);
+        DestroyRecord(record);
+        copied = false;
+    } catch (...) {
+        if (copied) DestroyRecord(record);
+        LogLine(@"submit: widget emoji copy threw");
+        return false;
+    }
+    LogLine(@"submit: widget emoji attached");
+    return true;
+}
+
 static bool AttachEmoji(void *collect, uintptr_t slide, size_t widgetOffset, uint8_t *info) {
+    if (!gFields || !gFields->attachEmoji) return false;
+    if (gFields->emojiOnTextWidget) {
+        return AttachEmojiFromTextWidget(collect, slide, widgetOffset, info);
+    }
+    if (!gSites || (gSites->emojiVptr == 0 && gSites->emojiVptrAlt == 0)) return false;
     if (!gStringCopyCtor || !gStringDestroy || !gRecordAssign) return false;
     uint64_t widget = 0;
     if (!ReadU64(static_cast<uint8_t *>(collect) + widgetOffset, &widget) ||
@@ -665,9 +835,12 @@ static bool AttachEmoji(void *collect, uintptr_t slide, size_t widgetOffset, uin
     }
     if (!VerifyEntry(slide, gSites->stringCopyCtor, kStringCopyCtorPrologue, @"表情字符串复制", nullptr) ||
         !VerifyEntry(slide, gSites->stringDestroy, kStringDestroyPrologue, @"表情字符串释放", nullptr) ||
-        !VerifyEntry(slide, gSites->recordAssign, kRecordAssignPrologue, @"表情记录写入", nullptr) ||
+        !VerifyEntry(slide, gSites->recordAssign,
+                     PrologueFor(gSites->build, kRecordAssignPrologue, nullptr, kRecordAssignPrologue270604),
+                     @"表情记录写入", nullptr) ||
         !VerifyEntry(slide, gSites->emojiTypeGetter,
-                     PrologueFor(gSites->build, kEmojiTypeGetterPrologue, kEmojiTypeGetterPrologue270390),
+                     PrologueFor(gSites->build, kEmojiTypeGetterPrologue, kEmojiTypeGetterPrologue270390,
+                                 kEmojiTypeGetterPrologue270604),
                      @"表情类型", nullptr)) {
         LogLine(@"submit: emoji entry changed");
         return false;
@@ -730,7 +903,8 @@ static void SubmitComment(void *collect) {
     if (!FindCommentList(collect, slide, &view)) return;
 
     uint64_t raw = 0;
-    if (!ReadU64(reinterpret_cast<void *>(view + kControllerOffset), &raw) ||
+    if (!gFields ||
+        !ReadU64(reinterpret_cast<void *>(view + gFields->controller), &raw) ||
         !PlausiblePointer(raw)) {
         LogLine(@"submit: controller missing");
         return;
@@ -769,12 +943,12 @@ static void SubmitComment(void *collect) {
                          !StringEmpty(info);
             if (copiedText) StripDisplayedName(info);
         }
-    } else {
+    } else if (gFields && gFields->legacyTextFallback) {
         copiedText = CopyVisibleComment(collect, slide, kVisibleTextOffset, info) &&
                      !StringEmpty(info);
         if (copiedText) StripDisplayedName(info);
     }
-    if (!copiedText && !hasLayout) {
+    if (!copiedText && !hasLayout && gFields && gFields->legacyTextFallback) {
         ReleaseLongString(info);
         uint64_t textObject = 0;
         if (!ReadU64(static_cast<uint8_t *>(collect) + kTextObjectOffset, &textObject) ||
@@ -1055,7 +1229,14 @@ BOOL WCRCommentRepeatInstall(const WCRPatchProfile *profile, NSError **error) {
         return NO;
     }
     gSites = CommentSitesFor(profile->buildVersion);
-    if (memcmp(profile->commentMenuBuilderPrologue, kBuilderPrologue, sizeof(kBuilderPrologue)) != 0 ||
+    gFields = CommentFieldsFor(profile->buildVersion);
+    if (!gFields) {
+        if (error) *error = CommentError(@"当前微信构建没有朋友圈评论复读所需的字段");
+        return NO;
+    }
+    const uint32_t *builderPrologue = PrologueFor(profile->buildVersion, kBuilderPrologue, nullptr,
+                                                   kBuilderPrologue270604);
+    if (memcmp(profile->commentMenuBuilderPrologue, builderPrologue, sizeof(kBuilderPrologue)) != 0 ||
         profile->commentMenuBuilderAddress != gSites->builder) {
         if (error) *error = CommentError(@"朋友圈评论菜单入口与已核对序言不一致");
         return NO;
@@ -1083,26 +1264,54 @@ BOOL WCRCommentRepeatInstall(const WCRPatchProfile *profile, NSError **error) {
     }
 
     const char *build = gSites->build;
-    if (!VerifyEntry(slide, gSites->addItem, kAddItemPrologue, @"评论菜单添加项", error) ||
-        !VerifyEntry(slide, gSites->insertAction, kInsertActionPrologue, @"评论菜单插入项", error) ||
+    if (!VerifyEntry(slide, gSites->addItem,
+                     PrologueFor(build, kAddItemPrologue, nullptr, kAddItemPrologue270604),
+                     @"评论菜单添加项", error) ||
+        !VerifyEntry(slide, gSites->insertAction,
+                     PrologueFor(build, kInsertActionPrologue, nullptr, kInsertActionPrologue270604),
+                     @"评论菜单插入项", error) ||
         !VerifyEntry(slide, gSites->connect, kConnectPrologue, @"评论菜单连接", error) ||
-        !VerifyEntry(slide, gSites->connectCleanup, kConnectCleanupPrologue, @"评论菜单连接释放", error) ||
+        !VerifyEntry(slide, gSites->connectCleanup,
+                     PrologueFor(build, kConnectCleanupPrologue, nullptr, kConnectCleanupPrologue270604),
+                     @"评论菜单连接释放", error) ||
         !VerifyEntry(slide, gSites->makeTitle, kMakeTitlePrologue, @"评论菜单标题", error) ||
-        !VerifyEntry(slide, gSites->malloc, PrologueFor(build, kMallocPrologue, kMallocPrologue270390), @"评论菜单分配", error) ||
-        !VerifyEntry(slide, gSites->free, PrologueFor(build, kFreePrologue, kFreePrologue270390), @"评论菜单释放", error) ||
-        !VerifyEntry(slide, gSites->qstringFree, PrologueFor(build, kQStringFreePrologue, kQStringFreePrologue270390), @"评论菜单标题释放", error) ||
+        !VerifyEntry(slide, gSites->malloc,
+                     PrologueFor(build, kMallocPrologue, kMallocPrologue270390,
+                                 kMallocPrologue270604, kMallocPrologue270690),
+                     @"评论菜单分配", error) ||
+        !VerifyEntry(slide, gSites->free,
+                     PrologueFor(build, kFreePrologue, kFreePrologue270390,
+                                 kFreePrologue270604, kFreePrologue270690),
+                     @"评论菜单释放", error) ||
+        !VerifyEntry(slide, gSites->qstringFree,
+                     PrologueFor(build, kQStringFreePrologue, kQStringFreePrologue270390,
+                                 kQStringFreePrologue270604, kQStringFreePrologue270690),
+                     @"评论菜单标题释放", error) ||
         !VerifyEntry(slide, gSites->stringFromQ, kStringFromQPrologue, @"评论文字转换", error) ||
         !VerifyEntry(slide, gSites->stringCopy, kStringCopyPrologue, @"评论文字复制", error) ||
         !VerifyEntry(slide, gSites->stringCopyCtor, kStringCopyCtorPrologue, @"表情字符串复制", error) ||
         !VerifyEntry(slide, gSites->stringDestroy, kStringDestroyPrologue, @"表情字符串释放", error) ||
-        !VerifyEntry(slide, gSites->recordAssign, kRecordAssignPrologue, @"表情记录写入", error) ||
-        !VerifyEntry(slide, gSites->emojiTypeGetter, PrologueFor(build, kEmojiTypeGetterPrologue, kEmojiTypeGetterPrologue270390), @"表情类型", error) ||
-        !VerifyEntry(slide, gSites->textQString, kTextQStringPrologue, @"评论文字读取", error) ||
-        !VerifyEntry(slide, gSites->textGetter, kTextGetterPrologue, @"可见评论文字", error) ||
+        !VerifyEntry(slide, gSites->recordAssign,
+                     PrologueFor(build, kRecordAssignPrologue, nullptr, kRecordAssignPrologue270604),
+                     @"表情记录写入", error) ||
+        !VerifyEntry(slide, gSites->emojiTypeGetter,
+                     PrologueFor(build, kEmojiTypeGetterPrologue, kEmojiTypeGetterPrologue270390,
+                                 kEmojiTypeGetterPrologue270604, kEmojiTypeGetterPrologue270690),
+                     @"表情类型", error) ||
+        (gSites->textQString != 0 &&
+         !VerifyEntry(slide, gSites->textQString, kTextQStringPrologue, @"评论文字读取", error)) ||
+        !VerifyEntry(slide, gSites->textGetter,
+                     PrologueFor(build, kTextGetterPrologue, nullptr, kTextGetterPrologue270604),
+                     @"可见评论文字", error) ||
         !VerifyEntry(slide, gSites->infoDestroy, kInfoDestroyPrologue, @"评论内容释放", error) ||
-        !VerifyEntry(slide, gSites->shareCopy, kShareCopyPrologue, @"评论动态复制", error) ||
+        !VerifyEntry(slide, gSites->shareCopy,
+                     PrologueFor(build, kShareCopyPrologue, nullptr, kShareCopyPrologue270604),
+                     @"评论动态复制", error) ||
         !VerifyEntry(slide, gSites->shareRelease, kShareReleasePrologue, @"评论动态释放", error) ||
-        !VerifyEntry(slide, gSites->dynCast, PrologueFor(build, kDynCastPrologue, kDynCastPrologue270390), @"评论控制器转换", error) ||
+        !VerifyEntry(slide, gSites->dynCast,
+                     PrologueFor(build, kDynCastPrologue, kDynCastPrologue270390,
+                                 kDynCastPrologue270604, kDynCastPrologue270690),
+                     @"评论控制器转换", error) ||
         !VerifyEntry(slide, gSites->submit, kSubmitPrologue, @"评论发送入口", error)) {
         return NO;
     }
@@ -1148,7 +1357,7 @@ BOOL WCRCommentRepeatInstall(const WCRPatchProfile *profile, NSError **error) {
     gDynCast = reinterpret_cast<void *>(slide + gSites->dynCast);
     gSubmit = reinterpret_cast<void *>(slide + gSites->submit);
     gWCRCommentRepeatStringFromQ = reinterpret_cast<void *>(slide + gSites->stringFromQ);
-    gWCRCommentRepeatTextQ = reinterpret_cast<void *>(slide + gSites->textQString);
+    gWCRCommentRepeatTextQ = gSites->textQString ? reinterpret_cast<void *>(slide + gSites->textQString) : nullptr;
     gWCRCommentRepeatShareCopy = reinterpret_cast<void *>(slide + gSites->shareCopy);
     gWCRCommentRepeatConnectFn = reinterpret_cast<void *>(slide + gSites->connect);
     gWCRCommentRepeatTrampoline = trampoline;

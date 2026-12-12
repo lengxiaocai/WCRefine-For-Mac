@@ -2,6 +2,7 @@
 #import <Foundation/Foundation.h>
 
 #import "WCRInstaller.h"
+#import "WCRLeftover.h"
 #import "WCRMachOInjector.h"
 #import "WCRPatchProfiles.h"
 
@@ -269,6 +270,16 @@ static void WCRPinFullWidth(NSView *view, NSView *container) {
                                        tooltip:(NSString *)tooltip;
 - (NSArray<NSURL *> *)legacyBackupURLs;
 - (void)cleanupLegacyBackups:(id)sender;
+- (void)cleanupLeftovers:(id)sender;
+- (WCRLeftoverScanOptions *)leftoverOptionsLimitedTo:(NSString *)bundleIdentifier;
+- (NSSet<NSString *> *)bundleIdentifiersToQuitForLeftovers:(NSArray<WCRLeftoverItem *> *)items;
+- (NSSet<NSString *> *)quitBundlesForLeftovers:(NSArray<WCRLeftoverItem *> *)items
+                                     cancelled:(BOOL *)cancelled;
+- (BOOL)leftover:(WCRLeftoverItem *)item blockedByBundles:(NSSet<NSString *> *)stillRunning;
+- (void)applyLeftoverRemoval:(NSArray<WCRLeftoverItem *> *)items
+                     message:(NSString *)message
+                 informative:(NSString *)informative
+                  emptyAlert:(BOOL)emptyAlert;
 @end
 
 @implementation WCRefineAppDelegate
@@ -349,6 +360,11 @@ static void WCRPinFullWidth(NSView *view, NSView *container) {
                                               keyEquivalent:@""];
     cleanup.target = self;
     [appMenu addItem:cleanup];
+    NSMenuItem *leftovers = [[NSMenuItem alloc] initWithTitle:@"清理本地残留…"
+                                                       action:@selector(cleanupLeftovers:)
+                                                keyEquivalent:@""];
+    leftovers.target = self;
+    [appMenu addItem:leftovers];
     [appMenu addItem:[NSMenuItem separatorItem]];
     NSMenuItem *quit = [[NSMenuItem alloc] initWithTitle:@"退出 WCRefine"
                                                   action:@selector(terminate:)
@@ -527,7 +543,7 @@ static void WCRPinFullWidth(NSView *view, NSView *container) {
     self.launchMultiButton.toolTip = @"启动全部多开副本";
     self.deleteMultiButton = WCRActionButton(@"删除副本", @"trash",
                                             WCRActionRoleDestructive, self, @selector(deleteMultiCopy:));
-    self.deleteMultiButton.toolTip = @"将多开副本移到废纸篓";
+    self.deleteMultiButton.toolTip = @"将多开副本移到废纸篓，并列出它留下的容器";
     NSStackView *multiTitle = WCRRow(@[multiCaption, self.multiStateField, WCRFlexibleSpace()], 8);
     NSStackView *multiActions = WCRRow(@[
         self.createMultiButton, self.launchMultiButton, self.deleteMultiButton, WCRFlexibleSpace()
@@ -768,7 +784,7 @@ static void WCRPinFullWidth(NSView *view, NSView *container) {
                                         weight:NSFontWeightBold
                                          color:[NSColor labelColor]
                                      alignment:NSTextAlignmentCenter];
-    NSTextField *subtitleField = [self guideText:@"基于微信 macOS 4.1.15.55（270135）、4.2.0.15（270351）、4.2.0.17（270353）、4.2.0.51（270387）和 4.2.0.54（270390）制作。\n复制一份微信并载入插件，原来的微信不会被修改。"
+    NSTextField *subtitleField = [self guideText:@"基于微信 macOS 4.1.15.55（270135）、4.2.0.15（270351）、4.2.0.17（270353）、4.2.0.51（270387）、4.2.0.54（270390）、4.2.1（270604）和 4.2.1.98（270690）制作。\n复制一份微信并载入插件，原来的微信不会被修改。"
                                              size:13
                                            weight:NSFontWeightRegular
                                             color:[NSColor secondaryLabelColor]
@@ -1036,6 +1052,170 @@ static void WCRPinFullWidth(NSView *view, NSView *container) {
     return 0;
 }
 
+static BOOL WCROfficialWeChatInstalled(void) {
+    NSFileManager *files = [NSFileManager defaultManager];
+    for (NSString *path in @[@"/Applications/WeChat.app", @"/Applications/微信.app"]) {
+        if ([files fileExistsAtPath:path]) return YES;
+    }
+    NSURL *applications = [WCRDefaultEnhancedAppURL() URLByDeletingLastPathComponent];
+    for (NSString *name in @[@"WeChat.app", @"微信.app"]) {
+        if ([files fileExistsAtPath:[applications URLByAppendingPathComponent:name].path]) return YES;
+    }
+    return NO;
+}
+
+- (WCRLeftoverScanOptions *)leftoverOptionsLimitedTo:(NSString *)bundleIdentifier {
+    WCRLeftoverScanOptions *options = [[WCRLeftoverScanOptions alloc] init];
+    options.homeDirectory = [NSURL fileURLWithPath:WCRLeftoverRealHome() isDirectory:YES];
+    options.applicationsDirectory = [WCRDefaultEnhancedAppURL() URLByDeletingLastPathComponent];
+    options.officialWeChatInstalled = WCROfficialWeChatInstalled();
+    options.onlyBundleIdentifier = bundleIdentifier;
+    return options;
+}
+
+- (NSSet<NSString *> *)bundleIdentifiersToQuitForLeftovers:(NSArray<WCRLeftoverItem *> *)items {
+    NSMutableSet<NSString *> *wanted = [NSMutableSet set];
+    BOOL share = NO;
+    for (WCRLeftoverItem *item in items) {
+        if (item.runningBundleIdentifier.length > 0) [wanted addObject:item.runningBundleIdentifier];
+        if (item.quitsShareHelpers) share = YES;
+    }
+    NSMutableSet<NSString *> *running = [NSMutableSet set];
+    for (NSRunningApplication *app in [NSWorkspace sharedWorkspace].runningApplications) {
+        NSString *bundleIdentifier = app.bundleIdentifier;
+        if (bundleIdentifier.length == 0 ||
+            [bundleIdentifier isEqualToString:@"com.wcrefine.mac.manager"]) {
+            continue;
+        }
+        if ([wanted containsObject:bundleIdentifier]) {
+            [running addObject:bundleIdentifier];
+            continue;
+        }
+        if (!share) continue;
+        if ([bundleIdentifier isEqualToString:@"com.wcrefine.mac.sharehost"] ||
+            [bundleIdentifier hasPrefix:@"com.wcrefine.mac.entry."] ||
+            [bundleIdentifier hasPrefix:@"com.wcrefine.mac.share."]) {
+            [running addObject:bundleIdentifier];
+        }
+    }
+    return running;
+}
+
+- (NSSet<NSString *> *)quitBundlesForLeftovers:(NSArray<WCRLeftoverItem *> *)items
+                                     cancelled:(BOOL *)cancelled {
+    if (cancelled) *cancelled = NO;
+    NSSet<NSString *> *running = [self bundleIdentifiersToQuitForLeftovers:items];
+    if (running.count == 0) return [NSSet set];
+
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    for (NSRunningApplication *app in [NSWorkspace sharedWorkspace].runningApplications) {
+        if (![running containsObject:app.bundleIdentifier]) continue;
+        NSString *name = app.localizedName ?: app.bundleIdentifier;
+        if (name.length > 0 && ![names containsObject:name]) [names addObject:name];
+    }
+    NSAlert *alert = [[NSAlert alloc] init];
+    alert.alertStyle = NSAlertStyleWarning;
+    alert.messageText = @"要先退出正在运行的应用吗？";
+    alert.informativeText = [NSString stringWithFormat:
+        @"%@ 还开着。会请它自己退出，不会强制结束。如果退出后它还在，对应的文件会留在原地。",
+        [names componentsJoinedByString:@"、"]];
+    [alert addButtonWithTitle:@"退出并继续"];
+    [alert addButtonWithTitle:@"取消"];
+    if ([alert runModal] != NSAlertFirstButtonReturn) {
+        if (cancelled) *cancelled = YES;
+        return running;
+    }
+    for (NSRunningApplication *app in [NSWorkspace sharedWorkspace].runningApplications) {
+        if ([running containsObject:app.bundleIdentifier]) [app terminate];
+    }
+    for (NSUInteger attempt = 0; attempt < 8; ++attempt) {
+        if ([self bundleIdentifiersToQuitForLeftovers:items].count == 0) break;
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.4]];
+    }
+    return [self bundleIdentifiersToQuitForLeftovers:items];
+}
+
+- (BOOL)leftover:(WCRLeftoverItem *)item blockedByBundles:(NSSet<NSString *> *)stillRunning {
+    if (item.runningBundleIdentifier &&
+        [stillRunning containsObject:item.runningBundleIdentifier]) {
+        return YES;
+    }
+    if (!item.quitsShareHelpers) return NO;
+    for (NSString *bundleIdentifier in stillRunning) {
+        if ([bundleIdentifier isEqualToString:@"com.wcrefine.mac.sharehost"] ||
+            [bundleIdentifier hasPrefix:@"com.wcrefine.mac.entry."] ||
+            [bundleIdentifier hasPrefix:@"com.wcrefine.mac.share."]) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+- (void)applyLeftoverRemoval:(NSArray<WCRLeftoverItem *> *)items
+                     message:(NSString *)message
+                 informative:(NSString *)informative
+                  emptyAlert:(BOOL)emptyAlert {
+    if (items.count == 0) {
+        if (!emptyAlert) return;
+        NSAlert *alert = [[NSAlert alloc] init];
+        alert.alertStyle = NSAlertStyleInformational;
+        alert.messageText = @"没有可清理的残留";
+        alert.informativeText = @"正在使用的副本、管理器自己的文件，以及原版微信的容器都不会列出来。";
+        [alert runModal];
+        return;
+    }
+    NSArray<WCRLeftoverItem *> *chosen = WCRLeftoverConfirm(items, message, informative);
+    if (!chosen) return;
+    if (chosen.count == 0) {
+        self.statusField.textColor = [NSColor secondaryLabelColor];
+        self.statusField.stringValue = @"没有勾选要清理的残留。";
+        return;
+    }
+    BOOL cancelled = NO;
+    NSSet<NSString *> *stillRunning = [self quitBundlesForLeftovers:chosen cancelled:&cancelled];
+    if (cancelled) return;
+
+    NSUInteger removed = 0;
+    NSUInteger skipped = 0;
+    NSError *firstError = nil;
+    for (WCRLeftoverItem *item in chosen) {
+        if ([self leftover:item blockedByBundles:stillRunning]) {
+            ++skipped;
+            continue;
+        }
+        NSError *error = nil;
+        if (WCRLeftoverTrash(item, &error)) {
+            ++removed;
+            [self appendLog:[NSString stringWithFormat:@"已清理残留: %@", item.detail]];
+            WCRWriteManagerLog([NSString stringWithFormat:@"leftover removed id=%@", item.identifier]);
+        } else if (!firstError) {
+            firstError = error;
+        }
+    }
+    self.statusField.textColor = removed ? [NSColor systemGreenColor] : [NSColor systemRedColor];
+    self.statusField.stringValue = [NSString stringWithFormat:@"已清理 %lu 项残留。",
+        (unsigned long)removed];
+    if (firstError || skipped > 0) {
+        NSAlert *failure = [[NSAlert alloc] init];
+        failure.alertStyle = NSAlertStyleWarning;
+        failure.messageText = @"部分残留还在";
+        NSMutableArray<NSString *> *lines = [NSMutableArray array];
+        if (skipped > 0) [lines addObject:@"有的应用退出后仍在运行，对应文件留在原地。"];
+        if (firstError.localizedDescription.length > 0) [lines addObject:firstError.localizedDescription];
+        failure.informativeText = [lines componentsJoinedByString:@"\n"];
+        [failure runModal];
+    }
+}
+
+- (void)cleanupLeftovers:(id)sender {
+    (void)sender;
+    if (self.busy) return;
+    [self applyLeftoverRemoval:WCRLeftoverScan([self leftoverOptionsLimitedTo:nil])
+                       message:@"清理本地残留？"
+                   informative:@"只列出已经不用的 WCRefine 文件。原版微信的容器、缓存和整份偏好不会删除。和微信共用的偏好默认不勾，勾上后也只去掉 WCRefineMac 开头的键。勾选的文件移到废纸篓，可以放回。"
+                    emptyAlert:YES];
+}
+
 - (void)deleteMultiCopy:(id)sender {
     (void)sender;
     if (self.busy) return;
@@ -1046,7 +1226,7 @@ static void WCRPinFullWidth(NSView *view, NSView *container) {
     NSAlert *alert = [[NSAlert alloc] init];
     alert.alertStyle = NSAlertStyleWarning;
     alert.messageText = @"删除多开副本？";
-    alert.informativeText = @"副本会移到废纸篓；独立聊天数据容器不会自动删除。";
+    alert.informativeText = @"副本会移到废纸篓。随后列出只属于它的容器和偏好，默认勾选，确认后才清理。取消那一步会把这些文件留下。";
     NSPopUpButton *picker = nil;
     if (copies.count > 1) {
         picker = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 0, 320, 26) pullsDown:NO];
@@ -1057,7 +1237,8 @@ static void WCRPinFullWidth(NSView *view, NSView *container) {
         alert.accessoryView = picker;
     } else {
         alert.informativeText = [NSString stringWithFormat:
-            @"%@ 会移到废纸篓；独立聊天数据容器不会自动删除。", selected.lastPathComponent];
+            @"%@ 会移到废纸篓。随后列出只属于它的容器和偏好，默认勾选，确认后才清理。",
+            selected.lastPathComponent];
     }
     [alert addButtonWithTitle:@"移到废纸篓"];
     [alert addButtonWithTitle:@"取消"];
@@ -1067,17 +1248,26 @@ static void WCRPinFullWidth(NSView *view, NSView *container) {
     }
 
     NSUInteger number = [self multiInstanceNumberForAppURL:selected];
-    if (number != 0 && [NSRunningApplication
-            runningApplicationsWithBundleIdentifier:WCRMultiInstanceBundleIdentifier(number)].count > 0) {
-        NSAlert *runningAlert = [[NSAlert alloc] init];
-        runningAlert.alertStyle = NSAlertStyleWarning;
-        runningAlert.messageText = @"多开副本正在运行";
-        runningAlert.informativeText = [NSString stringWithFormat:
-            @"请先完全退出 %@，再删除副本。", selected.lastPathComponent];
-        [runningAlert runModal];
-        return;
+    NSString *bundleIdentifier = number == 0 ? nil : WCRMultiInstanceBundleIdentifier(number);
+    if (bundleIdentifier) {
+        WCRLeftoverItem *runningItem = [[WCRLeftoverItem alloc] init];
+        runningItem.runningBundleIdentifier = bundleIdentifier;
+        BOOL cancelled = NO;
+        NSSet<NSString *> *stillRunning = [self quitBundlesForLeftovers:@[runningItem]
+                                                               cancelled:&cancelled];
+        if (cancelled) return;
+        if (stillRunning.count > 0) {
+            NSAlert *runningAlert = [[NSAlert alloc] init];
+            runningAlert.alertStyle = NSAlertStyleWarning;
+            runningAlert.messageText = @"多开副本还在运行";
+            runningAlert.informativeText = [NSString stringWithFormat:
+                @"%@ 没有退出，所以没有删除。", selected.lastPathComponent];
+            [runningAlert runModal];
+            return;
+        }
     }
 
+    WCRLeftoverUnregister(selected);
     NSError *error = nil;
     NSURL *trashedURL = nil;
     if (![[NSFileManager defaultManager] trashItemAtURL:selected
@@ -1098,6 +1288,11 @@ static void WCRPinFullWidth(NSView *view, NSView *container) {
     WCRWriteManagerLog([NSString stringWithFormat:@"multi copy trashed output=%@",
         trashedURL.path ?: selected.path]);
     [self refreshMultiInstanceState];
+    if (!bundleIdentifier) return;
+    [self applyLeftoverRemoval:WCRLeftoverScan([self leftoverOptionsLimitedTo:bundleIdentifier])
+                       message:@"清理这个副本留下的文件？"
+                   informative:@"副本已经在废纸篓。下面默认勾选只属于它的文件。去掉勾选或取消，这些文件会留下。"
+                    emptyAlert:NO];
 }
 
 - (NSButton *)communityIconButtonWithImageName:(NSString *)imageName
