@@ -71,7 +71,8 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-[[ "$(uname -m)" == "arm64" ]] || die "当前仅支持 Apple Silicon（arm64）"
+HOST_ARCH="$(uname -m)"
+[[ "$HOST_ARCH" == "arm64" || "$HOST_ARCH" == "x86_64" ]] || die "当前仅支持 arm64 或 x86_64 Mac"
 [[ -d "$SOURCE_APP" ]] || die "找不到微信: $SOURCE_APP"
 
 echo "构建管理 App 与插件…"

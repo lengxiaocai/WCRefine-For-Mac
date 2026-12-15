@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Minimal, fail-closed LC_LOAD_DYLIB injector for arm64 Mach-O slices.
+"""Minimal, fail-closed LC_LOAD_DYLIB injector for arm64/x86_64 Mach-O slices.
 
 The installer only uses this on a freshly copied WeChat.app. The load command is
 placed in existing zero padding after the current load commands, so section and
@@ -9,6 +9,7 @@ segment file offsets remain unchanged. Any unexpected layout aborts the install.
 from __future__ import annotations
 
 import argparse
+import platform
 import plistlib
 import struct
 import sys
@@ -21,6 +22,8 @@ MH_MAGIC_64 = 0xFEEDFACF
 FAT_MAGIC = 0xCAFEBABE
 FAT_MAGIC_64 = 0xCAFEBABF
 CPU_TYPE_ARM64 = 0x0100000C
+CPU_TYPE_X86_64 = 0x01000007
+SUPPORTED_CPU_TYPES = (CPU_TYPE_ARM64, CPU_TYPE_X86_64)
 CSSLOT_ENTITLEMENTS = 5
 CSMAGIC_EMBEDDED_SIGNATURE = 0xFADE0CC0
 CSMAGIC_EMBEDDED_ENTITLEMENTS = 0xFADE7171
@@ -67,10 +70,14 @@ def parse_slices(data: bytes) -> list[tuple[int, int, int]]:
     return [(cpu, 0, len(data))]
 
 
-def arm64_slices(data: bytes) -> list[tuple[int, int]]:
-    found = [(offset, size) for cpu, offset, size in parse_slices(data) if cpu == CPU_TYPE_ARM64]
+def supported_slices(data: bytes) -> list[tuple[int, int]]:
+    found = [
+        (offset, size)
+        for cpu, offset, size in parse_slices(data)
+        if cpu in SUPPORTED_CPU_TYPES
+    ]
     if not found:
-        raise MachOError("binary has no arm64 slice")
+        raise MachOError("binary has no arm64 or x86_64 slice")
     return found
 
 
@@ -81,9 +88,9 @@ def parse_thin_header(slice_data: bytes) -> tuple[int, int, int]:
         "<IIIIIIII", slice_data, 0
     )
     if magic != MH_MAGIC_64:
-        raise MachOError("arm64 slice is not little-endian MH_MAGIC_64")
-    if cpu != CPU_TYPE_ARM64:
-        raise MachOError("slice CPU type is not arm64")
+        raise MachOError("slice is not little-endian MH_MAGIC_64")
+    if cpu not in SUPPORTED_CPU_TYPES:
+        raise MachOError("slice CPU type is not arm64 or x86_64")
     header_end = 32 + sizeofcmds
     if header_end > len(slice_data):
         raise MachOError("load commands exceed slice bounds")
@@ -190,7 +197,7 @@ def inject_into_slice(slice_data: bytes, load_path: str) -> tuple[bytes, bool]:
 
 def inject_binary(path: Path, load_path: str) -> bool:
     data = path.read_bytes()
-    slices = arm64_slices(data)
+    slices = supported_slices(data)
     output = bytearray(data)
     changed = False
     for offset, size in slices:
@@ -206,7 +213,13 @@ def inject_binary(path: Path, load_path: str) -> bool:
 
 def entitlements_from_binary(path: Path) -> dict:
     data = path.read_bytes()
-    slice_offset, slice_size = arm64_slices(data)[0]
+    slices = supported_slices(data)
+    preferred = CPU_TYPE_ARM64 if platform.machine() == "arm64" else CPU_TYPE_X86_64
+    slice_offset, slice_size = slices[0]
+    for cpu, offset, size in parse_slices(data):
+        if cpu == preferred:
+            slice_offset, slice_size = offset, size
+            break
     slice_data = data[slice_offset : slice_offset + slice_size]
     signature = None
     for _index, command_offset, cmd, cmdsize in iter_commands(slice_data):
@@ -290,9 +303,9 @@ def main() -> int:
             print(f"entitlements={args.output}")
         else:
             data = args.binary.read_bytes()
-            offset, size = arm64_slices(data)[0]
-            if not has_load_path(data[offset : offset + size], args.load_path):
-                raise MachOError("WCRefine load command is absent")
+            for offset, size in supported_slices(data):
+                if not has_load_path(data[offset : offset + size], args.load_path):
+                    raise MachOError("WCRefine load command is absent")
             print("load-command-present")
         return 0
     except (MachOError, OSError, ValueError, plistlib.InvalidFileException) as exc:

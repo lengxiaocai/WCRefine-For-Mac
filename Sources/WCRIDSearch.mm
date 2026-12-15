@@ -1,6 +1,7 @@
 #import "WCRIDSearch.h"
 
 #import "WCRCodePatch.h"
+#import "WCRLibcppString.h"
 
 #import <Foundation/Foundation.h>
 #import <libkern/OSCacheControl.h>
@@ -222,22 +223,10 @@ bool IsReadable(const void *address, size_t length) {
 bool ReadLibcppString(const void *object, std::string &out) {
     const auto *bytes = static_cast<const uint8_t *>(object);
     if (!IsReadable(bytes, 24)) return false;
-
-    const int8_t flag = static_cast<int8_t>(bytes[23]);
-    if (flag >= 0) {
-        size_t len = static_cast<uint8_t>(flag) & 0x7Fu;
-        if (len > 22) return false;
-        out.assign(reinterpret_cast<const char *>(bytes), len);
-        return true;
-    }
-
-    const char *data = nullptr;
-    uint64_t rawLen = 0;
-    memcpy(&data, bytes, sizeof(data));
-    memcpy(&rawLen, bytes + 8, sizeof(rawLen));
-    size_t len = static_cast<size_t>(rawLen & 0x7FFFFFFFFFFFFFFFULL);
-    if (!data || len == 0 || len > 512 || !IsReadable(data, len)) return false;
-    out.assign(data, len);
+    WCRLibcppStringView view = WCRInspectLibcppString(bytes);
+    if (!view.valid || !view.data || view.length == 0 || view.length > 512) return false;
+    if (!IsReadable(view.data, view.length)) return false;
+    out.assign(view.data, view.length);
     return true;
 }
 

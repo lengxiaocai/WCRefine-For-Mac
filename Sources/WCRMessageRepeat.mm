@@ -2,6 +2,7 @@
 
 #import "WCRCodePatch.h"
 #import "WCREmoticonSave.h"
+#import "WCRLibcppString.h"
 #import "WCRMessageDecrypt.h"
 
 #import <Foundation/Foundation.h>
@@ -357,9 +358,11 @@ struct ForwardCallbacks {
 using ForwardMessageFn = ForwardSubscription (*)(ForwardTargets *, const void *,
                                                   const uintptr_t *, const uintptr_t *);
 
+#if defined(__arm64__)
 static_assert(sizeof(ForwardTargets) == 0x48, "270135 forward target ABI mismatch");
 static_assert(sizeof(ForwardSubscription) == 0x28, "270135 forward subscription ABI mismatch");
 static_assert(sizeof(ForwardCallbacks) == 0x70, "270135 forward callback ABI mismatch");
+#endif
 
 static NSError *RepeatError(NSString *message) {
     return [NSError errorWithDomain:@"WCRefineMac.MessageRepeat"
@@ -550,7 +553,9 @@ struct MenuItem {
     MenuItem &operator=(MenuItem &&) = delete;
 };
 
+#if defined(__arm64__)
 static_assert(sizeof(MenuItem) == kMenuItemStride, "270135 menu item ABI mismatch");
+#endif
 
 static void CopyMenuItem(void *destination, const void *source) {
     if (gMenuItemCopy) reinterpret_cast<MessageCopyFn>(gMenuItemCopy)(destination, source);
@@ -571,23 +576,11 @@ static bool ReadLibcppStringAt(const void *message, size_t offset, size_t maxLen
     if (!SafeRead(reinterpret_cast<const uint8_t *>(message) + offset, raw, sizeof(raw))) {
         return false;
     }
-    const bool isLong = static_cast<int8_t>(raw[23]) < 0;
-    size_t length = 0;
-    const void *bytes = nullptr;
-    if (isLong) {
-        uint64_t rawLength = 0;
-        memcpy(&bytes, raw, sizeof(bytes));
-        memcpy(&rawLength, raw + 8, sizeof(rawLength));
-        length = static_cast<size_t>(rawLength & 0x7FFFFFFFFFFFFFFFULL);
-        if (!PlausiblePointer(reinterpret_cast<uintptr_t>(bytes))) return false;
-    } else {
-        length = raw[23] & 0x7F;
-        if (length > 22) return false;
-        bytes = raw;
-    }
-    if (length == 0 || length > maxLength) return false;
-    std::string buffer(length, '\0');
-    if (!SafeRead(bytes, buffer.data(), length)) return false;
+    WCRLibcppStringView view = WCRInspectLibcppString(raw);
+    if (!view.valid || !view.data || view.length == 0 || view.length > maxLength) return false;
+    if (view.isLong && !PlausiblePointer(reinterpret_cast<uintptr_t>(view.data))) return false;
+    std::string buffer(view.length, '\0');
+    if (!SafeRead(view.data, buffer.data(), view.length)) return false;
     *out = std::move(buffer);
     return true;
 }
@@ -598,13 +591,12 @@ static bool ReadSessionString(const void *message, std::string *session) {
     if (!SafeRead(reinterpret_cast<const uint8_t *>(message) + kMessageSessionOffset,
                   raw, sizeof(raw))) return false;
 
-    const bool isLong = static_cast<int8_t>(raw[23]) < 0;
-    size_t length = isLong ? *reinterpret_cast<size_t *>(raw + 8) : raw[23];
-    const void *bytes = isLong ? *reinterpret_cast<void **>(raw) : raw;
-    if (!bytes || length == 0 || length > 128) return false;
+    WCRLibcppStringView view = WCRInspectLibcppString(raw);
+    if (!view.valid || !view.data || view.length == 0 || view.length > 128) return false;
+    const size_t length = view.length;
 
     char buffer[128] = {};
-    if (!SafeRead(bytes, buffer, length)) return false;
+    if (!SafeRead(view.data, buffer, length)) return false;
     for (size_t index = 0; index < length; ++index) {
         const unsigned char ch = static_cast<unsigned char>(buffer[index]);
         if (ch < 0x21 || ch > 0x7e || ch == '<' || ch == '>' || ch == '"' || ch == '\\') {
@@ -907,33 +899,32 @@ static bool ReadStrictLibcppStringAt(const void *base, size_t offset, size_t max
     if (!SafeRead(reinterpret_cast<const uint8_t *>(base) + offset, raw, sizeof(raw))) {
         return false;
     }
-    const bool isLong = static_cast<int8_t>(raw[23]) < 0;
-    size_t length = 0;
-    const void *bytes = nullptr;
-    if (isLong) {
-        uint64_t rawLength = 0;
+    WCRLibcppStringView view = WCRInspectLibcppString(raw);
+    if (!view.valid || !view.data) return false;
+    const size_t length = view.length;
+    if (view.isLong) {
         uint64_t rawCap = 0;
-        memcpy(&bytes, raw, sizeof(bytes));
-        memcpy(&rawLength, raw + 8, sizeof(rawLength));
+#if defined(__x86_64__)
+        memcpy(&rawCap, raw, sizeof(rawCap));
+        uint64_t cap = rawCap >> 1;
+#else
         memcpy(&rawCap, raw + 16, sizeof(rawCap));
         uint64_t cap = rawCap & 0x7FFFFFFFFFFFFFFFULL;
-        length = static_cast<size_t>(rawLength);
-        if (!PlausiblePointer(reinterpret_cast<uintptr_t>(bytes))) return false;
+#endif
+        if (!PlausiblePointer(reinterpret_cast<uintptr_t>(view.data))) return false;
         if (length == 0 || length > maxLength || cap < length || cap > 16 * 1024 * 1024) {
             return false;
         }
     } else {
-        length = raw[23] & 0x7F;
         if (length == 0 || length > 22 || length > maxLength) return false;
-        if (raw[length] != '\0') return false;
-        bytes = raw;
+        if (view.data[length] != '\0') return false;
     }
     std::string buffer(length, '\0');
-    if (!SafeRead(bytes, buffer.data(), length)) return false;
+    if (!SafeRead(view.data, buffer.data(), length)) return false;
     // 长字符串结尾也必须是 NUL
-    if (isLong) {
+    if (view.isLong) {
         char nul = 1;
-        if (!SafeRead(reinterpret_cast<const uint8_t *>(bytes) + length, &nul, 1) || nul != '\0') {
+        if (!SafeRead(reinterpret_cast<const uint8_t *>(view.data) + length, &nul, 1) || nul != '\0') {
             return false;
         }
     }
@@ -1538,6 +1529,7 @@ extern "C" void WCRMessageRepeatBuilderHook(void *menuObject, void *menu, uintpt
 }
 
 /// 微信菜单入口：保留参数寄存器，先追加菜单项，再跳回原函数第 4 条指令后。
+#if defined(__arm64__)
 __attribute__((naked)) extern "C" void WCRMessageRepeatBuilderStub(void) {
     __asm__ volatile(
         "stp x29, x30, [sp, #-128]!\n"
@@ -1557,6 +1549,9 @@ __attribute__((naked)) extern "C" void WCRMessageRepeatBuilderStub(void) {
         "ldr x16, [x16, _gWCRMessageRepeatTrampoline@PAGEOFF]\n"
         "br x16\n");
 }
+#else
+extern "C" void WCRMessageRepeatBuilderStub(void) {}
+#endif
 
 extern "C" void WCRMessageRepeatOnInvoke(void *action) {
     if (!gInstalled.load() || !action) return;
@@ -1619,6 +1614,7 @@ extern "C" void WCRMessageRepeatOnInvoke(void *action) {
 }
 
 /// 自定义 action 的调用槽。x0 是 action 对象，转发完成后直接返回。
+#if defined(__arm64__)
 __attribute__((naked)) extern "C" void WCRMessageRepeatInvokeStub(void) {
     __asm__ volatile(
         "stp x29, x30, [sp, #-16]!\n"
@@ -1626,10 +1622,18 @@ __attribute__((naked)) extern "C" void WCRMessageRepeatInvokeStub(void) {
         "ldp x29, x30, [sp], #16\n"
         "ret\n");
 }
+#else
+extern "C" void WCRMessageRepeatInvokeStub(void) {}
+#endif
 
 BOOL WCRMessageRepeatSupportsProfile(const WCRPatchProfile *profile) {
+#if defined(__x86_64__)
+    (void)profile;
+    return NO;
+#else
     return profile && profile->repeatMenuBuilderAddress != 0 &&
            RepeatSitesFor(profile->buildVersion) != nullptr;
+#endif
 }
 
 static BOOL EnsureMenuHookInstalled(const WCRPatchProfile *profile, NSError **error) {

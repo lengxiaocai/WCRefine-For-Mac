@@ -15,10 +15,23 @@
 namespace {
 
 constexpr uint32_t kArm64CpuType = CPU_TYPE_ARM64;
+constexpr uint32_t kX86_64CpuType = CPU_TYPE_X86_64;
 constexpr uint32_t kMachoMagic64 = MH_MAGIC_64;
 constexpr uint32_t kCSMagicEmbeddedSignature = 0xFADE0CC0;
 constexpr uint32_t kCSMagicEmbeddedEntitlements = 0xFADE7171;
 constexpr uint32_t kCSSlotEntitlements = 5;
+
+bool IsSupportedCPUType(uint32_t cpuType) {
+    return cpuType == kArm64CpuType || cpuType == kX86_64CpuType;
+}
+
+uint32_t HostCPUType() {
+#if defined(__x86_64__)
+    return kX86_64CpuType;
+#else
+    return kArm64CpuType;
+#endif
+}
 
 NSError *WCRInjectorError(NSString *message) {
     return [NSError errorWithDomain:@"WCRefineMac.MachO"
@@ -93,8 +106,8 @@ bool InjectSlice(uint8_t *slice,
         return NO;
     }
     if (ReadLE32(slice, 0) != kMachoMagic64 ||
-        ReadLE32(slice, 4) != kArm64CpuType) {
-        if (error) *error = WCRInjectorError(@"arm64 切片不是受支持的 MH_MAGIC_64");
+        !IsSupportedCPUType(ReadLE32(slice, 4))) {
+        if (error) *error = WCRInjectorError(@"切片不是受支持的 MH_MAGIC_64");
         return NO;
     }
 
@@ -236,11 +249,11 @@ BOOL WriteInPlace(NSString *path, NSData *data, NSError **error) {
 }
 
 
-bool FindArm64SliceForReading(const uint8_t *bytes,
-                              size_t size,
-                              const uint8_t **slice,
-                              size_t *sliceSize,
-                              NSError **error) {
+bool FindHostSliceForReading(const uint8_t *bytes,
+                             size_t size,
+                             const uint8_t **slice,
+                             size_t *sliceSize,
+                             NSError **error) {
     if (size < 8) {
         if (error) *error = WCRInjectorError(@"Mach-O 文件过短");
         return false;
@@ -257,6 +270,9 @@ bool FindArm64SliceForReading(const uint8_t *bytes,
             if (error) *error = WCRInjectorError(@"Fat Mach-O 架构数量非法");
             return false;
         }
+        const uint32_t wantedCPU = HostCPUType();
+        const uint8_t *fallbackSlice = nullptr;
+        size_t fallbackSliceSize = 0;
         size_t entrySize = fatMagic == FAT_MAGIC ? sizeof(fat_arch) : sizeof(fat_arch_64);
         size_t cursor = 8;
         for (uint32_t index = 0; index < count; ++index) {
@@ -280,19 +296,28 @@ bool FindArm64SliceForReading(const uint8_t *bytes,
                 if (error) *error = WCRInjectorError(@"Fat Mach-O 切片越界");
                 return false;
             }
-            if (cpuType == kArm64CpuType) {
+            if (cpuType == wantedCPU) {
                 *slice = bytes + offset;
                 *sliceSize = static_cast<size_t>(length);
                 return true;
             }
+            if (fallbackSlice == nullptr && IsSupportedCPUType(cpuType)) {
+                fallbackSlice = bytes + offset;
+                fallbackSliceSize = static_cast<size_t>(length);
+            }
             cursor += entrySize;
         }
-        if (error) *error = WCRInjectorError(@"二进制不包含 arm64 切片");
+        if (fallbackSlice != nullptr) {
+            *slice = fallbackSlice;
+            *sliceSize = fallbackSliceSize;
+            return true;
+        }
+        if (error) *error = WCRInjectorError(@"二进制不包含 arm64 或 x86_64 切片");
         return false;
     }
 
-    if (ReadLE32(bytes, 0) != kMachoMagic64 || ReadLE32(bytes, 4) != kArm64CpuType) {
-        if (error) *error = WCRInjectorError(@"不是 arm64 MH_MAGIC_64");
+    if (ReadLE32(bytes, 0) != kMachoMagic64 || !IsSupportedCPUType(ReadLE32(bytes, 4))) {
+        if (error) *error = WCRInjectorError(@"不是受支持的 MH_MAGIC_64");
         return false;
     }
     *slice = bytes;
@@ -440,7 +465,7 @@ BOOL WCRInjectDylibLoadCommand(NSString *binaryPath,
         }
         size_t entrySize = fatMagic == FAT_MAGIC ? sizeof(fat_arch) : sizeof(fat_arch_64);
         size_t cursor = 8;
-        bool foundArm64 = false;
+        bool foundSupported = false;
         for (uint32_t index = 0; index < count; ++index) {
             if (cursor > source.length || source.length - cursor < entrySize) {
                 if (error) *error = WCRInjectorError(@"Fat Mach-O 架构表截断");
@@ -464,8 +489,8 @@ BOOL WCRInjectDylibLoadCommand(NSString *binaryPath,
                 return NO;
             }
             cursor += entrySize;
-            if (cpuType != kArm64CpuType) continue;
-            foundArm64 = true;
+            if (!IsSupportedCPUType(cpuType)) continue;
+            foundSupported = true;
             bool sliceChanged = false;
             if (!InjectSlice(bytes + sliceOffset,
                              static_cast<size_t>(sliceSize),
@@ -476,8 +501,8 @@ BOOL WCRInjectDylibLoadCommand(NSString *binaryPath,
             }
             changed = changed || sliceChanged;
         }
-        if (!foundArm64) {
-            if (error) *error = WCRInjectorError(@"二进制不包含 arm64 切片");
+        if (!foundSupported) {
+            if (error) *error = WCRInjectorError(@"二进制不包含 arm64 或 x86_64 切片");
             return NO;
         }
     } else if (thinMagic == kMachoMagic64) {
@@ -511,11 +536,11 @@ BOOL WCRReadExecutableEntitlements(NSString *binaryPath,
     }
     const uint8_t *slice = nullptr;
     size_t sliceSize = 0;
-    if (!FindArm64SliceForReading(static_cast<const uint8_t *>(data.bytes),
-                                  data.length,
-                                  &slice,
-                                  &sliceSize,
-                                  error)) {
+    if (!FindHostSliceForReading(static_cast<const uint8_t *>(data.bytes),
+                                 data.length,
+                                 &slice,
+                                 &sliceSize,
+                                 error)) {
         return NO;
     }
     NSDictionary *result = ReadEntitlementsFromCodeSignature(slice, sliceSize, error);

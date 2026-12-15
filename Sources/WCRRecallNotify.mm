@@ -3,6 +3,7 @@
 #import "WCROriginalID.h"
 #import "WCRContactName.h"
 #import "WCRGroupName.h"
+#import "WCRLibcppString.h"
 
 #import <Foundation/Foundation.h>
 #import <os/log.h>
@@ -279,9 +280,11 @@ struct ForwardCallbacks {
 using ForwardMessageFn = ForwardSubscription (*)(ForwardTargets *, const void *,
                                                  const uintptr_t *, const uintptr_t *);
 
+#if defined(__arm64__)
 static_assert(sizeof(ForwardTargets) == 0x48, "270135 forward target ABI mismatch");
 static_assert(sizeof(ForwardSubscription) == 0x28, "270135 forward subscription ABI mismatch");
 static_assert(sizeof(ForwardCallbacks) == 0x70, "270135 forward callback ABI mismatch");
+#endif
 static_assert(kMessageBodyOffset != 0xB0, "notice body must not use the 269079 content slot");
 
 std::mutex gMutex;
@@ -371,23 +374,16 @@ bool ReadLibcppStringAt(const void *object, size_t offset, std::string &out,
     if (!SafeRead(reinterpret_cast<const uint8_t *>(object) + offset, raw, sizeof(raw))) {
         return false;
     }
-    const int8_t flag = static_cast<int8_t>(raw[23]);
-    if (flag >= 0) {
-        size_t length = static_cast<uint8_t>(flag) & 0x7F;
-        if (length > 22) return false;
-        out.assign(reinterpret_cast<const char *>(raw), length);
+    WCRLibcppStringView view = WCRInspectLibcppString(raw);
+    if (!view.valid || !view.data) return false;
+    if (view.length == 0) {
+        out.clear();
         return true;
     }
-
-    const char *data = nullptr;
-    uint64_t rawLength = 0;
-    memcpy(&data, raw, sizeof(data));
-    memcpy(&rawLength, raw + 8, sizeof(rawLength));
-    size_t length = static_cast<size_t>(rawLength & 0x7FFFFFFFFFFFFFFFULL);
-    if (!data || length == 0 || length > maxBytes) return false;
+    if (view.length > maxBytes) return false;
     char buffer[4096];
-    if (!SafeRead(data, buffer, length)) return false;
-    out.assign(buffer, length);
+    if (!SafeRead(view.data, buffer, view.length)) return false;
+    out.assign(buffer, view.length);
     return true;
 }
 

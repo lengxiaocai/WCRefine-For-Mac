@@ -1127,6 +1127,7 @@ extern "C" void WCRCommentRepeatBuilderHook(void *collect, void *menu) {
 }
 
 /// x0 = 目标 std::string，x1 = 可见文字控件。虚表 +0x1f8 从 x8 取目标地址。
+#if defined(__arm64__)
 __attribute__((naked)) extern "C" void WCRCommentRepeatWidgetText(void *dest, void *widget) {
     __asm__ volatile(
         "stp x29, x30, [sp, #-16]!\n"
@@ -1138,7 +1139,16 @@ __attribute__((naked)) extern "C" void WCRCommentRepeatWidgetText(void *dest, vo
         "ldp x29, x30, [sp], #16\n"
         "ret\n");
 }
+#else
+extern "C" void WCRCommentRepeatWidgetText(void *, void *) {}
+extern "C" void WCRCommentRepeatTextQ(void *, void *) {}
+extern "C" void WCRCommentRepeatStringFromQ(void *, void *) {}
+extern "C" void WCRCommentRepeatShareCopy(void *, void *) {}
+extern "C" void WCRCommentRepeatConnect(void *, void *, void *, void *, void *, void *) {}
+extern "C" void WCRCommentRepeatBuilderStub(void) {}
+#endif
 
+#if defined(__arm64__)
 /// x0 = 目标 QString，x1 = 行上的文本对象。0x1bfbc58 从 x8 取目标地址。
 __attribute__((naked)) extern "C" void WCRCommentRepeatTextQ(void *dest, void *textObject) {
     __asm__ volatile(
@@ -1216,10 +1226,16 @@ __attribute__((naked)) extern "C" void WCRCommentRepeatBuilderStub(void) {
         "ldp x29, x30, [sp], #128\n"
         "ret\n");
 }
+#endif
 
 BOOL WCRCommentRepeatSupportsProfile(const WCRPatchProfile *profile) {
+#if defined(__x86_64__)
+    (void)profile;
+    return NO;
+#else
     return profile && profile->commentMenuBuilderAddress != 0 &&
            CommentSitesFor(profile->buildVersion) != nullptr;
+#endif
 }
 
 BOOL WCRCommentRepeatInstall(const WCRPatchProfile *profile, NSError **error) {

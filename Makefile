@@ -4,7 +4,9 @@ BUILD_DIR := build
 SDK := $(shell xcrun --sdk macosx --show-sdk-path)
 CXX := xcrun clang++
 CC := xcrun clang
-COMMON_FLAGS := -arch arm64 -mmacosx-version-min=12.0 -isysroot "$(SDK)" -Wall -Wextra
+ARCHS ?= arm64 x86_64
+ARCH_FLAGS := $(foreach arch,$(ARCHS),-arch $(arch))
+COMMON_FLAGS := $(ARCH_FLAGS) -mmacosx-version-min=12.0 -isysroot "$(SDK)" -Wall -Wextra
 OBJC_FLAGS := $(COMMON_FLAGS) -fobjc-arc -fblocks -std=gnu++20 -O2
 
 PLUGIN_SOURCES := Sources/WCRefineMac.mm Sources/WCRPatchProfiles.mm \
@@ -20,6 +22,7 @@ PLUGIN_SOURCES := Sources/WCRefineMac.mm Sources/WCRPatchProfiles.mm \
 	Sources/WCRSessionSelect.mm Sources/WCRRecallNotify.mm \
 	Sources/WCRMultiSelectLimit.mm Sources/WCRForwardLimit.mm Sources/WCRAutoMerge.mm Sources/WCRMessageFold.mm Sources/WCROtherApps.mm \
 	Sources/WCRGroupName.mm Sources/WCRIDSearch.mm Sources/WCRMessageDecrypt.mm Sources/WCREmoticonSave.mm
+PLUGIN_SOURCES += Sources/WCRX86Hook.mm
 CLI_SOURCES := Tools/wcrefine-check.m Sources/WCRPatchProfiles.mm Sources/WCRCodePatch.mm
 APP_SOURCES := Sources/WCRefineForMacApp.mm Sources/WCRInstaller.mm \
 	Sources/WCRLeftover.mm \
@@ -31,7 +34,8 @@ APP_SOCIAL_ICONS := Resources/GitHubTemplate.png Resources/TelegramTemplate.png
 APP_SIGNATURE := $(BUILD_DIR)/.WCRefine-for-Mac.signed
 VERSION := $(shell /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist 2>/dev/null)
 DIST_NAME := WCRefine-For-Mac-$(VERSION)
-DIST_APP := dist/$(DIST_NAME)-macos-arm64.zip
+DIST_ARCH := $(if $(and $(filter arm64,$(ARCHS)),$(filter x86_64,$(ARCHS))),universal,$(if $(filter x86_64,$(ARCHS)),x86_64,arm64))
+DIST_APP := dist/$(DIST_NAME)-macos-$(DIST_ARCH).zip
 DIST_SOURCE := dist/$(DIST_NAME)-source.tar.gz
 
 SHARE_APP := $(BUILD_DIR)/WCRefineShare.app
@@ -51,7 +55,7 @@ $(PET_STAGE)/pet.js: $(PET_JS) Resources/kimi-pet/index.html
 	cp Resources/kimi-pet/index.html $(PET_STAGE)/index.html
 	cp "$(PET_JS)" $(PET_STAGE)/pet.js
 
-$(BUILD_DIR)/WCRefineMac.dylib: $(PLUGIN_SOURCES) Sources/WCRPatchProfiles.h Sources/WCRRecallTip.h Sources/WCRCodePatch.h Sources/WCROriginalID.h Sources/WCRVoiceForward.h Sources/WCRVoiceAutoText.h Sources/WCRAvatarRound.h Sources/WCRMessageRepeat.h Sources/WCRMessageDecrypt.h Sources/WCREmoticonSave.h Sources/WCRCommentRepeat.h Sources/WCRMessageBlock.h Sources/WCRMessageCapture.h Sources/WCRGroupLeaveMonitor.h Sources/WCRFloatingID.h Sources/WCRScreenCapture.h Sources/WCRAutoUpdate.h Sources/WCRContactName.h Sources/WCRConfigStore.h Sources/WCRContactPicker.h Sources/WCRSessionSelect.h Sources/WCRRecallNotify.h Sources/WCRMultiSelectLimit.h Sources/WCRForwardLimit.h Sources/WCRAutoMerge.h Sources/WCRMessageFold.h Sources/WCRGroupName.h Sources/WCROtherApps.h Sources/WCRIDSearch.h $(PET_STAGE)/pet.js
+$(BUILD_DIR)/WCRefineMac.dylib: $(PLUGIN_SOURCES) Sources/WCRPatchProfiles.h Sources/WCRLibcppString.h Sources/WCRX86Hook.h Sources/WCRRecallTip.h Sources/WCRCodePatch.h Sources/WCROriginalID.h Sources/WCRVoiceForward.h Sources/WCRVoiceAutoText.h Sources/WCRAvatarRound.h Sources/WCRMessageRepeat.h Sources/WCRMessageDecrypt.h Sources/WCREmoticonSave.h Sources/WCRCommentRepeat.h Sources/WCRMessageBlock.h Sources/WCRMessageCapture.h Sources/WCRGroupLeaveMonitor.h Sources/WCRFloatingID.h Sources/WCRScreenCapture.h Sources/WCRAutoUpdate.h Sources/WCRContactName.h Sources/WCRConfigStore.h Sources/WCRContactPicker.h Sources/WCRSessionSelect.h Sources/WCRRecallNotify.h Sources/WCRMultiSelectLimit.h Sources/WCRForwardLimit.h Sources/WCRAutoMerge.h Sources/WCRMessageFold.h Sources/WCRGroupName.h Sources/WCROtherApps.h Sources/WCRIDSearch.h $(PET_STAGE)/pet.js
 	@mkdir -p $(BUILD_DIR)
 	$(CXX) $(OBJC_FLAGS) -dynamiclib \
 		-install_name @rpath/WCRefineMac.dylib \

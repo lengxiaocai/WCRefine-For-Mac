@@ -87,6 +87,15 @@ static BOOL WCRCopyItem(NSURL *source, NSURL *destination, NSError **error) {
     return [fileManager copyItemAtURL:source toURL:destination error:error];
 }
 
+// Ad-hoc signatures cannot satisfy Apple's restricted entitlements. Keep the
+// sandbox and the capabilities needed by the copy, but drop the provisioning
+// identifiers that AMFI rejects for an unsigned team.
+static void WCRStripRestrictedEntitlements(NSMutableDictionary<NSString *, id> *entitlements) {
+    [entitlements removeObjectForKey:@"com.apple.application-identifier"];
+    [entitlements removeObjectForKey:@"com.apple.developer.team-identifier"];
+    [entitlements removeObjectForKey:@"com.apple.security.keychain-access-groups"];
+}
+
 
 
 static BOOL WCRResignNestedApp(NSString *appPath, WCRInstallProgressBlock progress,
@@ -107,6 +116,9 @@ static BOOL WCRResignNestedApp(NSString *appPath, WCRInstallProgressBlock progre
         if (error) *error = WCRInstallError([NSString stringWithFormat:@"辅助组件缺少权限: %@", appPath]);
         return NO;
     }
+    NSMutableDictionary<NSString *, id> *adjustedEntitlements = [entitlements mutableCopy];
+    WCRStripRestrictedEntitlements(adjustedEntitlements);
+    entitlements = adjustedEntitlements;
     NSError *plistError = nil;
     NSData *data = [NSPropertyListSerialization dataWithPropertyList:entitlements
                                                               format:NSPropertyListXMLFormat_v1_0
@@ -327,6 +339,7 @@ BOOL WCRInstallEnhancedCopyWithOptions(NSURL *sourceApp,
         NSMutableDictionary<NSString *, id> *entitlements = [sourceEntitlements mutableCopy];
         entitlements[@"com.apple.security.cs.disable-library-validation"] = @YES;
         entitlements[@"com.apple.security.cs.allow-unsigned-executable-memory"] = @YES;
+        WCRStripRestrictedEntitlements(entitlements);
 
         WCRReport(progress, @"注入动态库加载命令…");
         if (!WCRInjectDylibLoadCommand(binaryPath, kWCRLoadPath, &operationError)) {

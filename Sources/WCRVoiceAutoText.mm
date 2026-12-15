@@ -1,7 +1,9 @@
 #import "WCRVoiceAutoText.h"
 
 #import "WCRCodePatch.h"
+#import "WCRLibcppString.h"
 #import "WCROriginalID.h"
+#import "WCRX86Hook.h"
 
 #import <Foundation/Foundation.h>
 #import <mach/mach.h>
@@ -35,8 +37,10 @@ NSString *const kWCRVoiceAutoTextIgnoreSelfEnabledKey = @"WCRefineMacVoiceAutoTe
 
 namespace {
 
+#if defined(__arm64__)
 constexpr size_t kPatchBytes = 16;
 constexpr size_t kTrampolineBytes = 32;
+#endif
 constexpr uint64_t kMessageDataVtableOffset = 0xA002468;
 constexpr uint64_t kMessageDataTypeOffset = 0x8;
 constexpr uint64_t kMessageDataFromOffset = 0x10;
@@ -51,13 +55,21 @@ constexpr int kCallLogCap = 80;
 constexpr int kMaxAttempts = 3;
 
 std::atomic_bool gInstalled(false);
+#if defined(__arm64__)
 uint8_t gSavedEntry[kPatchBytes] = {};
+#endif
 uint8_t *gEntry = nullptr;
 void *gTrampoline = nullptr;
 uintptr_t gTrampolineEntry = 0;
 
+#if defined(__x86_64__)
+using CtorFn = void *(*)(void *, void *, void *, uint32_t);
+using TranscribeFn = void (*)(void *, int);
+WCRX86Hook gX86Hook = {};
+#else
 using CtorFn = void *(*)(void *, uint64_t, uint64_t, uint64_t);
 using TranscribeFn = int64_t (*)(void *, int);
+#endif
 CtorFn gOriginal = nullptr;
 TranscribeFn gTranscribe = nullptr;
 uintptr_t gMessageDataVtable = 0;
@@ -186,22 +198,10 @@ bool ReadU64(const void *object, uint64_t offset, uint64_t *out) {
 bool ReadLibcppString(const void *object, uint64_t offset, std::string &out) {
     const auto *slot = reinterpret_cast<const uint8_t *>(object) + offset;
     if (!IsAddressRangeReadable(slot, 24)) return false;
-    const int8_t flag = static_cast<int8_t>(slot[23]);
-    if (flag >= 0) {
-        size_t length = static_cast<uint8_t>(flag) & 0x7F;
-        if (length > 22) return false;
-        out.assign(reinterpret_cast<const char *>(slot), length);
-        return true;
-    }
-    const char *data = nullptr;
-    uint64_t rawLength = 0;
-    memcpy(&data, slot, sizeof(data));
-    memcpy(&rawLength, slot + 8, sizeof(rawLength));
-    size_t length = static_cast<size_t>(rawLength & 0x7FFFFFFFFFFFFFFFULL);
-    if (!data || length == 0 || length > 8192 || !IsAddressRangeReadable(data, length)) {
-        return false;
-    }
-    out.assign(data, length);
+    WCRLibcppStringView view = WCRInspectLibcppString(slot);
+    if (!view.valid || !view.data || view.length == 0 || view.length > 8192) return false;
+    if (!IsAddressRangeReadable(view.data, view.length)) return false;
+    out.assign(view.data, view.length);
     return true;
 }
 
@@ -386,7 +386,11 @@ void TranscribeViewModel(void *viewModel) {
     bool threw = false;
     try {
         @try {
+#if defined(__x86_64__)
+            fn(viewModel, 1);
+#else
             result = fn(viewModel, 1);
+#endif
         } @catch (__unused NSException *exception) {
             threw = true;
         }
@@ -411,6 +415,22 @@ extern "C" void WCRVoiceAutoTextNoteInstalled(void) {
     VoiceLog("install", nullptr, 0, 0, 0, "hook-on");
 }
 
+#if defined(__x86_64__)
+extern "C" void *WCRVoiceAutoTextCtorHookX86(void *viewModel, void *a2, void *a3, uint32_t a4) {
+    void *result = gOriginal ? gOriginal(viewModel, a2, a3, a4) : viewModel;
+    if (!viewModel) return result;
+    try {
+        @try {
+            TranscribeViewModel(viewModel);
+        } @catch (__unused NSException *exception) {
+            VoiceLog("throw", viewModel, 0, 0, 0, "objc");
+        }
+    } catch (...) {
+        VoiceLog("throw", viewModel, 0, 0, 0, "c++");
+    }
+    return result;
+}
+#else
 extern "C" void *WCRVoiceAutoTextViewModelHook(void *viewModel, uint64_t a2, uint64_t a3,
                                                uint64_t a4) {
     static std::atomic_bool logged{false};
@@ -431,6 +451,7 @@ extern "C" void *WCRVoiceAutoTextViewModelHook(void *viewModel, uint64_t a2, uin
     }
     return result;
 }
+#endif
 
 }  // namespace
 
@@ -461,6 +482,27 @@ BOOL WCRVoiceAutoTextInstall(const WCRPatchProfile *profile, NSError **error) {
         return NO;
     }
 
+#if defined(__x86_64__)
+    if (!WCRX86HookInstall(&gX86Hook, entry,
+                           reinterpret_cast<const uint8_t *>(profile->voiceAutoTextSetStateWindow),
+                           16, 6,
+                           reinterpret_cast<void *>(&WCRVoiceAutoTextCtorHookX86),
+                           error)) {
+        return NO;
+    }
+    gTrampoline = gX86Hook.trampoline;
+    gTrampolineEntry = reinterpret_cast<uintptr_t>(entry);
+    gEntry = entry;
+    gOriginal = reinterpret_cast<CtorFn>(gX86Hook.trampoline);
+    gTranscribe = reinterpret_cast<TranscribeFn>(transcribe);
+    uint64_t vtableOffset = profile->messageDataVtableAddress != 0
+        ? profile->messageDataVtableAddress
+        : kMessageDataVtableOffset;
+    gMessageDataVtable = slide + vtableOffset;
+    gInstalled.store(true);
+    WCRVoiceAutoTextNoteInstalled();
+    return YES;
+#else
     if (!gTrampoline || gTrampolineEntry != reinterpret_cast<uintptr_t>(entry)) {
         void *trampoline = mmap(nullptr, kTrampolineBytes, PROT_READ | PROT_WRITE,
                                 MAP_ANON | MAP_PRIVATE, -1, 0);
@@ -508,10 +550,19 @@ BOOL WCRVoiceAutoTextInstall(const WCRPatchProfile *profile, NSError **error) {
     gInstalled.store(true);
     WCRVoiceAutoTextNoteInstalled();
     return YES;
+#endif
 }
 
 BOOL WCRVoiceAutoTextUninstall(NSError **error) {
     if (!gInstalled.load()) return YES;
+#if defined(__x86_64__)
+    if (!WCRX86HookUninstall(&gX86Hook, error)) return NO;
+    gInstalled.store(false);
+    gEntry = nullptr;
+    std::lock_guard<std::mutex> lock(gSeenMutex);
+    gSeen.clear();
+    return YES;
+#else
     if (gEntry && !WCRPatchCodeBytes(gEntry, gSavedEntry, sizeof(gSavedEntry), error)) {
         return NO;
     }
@@ -523,6 +574,7 @@ BOOL WCRVoiceAutoTextUninstall(NSError **error) {
     std::lock_guard<std::mutex> lock(gSeenMutex);
     gSeen.clear();
     return YES;
+#endif
 }
 
 BOOL WCRVoiceAutoTextIsInstalled(void) {

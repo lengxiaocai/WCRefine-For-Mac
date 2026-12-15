@@ -1,4 +1,5 @@
 #import "WCRGroupLeaveMonitor.h"
+#import "WCRLibcppString.h"
 #import "WCRRecallNotify.h"
 #import "WCRContactName.h"
 #import "WCROriginalID.h"
@@ -180,24 +181,17 @@ void TagAllValues(const std::string &xml, const std::string &tag, std::vector<st
 bool ReadLibcppStringAt(const void *object, std::string &out) {
     const auto *bytes = reinterpret_cast<const uint8_t *>(object);
     if (!IsAddressRangeReadable(bytes, 24)) return false;
-
-    const int8_t flag = static_cast<int8_t>(bytes[23]);
-    if (flag >= 0) {
-        size_t length = static_cast<uint8_t>(flag) & 0x7F;
-        if (length > 22) return false;
-        out.assign(reinterpret_cast<const char *>(bytes), length);
+    WCRLibcppStringView view = WCRInspectLibcppString(bytes);
+    if (!view.valid || !view.data) return false;
+    if (view.length == 0) {
+        out.clear();
         return true;
     }
-
-    const char *data = nullptr;
-    uint64_t rawLength = 0;
-    memcpy(&data, bytes, sizeof(data));
-    memcpy(&rawLength, bytes + 8, sizeof(rawLength));
-    size_t length = static_cast<size_t>(rawLength & 0x7FFFFFFFFFFFFFFFULL);
-    if (!data || length == 0 || length > kMaxContentBytes || !IsAddressRangeReadable(data, length)) {
+    if (view.length > kMaxContentBytes ||
+        !IsAddressRangeReadable(view.data, view.length)) {
         return false;
     }
-    out.assign(data, length);
+    out.assign(view.data, view.length);
     return true;
 }
 
@@ -1535,9 +1529,14 @@ extern "C" void WCRGroupLeaveOnMessage(const void *message) {
 }
 
 BOOL WCRGroupLeaveMonitorSupportsProfile(const WCRPatchProfile *profile) {
+#if defined(__x86_64__)
+    return profile && profile->messageFinalizerAddress != 0 &&
+           profile->messageTypeOffset != 0 && profile->messageContentOffset != 0;
+#else
     return profile && profile->messageFinalizerAddress != 0 &&
            profile->messageFinalizerContinuation != 0 &&
            profile->messageTypeOffset != 0 && profile->messageContentOffset != 0;
+#endif
 }
 
 BOOL WCRGroupLeaveMonitorInstall(const WCRPatchProfile *profile, NSError **error) {

@@ -688,7 +688,8 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
 
 - (BOOL)emoticonSaveEnabled {
     id stored = [[NSUserDefaults standardUserDefaults] objectForKey:kWCRDefaultsKeyEmoticonSaveEnabled];
-    return stored ? [stored boolValue] : YES;
+    if (stored) return [stored boolValue];
+    return [self currentProfileSupportsMessageRepeat];
 }
 
 - (BOOL)menuIconFillEnabled {
@@ -2408,7 +2409,7 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     BOOL emoticonSaveOn = [self emoticonSaveEnabled];
     self.emoticonSaveItem.state = (supportsMessageRepeat && emoticonSaveOn)
         ? NSControlStateValueOn : NSControlStateValueOff;
-    self.emoticonSaveItem.enabled = supportsMessageRepeat || emoticonSaveOn;
+    self.emoticonSaveItem.enabled = supportsMessageRepeat;
     self.emoticonSaveItem.toolTip = @"右键聊天中的表情包，点击「保存本地」即可导出原图或动图";
 
     BOOL menuIconFillOn = [self menuIconFillEnabled];

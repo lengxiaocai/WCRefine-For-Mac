@@ -28,6 +28,79 @@ constexpr const char *kBundleIdentifier = "com.tencent.xinWeChat";
 constexpr const char *kWeChatResourcesSuffix = "/Contents/Resources/wechat.dylib";
 
 constexpr uint32_t kArm64CpuType = CPU_TYPE_ARM64;
+constexpr uint32_t kX86_64CpuType = CPU_TYPE_X86_64;
+
+uint32_t WCRHostCPUTypeInternal(void) {
+#if defined(__x86_64__)
+    return kX86_64CpuType;
+#else
+    return kArm64CpuType;
+#endif
+}
+
+uint32_t WCRProfileCPUType(const WCRPatchProfile *profile) {
+    return profile && profile->cpuType ? profile->cpuType : kArm64CpuType;
+}
+
+size_t WCRProfilePatchLength(const WCRPatchProfile *profile) {
+    return profile && profile->patchLength ? profile->patchLength : 4;
+}
+
+bool WCRSupportedCPUType(uint32_t cpuType) {
+    return cpuType == kArm64CpuType || cpuType == kX86_64CpuType;
+}
+
+const char *WCRCPUTypeName(uint32_t cpuType) {
+    return cpuType == kX86_64CpuType ? "x86_64" : "arm64";
+}
+
+// WeChat 4.2.0.80 (270416) x86_64 patches.
+const WCRX86Patch kX86Patches270416[] = {
+    // 多选上限初始化：mov dword ptr [rbx+0x38], 100 -> 9999
+    {WCRX86PatchFeatureMultiSelect, 0x853bd2, 7,
+     {0xc7, 0x43, 0x38, 0x64, 0x00, 0x00, 0x00},
+     {0xc7, 0x43, 0x38, 0x0f, 0x27, 0x00, 0x00}},
+    // 多选提示初始化：mov dword ptr [rbx+0x200], 100 -> 9999
+    {WCRX86PatchFeatureMultiSelect, 0x86a112, 10,
+     {0xc7, 0x83, 0x00, 0x02, 0x00, 0x00, 0x64, 0x00, 0x00, 0x00},
+     {0xc7, 0x83, 0x00, 0x02, 0x00, 0x00, 0x0f, 0x27, 0x00, 0x00}},
+    // 多选提示条数：mov edx, [rbx+0x200] -> mov edx, 9999
+    {WCRX86PatchFeatureMultiSelect, 0x86a37c, 6,
+     {0x8b, 0x93, 0x00, 0x02, 0x00, 0x00},
+     {0xba, 0x0f, 0x27, 0x00, 0x00, 0x90}},
+    // 多选转发条数：cmp rax, 0x641; jb -> jmp
+    {WCRX86PatchFeatureMultiSelect, 0x49bb56e, 2,
+     {0x72, 0x0c},
+     {0xeb, 0x0c}},
+    // 多选条数拒绝：cmp eax, [rbx+0x38]; jge -> nop
+    {WCRX86PatchFeatureMultiSelect, 0x857a66, 9,
+     {0x3b, 0x43, 0x38, 0x0f, 0x8d, 0x8e, 0x00, 0x00, 0x00},
+     {0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90}},
+    // 多选范围累加：jle -> jmp
+    {WCRX86PatchFeatureMultiSelect, 0x857b8c, 6,
+     {0x0f, 0x8e, 0x5d, 0x08, 0x00, 0x00},
+     {0xe9, 0x5e, 0x08, 0x00, 0x00, 0x90}},
+    // 多选溢出判断：cmp r14d, [rbx+0x38] -> cmp r14d, r14d
+    {WCRX86PatchFeatureMultiSelect, 0x8583ef, 4,
+     {0x44, 0x3b, 0x73, 0x38},
+     {0x45, 0x39, 0xf6, 0x90}},
+    // 选择到这里：jl -> jmp
+    {WCRX86PatchFeatureMultiSelect, 0x9cb9f8, 6,
+     {0x0f, 0x8c, 0x17, 0x01, 0x00, 0x00},
+     {0xe9, 0x18, 0x01, 0x00, 0x00, 0x90}},
+    // 转发弹窗上限：主入口 maxSelectCount 9 -> 0
+    {WCRX86PatchFeatureForwardLimit, 0x198463a, 4,
+     {0x09, 0x00, 0x00, 0x00},
+     {0x00, 0x00, 0x00, 0x00}},
+    // 转发弹窗上限：子选择页 maxSelectCount 9 -> 0
+    {WCRX86PatchFeatureForwardLimit, 0x195756c, 4,
+     {0x09, 0x00, 0x00, 0x00},
+     {0x00, 0x00, 0x00, 0x00}},
+    // 禁用消息折叠：jl 0x61eab5 -> jmp 0x61eab5
+    {WCRX86PatchFeatureMessageFold, 0x61e9f9, 6,
+     {0x0f, 0x8c, 0xb6, 0x00, 0x00, 0x00},
+     {0xe9, 0xb7, 0x00, 0x00, 0x00, 0x90}},
+};
 
 // Universal wechat.dylib SHA-256 evidence:
 //   270135: 5f5a81c4d8b000dec1c7203738fc4dba75ce752b55874fc1b6b5869f9dfb1027
@@ -36,6 +109,8 @@ constexpr uint32_t kArm64CpuType = CPU_TYPE_ARM64;
 //   270387: 47c8b5da00df9ec466bec50f04b99907c87fa06356924c6d0fc9003543e4f530
 //   270390: 685914bfd55f9e102f3769d2f25e37a0735cd0ce41485b36d5df83de6eecd2b8
 //   270604: 99bc904a37bd49f01f09a3086d8eb62185ebaaa8147721239fb00f555c2d0e51
+//   270690: fecebaaae486983710a2cad82be4c2dd8505f2f29c992c12b75805ef036b4f44
+//   270416: 57113ff28b0fcd52f53749fc447695d70226162f654cb4856b7748a58c95930a
 // 新构建只登记字节窗口唯一、且序言与字段访问都对得上的入口。
 // 防撤回 cbz 在 0x4e79a44：两条 ADD 与 270135 相同，CBZ 立即数没变。
 // 270351 到 270387 的解析器在补丁点前 0x270。270390 在前 0x278。
@@ -588,6 +663,71 @@ const WCRPatchProfile kProfiles[] = {
         .sqliteColumnBytesAddress = 0x4ffd3e4,
         .sqliteColumnBytesPrologue = {0xB4000480, 0xA9BE4FF4, 0xA9017BFD, 0x910043FD},
     },
+    {
+        .shortVersion = "4.2.0",
+        .buildVersion = "270416",
+        .displayVersion = "4.2.0.80",
+        .dylibSHA256 = "57113ff28b0fcd52f53749fc447695d70226162f654cb4856b7748a58c95930a",
+        // x86_64: 0x4e27d5b je 0x4e27e07 -> jmp 0x4e27e07（跳过改写正文的块）。
+        .patchAddress = 0x4e27d5b,
+        .expectedBytes = {0x0f, 0x84, 0xa6, 0x00, 0x00, 0x00},
+        .replacementBytes = {0xe9, 0xa7, 0x00, 0x00, 0x00, 0x90},
+        .patchLength = 6,
+        // 撤回解析入口 0x4e27a70：rdi=message, rsi=std::string*, rdx=flag。
+        .revokeParserAddress = 0x4e27a70,
+        .revokePrologue = {0xE5894855, 0x56415741, 0x54415541, 0xEC814853},
+        .revokeNewMsgIdOffset = 0x1C8,
+        .revokeReplaceMsgOffset = 0x1D0,
+        // 终结器入口 0x4dcaa60 先检查 +0x258 和 w1，实际主体从 0x4dcaa74 开始。
+        .messageFinalizerAddress = 0x4dcaa74,
+        .messageFinalizerContinuation = 0,
+        .messageFinalizerPrologue = {0xE5894855, 0x56415741, 0x89485053, 0x2AFAE8FB},
+        .messageServerIDOffset = 0xF8,
+        .messageTypeOffset = 0x0C,
+        .messageContentOffset = 0x130,
+        .messagePushOffset = 0x160,
+        .messageCreateTimeSecOffset = 0x114,
+        .messageCreateTimeMsOffset = 0x100,
+        .revokeDisplayCopyOffsetA = 0x218,
+        .revokeDisplayCopyOffsetB = 0x230,
+        // 语音菜单可见性入口 0x6ca8d0：x0 为消息对象，类型在 +8。
+        .voiceMenuGateAddress = 0x6ca8d0,
+        .voiceMenuGatePrologue = {0xE5894855, 0x56415741, 0x54415541, 0xEC814853},
+        // 头像绘制入口 0x20770e0，三张头像虚表 +0x1c8 指向它。
+        .avatarShapeAddress = 0x20770e0,
+        .avatarShapePrologue = {0xE5894855, 0x56415741, 0x54415541, 0xEC814853},
+        .avatarModeOffset = 0x1D4,
+        .avatarRadiusXOffset = 0x1D8,
+        .avatarRadiusYOffset = 0x1DC,
+        // ChatMasterView::OnSelectedSession 发射桩 0x14e2d0：rdi=view, rsi=std::string*。
+        .sessionSelectAddress = 0x14e2d0,
+        .sessionSelectPrologue = {0xE5894855, 0x20EC8348, 0x91058B48},
+        // 消息过滤入口 0x32dabf0：rdi=manager, rsi=message，返回 bool。
+        .messageFilterAddress = 0x32dabf0,
+        .messageFilterPrologue = {0xE5894855, 0x56415741, 0xEC814853, 0x000001A8},
+        // 消息解析入口 0x4dc9390：rdi=message, rsi=source。
+        .messagePrepareAddress = 0x4dc9390,
+        .messagePreparePrologue = {0xE5894855, 0x56415741, 0x54415541, 0xEC814853},
+        // libc++ std::string::operator=(const std::string&) 懒绑定桩。
+        .messageStringAssignAddress = 0x757d068,
+        // ChatVoiceItemViewModel 构造 0x81c0c0（对象大小 0x640，vtable 0x9fee888）。
+        .voiceAutoTextSetStateAddress = 0x81c0c0,
+        .voiceAutoTextSetStateWindow = {
+            0xE5894855, 0x56415741, 0x54415541, 0xEC834853, 0xCF894128,
+            0x49D48949, 0x8948F589, 0xE8F631FB, 0x06B557FC, 0x10738D4C,
+            0x4CF7894C},
+        // 官方「转文字」入口 0x8252d0(视图模型, 1)。
+        .voiceAutoTextOnClickAddress = 0x8252d0,
+        .voiceAutoTextOnClickWindow = {
+            0xE5894855, 0x48535641, 0x00F0EC81, 0x8B480000, 0x6A658B05,
+            0x008B4809, 0xE8458948, 0x1FB58840},
+        // MessageData vtable 地址点。
+        .messageDataVtableAddress = 0xa23a4b0,
+        .avatarVtables = {0x9f1be30, 0x9f1c1d0, 0x9f1c520},
+        .x86Patches = kX86Patches270416,
+        .x86PatchCount = sizeof(kX86Patches270416) / sizeof(kX86Patches270416[0]),
+        .cpuType = CPU_TYPE_X86_64,
+    },
 };
 
 NSString *WCRErrorString(NSString *message) {
@@ -601,25 +741,28 @@ NSError *WCRError(NSString *message) {
 }
 
 const WCRPatchProfile *WCRFindProfile(NSString *shortVersion, NSString *buildVersion) {
+    const uint32_t hostCPU = WCRHostCPUTypeInternal();
     for (const WCRPatchProfile &profile : kProfiles) {
         if (![shortVersion isEqualToString:@(profile.shortVersion)] ||
             ![buildVersion isEqualToString:@(profile.buildVersion)]) {
             continue;
         }
+        if (WCRProfileCPUType(&profile) != hostCPU) continue;
         return &profile;
     }
     return nullptr;
 }
 
-BOOL WCRFatArchArm64(const uint8_t *fileBytes,
-                     size_t fileSize,
-                     size_t *sliceOffset,
-                     size_t *sliceSize,
-                     NSError **error) {
+BOOL WCRFatArchHost(const uint8_t *fileBytes,
+                    size_t fileSize,
+                    size_t *sliceOffset,
+                    size_t *sliceSize,
+                    NSError **error) {
     if (!fileBytes || fileSize < sizeof(uint32_t) || !sliceOffset || !sliceSize) {
         if (error) *error = WCRError(@"wechat.dylib 为空或长度不足");
         return NO;
     }
+    const uint32_t hostCPU = WCRHostCPUTypeInternal();
     uint32_t magicBE = 0;
     memcpy(&magicBE, fileBytes, sizeof(magicBE));
     magicBE = ntohl(magicBE);
@@ -648,16 +791,19 @@ BOOL WCRFatArchArm64(const uint8_t *fileBytes,
             uint32_t cpuType = ntohl(arch.cputype);
             uint32_t offset = ntohl(arch.offset);
             uint32_t size = ntohl(arch.size);
-            if (cpuType != kArm64CpuType) continue;
+            if (cpuType != hostCPU) continue;
             if (offset > fileSize || size > fileSize - offset) {
-                if (error) *error = WCRError(@"FAT arm64 切片越界");
+                if (error) *error = WCRError(@"FAT 切片越界");
                 return NO;
             }
             *sliceOffset = offset;
             *sliceSize = size;
             return YES;
         }
-        if (error) *error = WCRError(@"微信不包含 arm64 架构；当前仅支持 Apple Silicon");
+        if (error) {
+            *error = WCRError([NSString stringWithFormat:
+                @"微信不包含当前 Mac 架构（%s）", WCRCPUTypeName(hostCPU)]);
+        }
         return NO;
     }
 
@@ -667,8 +813,11 @@ BOOL WCRFatArchArm64(const uint8_t *fileBytes,
     }
     mach_header_64 header{};
     memcpy(&header, fileBytes, sizeof(header));
-    if (header.magic != MH_MAGIC_64 || header.cputype != kArm64CpuType) {
-        if (error) *error = WCRError(@"wechat.dylib 不是 arm64 Mach-O");
+    if (header.magic != MH_MAGIC_64 || static_cast<uint32_t>(header.cputype) != hostCPU) {
+        if (error) {
+            *error = WCRError([NSString stringWithFormat:
+                @"wechat.dylib 不是当前 Mac 架构（%s）的 Mach-O", WCRCPUTypeName(hostCPU)]);
+        }
         return NO;
     }
     *sliceOffset = 0;
@@ -687,7 +836,7 @@ BOOL WCRFileOffsetForVA(const uint8_t *slice,
     }
     mach_header_64 header{};
     memcpy(&header, slice, sizeof(header));
-    if (header.magic != MH_MAGIC_64 || header.cputype != kArm64CpuType) {
+    if (header.magic != MH_MAGIC_64 || !WCRSupportedCPUType(header.cputype)) {
         if (error) *error = WCRError(@"不支持的 Mach-O 架构");
         return NO;
     }
@@ -825,37 +974,73 @@ BOOL WCRCheckDylibProfile(NSString *path,
 
     size_t sliceOffset = 0;
     size_t sliceSize = 0;
-    if (!WCRFatArchArm64(static_cast<const uint8_t *>(data.bytes),
-                         data.length,
-                         &sliceOffset,
-                         &sliceSize,
-                         error)) {
+    if (!WCRFatArchHost(static_cast<const uint8_t *>(data.bytes),
+                        data.length,
+                        &sliceOffset,
+                        &sliceSize,
+                        error)) {
         return NO;
     }
     const uint8_t *slice = static_cast<const uint8_t *>(data.bytes) + sliceOffset;
 
     // 防撤回 cbz 还没对上时地址是 0。不能去读 VA 0（那是 Mach-O 头）。
     if (profile->patchAddress != 0) {
+        const size_t patchLength = WCRProfilePatchLength(profile);
         uint64_t patchOffset = 0;
         if (!WCRFileOffsetForVA(slice, sliceSize, profile->patchAddress, &patchOffset, error)) {
             return NO;
         }
-        if (patchOffset > sliceSize || sliceSize - patchOffset < sizeof(profile->expectedBytes)) {
+        if (patchLength > sizeof(profile->expectedBytes) ||
+            patchOffset > sliceSize || sliceSize - patchOffset < patchLength) {
             if (error) *error = WCRError(@"补丁地址映射越界");
             return NO;
         }
         const uint8_t *actual = slice + patchOffset;
-        if (memcmp(actual, profile->expectedBytes, sizeof(profile->expectedBytes)) == 0) {
+        if (memcmp(actual, profile->expectedBytes, patchLength) == 0) {
             *alreadyPatched = NO;
-        } else if (memcmp(actual, profile->replacementBytes, sizeof(profile->replacementBytes)) == 0) {
+        } else if (memcmp(actual, profile->replacementBytes, patchLength) == 0) {
             *alreadyPatched = YES;
         } else {
             NSMutableString *bytes = [NSMutableString string];
-            for (size_t index = 0; index < sizeof(profile->expectedBytes); ++index) {
+            for (size_t index = 0; index < patchLength; ++index) {
                 [bytes appendFormat:@"%02X", actual[index]];
             }
             if (failureReason) {
                 *failureReason = [NSString stringWithFormat:@"补丁点字节不匹配（当前 %@）", bytes];
+            }
+            return YES;
+        }
+    }
+
+    if (profile->x86Patches && profile->x86PatchCount > 0) {
+        for (uint32_t index = 0; index < profile->x86PatchCount; ++index) {
+            const WCRX86Patch &patch = profile->x86Patches[index];
+            if (patch.address == 0 || patch.length == 0 ||
+                patch.length > sizeof(patch.expected)) {
+                continue;
+            }
+            uint64_t patchOffset = 0;
+            if (!WCRFileOffsetForVA(slice, sliceSize, patch.address, &patchOffset, error)) {
+                return NO;
+            }
+            if (patchOffset > sliceSize || sliceSize - patchOffset < patch.length) {
+                if (error) *error = WCRError(@"x86_64 补丁地址映射越界");
+                return NO;
+            }
+            const uint8_t *actual = slice + patchOffset;
+            if (memcmp(actual, patch.expected, patch.length) == 0) continue;
+            if (memcmp(actual, patch.replacement, patch.length) == 0) {
+                *alreadyPatched = YES;
+                continue;
+            }
+            NSMutableString *bytes = [NSMutableString string];
+            for (size_t byteIndex = 0; byteIndex < patch.length; ++byteIndex) {
+                [bytes appendFormat:@"%02X", actual[byteIndex]];
+            }
+            if (failureReason) {
+                *failureReason = [NSString stringWithFormat:
+                    @"x86_64 补丁 0x%llX 字节不匹配（当前 %@）",
+                    (unsigned long long)patch.address, bytes];
             }
             return YES;
         }
@@ -908,16 +1093,16 @@ BOOL WCRCheckDylibProfile(NSString *path,
     return YES;
 }
 
-BOOL WCREnsureArm64Dylib(NSString *path, NSError **error) {
+BOOL WCREnsureHostDylib(NSString *path, NSError **error) {
     NSData *data = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:error];
     if (!data) return NO;
     size_t sliceOffset = 0;
     size_t sliceSize = 0;
-    return WCRFatArchArm64(static_cast<const uint8_t *>(data.bytes),
-                           data.length,
-                           &sliceOffset,
-                           &sliceSize,
-                           error);
+    return WCRFatArchHost(static_cast<const uint8_t *>(data.bytes),
+                          data.length,
+                          &sliceOffset,
+                          &sliceSize,
+                          error);
 }
 
 NSDictionary *WCRInfoPlist(NSString *appPath) {
@@ -991,20 +1176,23 @@ BOOL WCRCheckCurrentProcessBytes(const WCRPatchProfile *profile,
         if (error) *error = WCRError(@"wechat.dylib 尚未加载");
         return NO;
     }
+    const size_t patchLength = WCRProfilePatchLength(profile);
     uint8_t *address = (uint8_t *)(slide + profile->patchAddress);
-    std::array<uint8_t, 4> current{};
-    memcpy(current.data(), address, current.size());
-    if (memcmp(current.data(), profile->expectedBytes, current.size()) == 0) {
+    std::array<uint8_t, 8> current{};
+    memcpy(current.data(), address, patchLength);
+    if (memcmp(current.data(), profile->expectedBytes, patchLength) == 0) {
         if (state) *state = WCRPatchStatePristine;
         return YES;
     }
-    if (memcmp(current.data(), profile->replacementBytes, current.size()) == 0) {
+    if (memcmp(current.data(), profile->replacementBytes, patchLength) == 0) {
         if (state) *state = WCRPatchStateApplied;
         return YES;
     }
     if (error) {
         NSMutableString *actual = [NSMutableString string];
-        for (uint8_t byte : current) [actual appendFormat:@"%02X", byte];
+        for (size_t index = 0; index < patchLength; ++index) {
+            [actual appendFormat:@"%02X", current[index]];
+        }
         *error = WCRError([NSString stringWithFormat:@"补丁点字节不匹配（当前 %@）", actual]);
     }
     if (state) *state = WCRPatchStateInvalidBytes;
@@ -1012,6 +1200,10 @@ BOOL WCRCheckCurrentProcessBytes(const WCRPatchProfile *profile,
 }
 
 }  // namespace
+
+uint32_t WCRHostCPUType(void) {
+    return WCRHostCPUTypeInternal();
+}
 
 BOOL WCRHostBundleIdentifierAllowed(NSString *bundleIdentifier, BOOL selfTest) {
     if (bundleIdentifier.length == 0) return NO;
@@ -1056,7 +1248,7 @@ BOOL WCRInspectWeChatApp(NSString *appPath, WCRAppInspection *inspection, NSErro
         return NO;
     }
     inspection->wechatDylibPath = dylibPath;
-    if (!WCREnsureArm64Dylib(dylibPath, error)) return NO;
+    if (!WCREnsureHostDylib(dylibPath, error)) return NO;
 
     const WCRPatchProfile *profile = WCRFindProfile(shortVersion, buildVersion);
     if (!profile) {
@@ -1289,7 +1481,7 @@ BOOL WCRApplyAntiRevokePatch(NSError **error) {
     }
     return WCRWriteProcessBytes((uint8_t *)(slide + profile->patchAddress),
                                 profile->replacementBytes,
-                                sizeof(profile->replacementBytes),
+                                WCRProfilePatchLength(profile),
                                 error);
 }
 
@@ -1309,7 +1501,7 @@ BOOL WCRRestoreAntiRevokePatch(NSError **error) {
     }
     return WCRWriteProcessBytes((uint8_t *)(slide + profile->patchAddress),
                                 profile->expectedBytes,
-                                sizeof(profile->expectedBytes),
+                                WCRProfilePatchLength(profile),
                                 error);
 }
 
@@ -1323,10 +1515,14 @@ WCRPatchState WCRCurrentProcessPatchState(NSError **error) {
 
 NSArray<NSString *> *WCRSupportedBuildDescriptions(void) {
     NSMutableArray<NSString *> *rows = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
     for (const WCRPatchProfile &profile : kProfiles) {
-        [rows addObject:[NSString stringWithFormat:@"%@（%@）",
+        NSString *row = [NSString stringWithFormat:@"%@（%@）",
                                                    @(profile.displayVersion),
-                                                   @(profile.buildVersion)]];
+                                                   @(profile.buildVersion)];
+        if ([seen containsObject:row]) continue;
+        [seen addObject:row];
+        [rows addObject:row];
     }
     return rows;
 }

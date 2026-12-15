@@ -1,4 +1,5 @@
 #import <Foundation/Foundation.h>
+#import <mach/machine.h>
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -9,6 +10,24 @@ typedef NS_ENUM(NSInteger, WCRPatchState) {
     WCRPatchStateInvalidBytes,
 };
 
+typedef NS_ENUM(uint32_t, WCRX86PatchFeature) {
+    WCRX86PatchFeatureAntiRevoke = 0,
+    WCRX86PatchFeatureMultiSelect,
+    WCRX86PatchFeatureForwardLimit,
+    WCRX86PatchFeatureAutoMerge,
+    WCRX86PatchFeatureMessageFold,
+};
+
+/// A byte patch used on x86_64. `expected` and `replacement` are stored in
+/// little-endian byte order and only the first `length` bytes are used.
+typedef struct {
+    uint32_t feature;
+    uint64_t address;
+    uint8_t length;
+    uint8_t expected[12];
+    uint8_t replacement[12];
+} WCRX86Patch;
+
 typedef struct {
     const char *shortVersion;
     const char *buildVersion;
@@ -17,8 +36,10 @@ typedef struct {
     /// Version strings alone are not sufficient to identify a build.
     const char *dylibSHA256;
     uint64_t patchAddress;
-    uint8_t expectedBytes[4];
-    uint8_t replacementBytes[4];
+    uint8_t expectedBytes[8];
+    uint8_t replacementBytes[8];
+    /// Number of bytes in expectedBytes/replacementBytes. 0 means 4.
+    uint8_t patchLength;
 
     /// Optional parseRevokeXML entry and message layout for recall-tip mode.
     /// Zero means this build only supports silent anti-revoke.
@@ -220,6 +241,14 @@ typedef struct {
     uint32_t sqliteColumnTextPrologue[4];
     uint64_t sqliteColumnBytesAddress;
     uint32_t sqliteColumnBytesPrologue[4];
+
+    /// Avatar vtables whose +0x1c8 slot points at avatarShapeAddress (x86_64).
+    uint64_t avatarVtables[3];
+    /// Simple byte patches for x86_64-only features.
+    const WCRX86Patch * _Nullable x86Patches;
+    uint32_t x86PatchCount;
+    /// CPU type this profile applies to. 0 means CPU_TYPE_ARM64.
+    uint32_t cpuType;
 } WCRPatchProfile;
 
 typedef struct {
@@ -232,9 +261,12 @@ typedef struct {
     NSString *failureReason;
 } WCRAppInspection;
 
+/// CPU type of the running process (CPU_TYPE_ARM64 or CPU_TYPE_X86_64).
+uint32_t WCRHostCPUType(void);
+
 /// Reads a WeChat.app without loading it.
 /// Returns NO only for hard errors: missing Info.plist, not WeChat,
-/// missing wechat.dylib, not arm64, or unreadable Mach-O.
+/// missing wechat.dylib, missing host architecture, or unreadable Mach-O.
 /// Unknown CFBundleVersion and patch-byte mismatch set supported=NO
 /// and failureReason, then return YES so the installer can still copy.
 BOOL WCRInspectWeChatApp(NSString *appPath, WCRAppInspection *inspection, NSError **error);

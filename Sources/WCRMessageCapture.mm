@@ -1,5 +1,7 @@
 #import "WCRMessageCapture.h"
 #import "WCRCodePatch.h"
+#import "WCRLibcppString.h"
+#import "WCRX86Hook.h"
 
 #import <Foundation/Foundation.h>
 #import <mach/mach.h>
@@ -17,7 +19,9 @@
 // 消息终结器约定：x0 = 消息对象。字段偏移来自构建 profile。
 // 入口前 4 条指令可能含 B.cond / CBZ / TBZ 一类 PC 相对跳转，
 // 跳板里必须重编码，不能整块拷贝。
+#if defined(__arm64__)
 constexpr size_t kTrampBytes = 48;
+#endif
 constexpr size_t kMaxCapturedMessages = 8192;
 
 namespace {
@@ -28,6 +32,11 @@ std::atomic<uint64_t> gCaptureGeneration(0);
 uint8_t *gEntryAddress = nullptr;
 uint8_t gSavedEntry[16] = {};
 void *gTrampoline = nullptr;
+#if defined(__x86_64__)
+WCRX86Hook gX86Hook = {};
+using FinalizerFn = void (*)(void *, uint32_t);
+FinalizerFn gOriginalFinalizer = nullptr;
+#endif
 
 struct CapturedMessage {
     uint64_t type = 0;
@@ -84,24 +93,14 @@ bool IsAddressRangeReadable(const void *address, size_t length) {
 bool ReadLibcppStringAt(const void *object, std::string &out) {
     const auto *bytes = reinterpret_cast<const uint8_t *>(object);
     if (!IsAddressRangeReadable(bytes, 24)) return false;
-
-    const int8_t flag = static_cast<int8_t>(bytes[23]);
-    if (flag >= 0) {
-        size_t length = static_cast<uint8_t>(flag) & 0x7F;
-        if (length > 22) return false;
-        out.assign(reinterpret_cast<const char *>(bytes), length);
+    WCRLibcppStringView view = WCRInspectLibcppString(bytes);
+    if (!view.valid || !view.data || view.length > 8192) return false;
+    if (view.length == 0) {
+        out.clear();
         return true;
     }
-
-    const char *data = nullptr;
-    uint64_t rawLength = 0;
-    memcpy(&data, bytes, sizeof(data));
-    memcpy(&rawLength, bytes + 8, sizeof(rawLength));
-    size_t length = static_cast<size_t>(rawLength & 0x7FFFFFFFFFFFFFFFULL);
-    if (!data || length == 0 || length > 8192 || !IsAddressRangeReadable(data, length)) {
-        return false;
-    }
-    out.assign(data, length);
+    if (!IsAddressRangeReadable(view.data, view.length)) return false;
+    out.assign(view.data, view.length);
     return true;
 }
 
@@ -173,6 +172,12 @@ extern "C" void WCRMessageCaptureCapturePoint(void *object) {
 // 跳板目标地址，桩通过它进入跳板。C 链接以便裸汇编按符号引用。
 extern "C" { void *gCaptureTrampolineTarget = nullptr; }
 
+#if defined(__x86_64__)
+static void WCRMessageCaptureHook(void *message, uint32_t flag) {
+    WCRMessageCaptureCapturePoint(message);
+    if (gOriginalFinalizer) gOriginalFinalizer(message, flag);
+}
+#else
 // 裸函数桩：被入口补丁（ldr x16/br x16）跳入。保存 x0-x18/x29/x30 →
 // 调用捕获点（x0 原样作为参数）→ 恢复全部寄存器 → 跳到跳板执行原
 // prologue 语义。NZCV 一并保存：入口分支可能依赖调用前的标志位。
@@ -211,9 +216,11 @@ __attribute__((naked)) static void WCRCaptureStub(void) {
         "br x17\n"
     );
 }
+#endif
 
 namespace {
 
+#if defined(__arm64__)
 void Put32(uint8_t *out, size_t offset, uint32_t value) {
     memcpy(out + offset, &value, sizeof(value));
 }
@@ -344,14 +351,20 @@ BOOL BuildTrampoline(uint64_t entryAddress,
     sys_icache_invalidate(t, kTrampBytes);
     return YES;
 }
+#endif
 
 }  // namespace
 
 BOOL WCRMessageCaptureSupportsProfile(const WCRPatchProfile *profile) {
     return profile && profile->messageFinalizerAddress != 0 &&
+#if defined(__x86_64__)
+           profile->messageServerIDOffset != 0 &&
+           profile->messageTypeOffset != 0 && profile->messageContentOffset != 0;
+#else
            profile->messageFinalizerContinuation != 0 &&
            profile->messageServerIDOffset != 0 &&
            profile->messageTypeOffset != 0 && profile->messageContentOffset != 0;
+#endif
 }
 
 BOOL WCRMessageCaptureInstall(const WCRPatchProfile *profile, NSError **error) {
@@ -389,6 +402,24 @@ BOOL WCRMessageCaptureInstall(const WCRPatchProfile *profile, NSError **error) {
         return NO;
     }
 
+#if defined(__x86_64__)
+    if (!WCRX86HookInstall(&gX86Hook, entry,
+                           reinterpret_cast<const uint8_t *>(profile->messageFinalizerPrologue),
+                           sizeof(gSavedEntry), 6,
+                           reinterpret_cast<void *>(&WCRMessageCaptureHook), error)) {
+        return NO;
+    }
+    memcpy(gSavedEntry, entry, sizeof(gSavedEntry));
+    gEntryAddress = entry;
+    gTrampoline = gX86Hook.trampoline;
+    gOriginalFinalizer = reinterpret_cast<FinalizerFn>(gX86Hook.trampoline);
+    gCreateTimeSecOffset = profile->messageCreateTimeSecOffset;
+    gTypeOffset = profile->messageTypeOffset;
+    gServerIDOffset = profile->messageServerIDOffset;
+    gContentOffset = profile->messageContentOffset;
+    gInstalled.store(true);
+    return YES;
+#else
     void *trampoline = mmap(nullptr, kTrampBytes, PROT_READ | PROT_WRITE,
                             MAP_PRIVATE | MAP_ANON, -1, 0);
     if (trampoline == MAP_FAILED) {
@@ -437,10 +468,18 @@ BOOL WCRMessageCaptureInstall(const WCRPatchProfile *profile, NSError **error) {
     gContentOffset = profile->messageContentOffset;
     gInstalled.store(true);
     return YES;
+#endif
 }
 
 BOOL WCRMessageCaptureUninstall(NSError **error) {
     if (!gInstalled.load()) return YES;
+#if defined(__x86_64__)
+    if (!WCRX86HookUninstall(&gX86Hook, error)) return NO;
+    gInstalled.store(false);
+    gEntryAddress = nullptr;
+    WCRMessageCaptureSetContentCaptureEnabled(NO);
+    return YES;
+#else
     if (gEntryAddress && !WCRPatchCodeBytes(gEntryAddress, gSavedEntry, sizeof(gSavedEntry), error)) {
         return NO;
     }
@@ -449,6 +488,7 @@ BOOL WCRMessageCaptureUninstall(NSError **error) {
     gEntryAddress = nullptr;
     WCRMessageCaptureSetContentCaptureEnabled(NO);
     return YES;
+#endif
 }
 
 BOOL WCRMessageCaptureIsInstalled(void) {

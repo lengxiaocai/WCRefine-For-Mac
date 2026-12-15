@@ -1,5 +1,7 @@
 #import "WCRRecallTip.h"
 #import "WCRCodePatch.h"
+#import "WCRLibcppString.h"
+#import "WCRX86Hook.h"
 #import "WCRMessageCapture.h"
 #import "WCRRecallNotify.h"
 #import "WCRContactName.h"
@@ -33,7 +35,9 @@
 namespace {
 
 constexpr size_t kEntryBytes = 16;
+#if defined(__arm64__)
 constexpr size_t kTrampolineBytes = 32;
+#endif
 constexpr size_t kMaxHistoryCount = 30;
 constexpr size_t kMaxContentBytes = 240;
 constexpr size_t kMaxTemplateBytes = 1000;
@@ -51,6 +55,9 @@ static std::atomic_bool gInstalled(false);
 static uint8_t *gEntryAddress = nullptr;
 static uint8_t gSavedEntry[kEntryBytes] = {};
 static void *gTrampoline = nullptr;
+#if defined(__x86_64__)
+static WCRX86Hook gX86Hook = {};
+#endif
 static ParseRevokeXMLFn gOriginalParseRevokeXML = nullptr;
 static WCRPatchProfile gProfile = {};
 static std::mutex gSeenMutex;
@@ -111,9 +118,11 @@ bool IsAddressRangeReadable(const void *address, size_t length) {
     return true;
 }
 
+#if defined(__arm64__)
 bool WriteProcessBytes(void *destination, const void *source, size_t length) {
     return WCRPatchCodeBytes(destination, source, length, nullptr);
 }
+#endif
 
 const void *FindLoadedWeChatDylib(uintptr_t *slideOut) {
     for (uint32_t index = 0; index < _dyld_image_count(); ++index) {
@@ -313,24 +322,14 @@ std::string XMLBody(const std::string &xml) {
 bool ReadLibcppStringAt(const void *object, std::string &out) {
     const auto *bytes = reinterpret_cast<const uint8_t *>(object);
     if (!IsAddressRangeReadable(bytes, 24)) return false;
-
-    const int8_t flag = static_cast<int8_t>(bytes[23]);
-    if (flag >= 0) {
-        size_t length = static_cast<uint8_t>(flag) & 0x7F;
-        if (length > 22) return false;
-        out.assign(reinterpret_cast<const char *>(bytes), length);
+    WCRLibcppStringView view = WCRInspectLibcppString(bytes);
+    if (!view.valid || !view.data) return false;
+    if (view.length == 0) {
+        out.clear();
         return true;
     }
-
-    const char *data = nullptr;
-    uint64_t rawLength = 0;
-    memcpy(&data, bytes, sizeof(data));
-    memcpy(&rawLength, bytes + 8, sizeof(rawLength));
-    size_t length = static_cast<size_t>(rawLength & 0x7FFFFFFFFFFFFFFFULL);
-    if (!data || length == 0 || length > 4096 || !IsAddressRangeReadable(data, length)) {
-        return false;
-    }
-    out.assign(data, length);
+    if (view.length > 4096 || !IsAddressRangeReadable(view.data, view.length)) return false;
+    out.assign(view.data, view.length);
     return true;
 }
 
@@ -1030,13 +1029,30 @@ BOOL WCRRecallTipInstall(const WCRPatchProfile *profile, NSError **error) {
 
     WCRTipDebug("tip install: entry prologue readable=%d\n", IsAddressRangeReadable(entry, kEntryBytes) ? 1 : 0);
     uint8_t *guard = reinterpret_cast<uint8_t *>(slide + profile->patchAddress);
-    if (!IsAddressRangeReadable(guard, sizeof(profile->expectedBytes)) ||
-        memcmp(guard, profile->expectedBytes, sizeof(profile->expectedBytes)) != 0) {
+    const size_t patchLength = profile->patchLength ? profile->patchLength : 4;
+    if (!IsAddressRangeReadable(guard, patchLength) ||
+        memcmp(guard, profile->expectedBytes, patchLength) != 0) {
         if (error) *error = WCRTipError(@"请先恢复静默补丁，再安装撤回提示");
         return NO;
     }
 
     WCRTipDebug("tip install: guard readable=%d\n", IsAddressRangeReadable(guard, 4) ? 1 : 0);
+#if defined(__x86_64__)
+    if (!WCRX86HookInstall(&gX86Hook, entry,
+                           reinterpret_cast<const uint8_t *>(profile->revokePrologue),
+                           kEntryBytes, 6,
+                           reinterpret_cast<void *>(&HookedParseRevokeXML), error)) {
+        return NO;
+    }
+    memcpy(gSavedEntry, entry, kEntryBytes);
+    gEntryAddress = entry;
+    gTrampoline = gX86Hook.trampoline;
+    gOriginalParseRevokeXML = reinterpret_cast<ParseRevokeXMLFn>(gX86Hook.trampoline);
+    gProfile = *profile;
+    gInstalled.store(true);
+    WCRTipDebug("tip install: done\n");
+    return YES;
+#else
     void *trampoline = gTrampoline;
     if (!trampoline) {
         trampoline = mmap(nullptr, kTrampolineBytes, PROT_READ | PROT_WRITE,
@@ -1084,10 +1100,17 @@ BOOL WCRRecallTipInstall(const WCRPatchProfile *profile, NSError **error) {
     gInstalled.store(true);
     WCRTipDebug("tip install: done\n");
     return YES;
+#endif
 }
 
 BOOL WCRRecallTipUninstall(NSError **error) {
     if (!gInstalled.load()) return YES;
+#if defined(__x86_64__)
+    if (!WCRX86HookUninstall(&gX86Hook, error)) return NO;
+    gEntryAddress = nullptr;
+    gInstalled.store(false);
+    return YES;
+#else
     if (!gEntryAddress || !WriteProcessBytes(gEntryAddress, gSavedEntry, kEntryBytes)) {
         if (error) *error = WCRTipError(@"无法恢复撤回解析函数入口");
         return NO;
@@ -1096,6 +1119,7 @@ BOOL WCRRecallTipUninstall(NSError **error) {
     gInstalled.store(false);
     // 跳板保留到进程结束：可能仍有线程停在 Hook 内，不能在这里 munmap。
     return YES;
+#endif
 }
 
 BOOL WCRRecallTipIsInstalled(void) {
