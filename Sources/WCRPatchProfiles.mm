@@ -100,6 +100,18 @@ const WCRX86Patch kX86Patches270416[] = {
     {WCRX86PatchFeatureMessageFold, 0x61e9f9, 6,
      {0x0f, 0x8c, 0xb6, 0x00, 0x00, 0x00},
      {0xe9, 0xb7, 0x00, 0x00, 0x00, 0x90}},
+    // 自动勾选合并：显示阈值 cmp r15d, 3 -> cmp r15d, 2
+    {WCRX86PatchFeatureAutoMerge, 0x8f40cf, 4,
+     {0x41, 0x83, 0xff, 0x03},
+     {0x41, 0x83, 0xff, 0x02}},
+    // 自动勾选合并：默认勾选 xor eax, eax -> mov al, 1（只写 2 字节）
+    {WCRX86PatchFeatureAutoMerge, 0x8f4121, 2,
+     {0x31, 0xc0},
+     {0xb0, 0x01}},
+    // 自动勾选合并：发送校验 cmp r14d, 3 -> cmp r14d, 2
+    {WCRX86PatchFeatureAutoMerge, 0x93e4ad, 4,
+     {0x41, 0x83, 0xfe, 0x03},
+     {0x41, 0x83, 0xfe, 0x02}},
 };
 
 // Universal wechat.dylib SHA-256 evidence:
@@ -723,6 +735,11 @@ const WCRPatchProfile kProfiles[] = {
             0x008B4809, 0xE8458948, 0x1FB58840},
         // MessageData vtable 地址点。
         .messageDataVtableAddress = 0xa23a4b0,
+        // x86_64 消息复读与朋友圈评论复读菜单入口。
+        .repeatMenuBuilderAddress = 0xdf8540,
+        .repeatMenuBuilderPrologue = {0xE5894855, 0x56415741, 0x54415541, 0xEC814853},
+        .commentMenuBuilderAddress = 0x1cccf60,
+        .commentMenuBuilderPrologue = {0xE5894855, 0x56415741, 0x54415541, 0xEC814853},
         .avatarVtables = {0x9f1be30, 0x9f1c1d0, 0x9f1c520},
         .x86Patches = kX86Patches270416,
         .x86PatchCount = sizeof(kX86Patches270416) / sizeof(kX86Patches270416[0]),

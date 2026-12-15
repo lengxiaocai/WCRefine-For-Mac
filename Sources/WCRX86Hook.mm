@@ -174,18 +174,19 @@ BOOL WCRX86HookInstall(WCRX86Hook *hook,
 
     uint8_t saved[kMaxHookBytes] = {};
     memcpy(saved, entry, length);
-    if (!WCRPatchCodeBytes(entry, patch, length, error)) {
-        if (island) munmap(island, pageSize);
-        munmap(trampoline, trampolineSize);
-        return NO;
-    }
-
     memset(hook, 0, sizeof(*hook));
     hook->entry = static_cast<uint8_t *>(entry);
     memcpy(hook->saved, saved, length);
     hook->length = length;
     hook->trampoline = trampoline;
     hook->island = island;
+    if (!WCRPatchCodeBytes(entry, patch, length, error)) {
+        memset(hook, 0, sizeof(*hook));
+        if (island) munmap(island, pageSize);
+        munmap(trampoline, trampolineSize);
+        return NO;
+    }
+
     hook->installed = YES;
     return YES;
 }

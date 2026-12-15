@@ -1,6 +1,7 @@
 #import "WCRAutoMerge.h"
 
 #import "WCRCodePatch.h"
+#import "WCRX86Hook.h"
 
 #import <atomic>
 #import <cstring>
@@ -8,6 +9,7 @@
 
 namespace {
 
+#if defined(__arm64__)
 // cmp wR, #imm 是 subs wzr, wR, #imm，shift=0。Rn 在 bit[9:5]。
 // cmp wR, #2 = 0x7100081F | (R << 5)，改成 cmp wR, #1 = 0x7100041F | (R << 5)。
 // cset w1, gt 之后，count >= 2 时条件为真（原来要 count >= 3）。
@@ -37,9 +39,11 @@ static_assert((kAndW1Imm1Base | (8u << 5)) == 0x12000101u, "and w1, w8, #1 编�
 
 constexpr size_t kWindowCount = 4;
 constexpr int kSiteCount = 3;
+#endif
 
 std::atomic_bool gInstalled(false);
 
+#if defined(__arm64__)
 enum class SiteKind {
     Visibility,
     DefaultChecked,
@@ -52,6 +56,11 @@ struct SavedWord {
 };
 
 SavedWord gSaved[kSiteCount];
+#endif
+#if defined(__x86_64__)
+WCRX86SavedPatch gSavedX86[8] = {};
+size_t gSavedX86Count = 0;
+#endif
 
 NSError *WCRAutoMergeError(NSString *message) {
     return [NSError errorWithDomain:@"WCRefineMac.AutoMerge"
@@ -70,6 +79,7 @@ bool WCRFindWeChatSlide(uintptr_t *slide) {
     return false;
 }
 
+#if defined(__arm64__)
 struct Site {
     uint64_t address;
     const uint32_t *window;
@@ -109,14 +119,25 @@ bool WCRValidateAutoMergeWindow(SiteKind kind, const uint32_t *window, uint32_t 
     }
     return false;
 }
+#endif
 
 }  // namespace
 
 BOOL WCRAutoMergeSupportsProfile(const WCRPatchProfile *profile) {
+#if defined(__x86_64__)
+    if (!profile || !profile->x86Patches) return NO;
+    for (uint32_t index = 0; index < profile->x86PatchCount; ++index) {
+        if (profile->x86Patches[index].feature == WCRX86PatchFeatureAutoMerge) {
+            return YES;
+        }
+    }
+    return NO;
+#else
     return profile &&
            profile->autoMergeVisibilityAddress != 0 &&
            profile->autoMergeDefaultCheckedAddress != 0 &&
            profile->autoMergeSendGateAddress != 0;
+#endif
 }
 
 BOOL WCRAutoMergeInstall(const WCRPatchProfile *profile, NSError **error) {
@@ -132,6 +153,14 @@ BOOL WCRAutoMergeInstall(const WCRPatchProfile *profile, NSError **error) {
         return NO;
     }
 
+#if defined(__x86_64__)
+    if (!WCRX86ApplyFeaturePatches(slide, profile, WCRX86PatchFeatureAutoMerge,
+                                   gSavedX86, 8, &gSavedX86Count, error)) {
+        return NO;
+    }
+    gInstalled.store(true);
+    return YES;
+#else
     const Site sites[kSiteCount] = {
         {profile->autoMergeVisibilityAddress, profile->autoMergeVisibilityWindow,
          "合并照片显示阈值", SiteKind::Visibility},
@@ -180,10 +209,17 @@ BOOL WCRAutoMergeInstall(const WCRPatchProfile *profile, NSError **error) {
     for (int i = 0; i < kSiteCount; ++i) gSaved[i] = applied[i];
     gInstalled.store(true);
     return YES;
+#endif
 }
 
 BOOL WCRAutoMergeUninstall(NSError **error) {
     if (!gInstalled.load()) return YES;
+#if defined(__x86_64__)
+    if (!WCRX86RestorePatches(gSavedX86, gSavedX86Count, error)) return NO;
+    gSavedX86Count = 0;
+    gInstalled.store(false);
+    return YES;
+#else
     for (int i = kSiteCount - 1; i >= 0; --i) {
         const SavedWord &site = gSaved[i];
         NSError *patchError = nil;
@@ -194,6 +230,7 @@ BOOL WCRAutoMergeUninstall(NSError **error) {
     }
     gInstalled.store(false);
     return YES;
+#endif
 }
 
 BOOL WCRAutoMergeIsInstalled(void) {

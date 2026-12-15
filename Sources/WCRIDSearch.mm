@@ -2,6 +2,7 @@
 
 #import "WCRCodePatch.h"
 #import "WCRLibcppString.h"
+#import "WCRX86Hook.h"
 
 #import <Foundation/Foundation.h>
 #import <libkern/OSCacheControl.h>
@@ -26,8 +27,10 @@
 
 namespace {
 
+#if defined(__arm64__)
 constexpr size_t kEntryBytes = 16;
 constexpr size_t kTrampolineBytes = 32;
+#endif
 constexpr size_t kMinQueryLength = 4;
 constexpr size_t kMaxQueryLength = 128;
 constexpr size_t kMaxExtraResults = 20;
@@ -37,7 +40,7 @@ constexpr size_t kMaxMapElements = 500000;
 constexpr int kSqliteOk = 0;
 constexpr int kSqliteRow = 100;
 
-// 270690 contact_fts / FTSContactItem ABI 布局：
+// 270690 arm64 / 270416 x86_64 contact_fts / FTSContactItem ABI 布局：
 //   - std::list node 大小 0xb8 (prev +0x00, next +0x08, item +0x10)
 //   - item 大小 0xa8：
 //       +0x10 search_key (std::string, \x08 分隔各字段: 0=备注, 1=副标题匹配字段, 2=昵称/群名, ...)
@@ -56,7 +59,12 @@ constexpr int kSqliteRow = 100;
 //       memMap +0x40: unordered_map::__p2_ (元素数)
 //       memMap +0x50: std::mutex
 //       节点: +0x00 next, +0x08 hash, +0x10 uint32_t rowid, +0x18 std::string username
-//   - WCDB::InnerHandle +0x40 -> sqlite3* (0x4bfd93c)
+//   - WCDB::InnerHandle +0x40 -> sqlite3* (arm64 0x4bfd93c / x86_64 0x3a5ec0)
+#if defined(__x86_64__)
+constexpr size_t kWcdbHandleBytes = 0xE0;
+#else
+constexpr size_t kWcdbHandleBytes = 0xA8;
+#endif
 constexpr size_t kListNodeSize = 0xB8;
 constexpr size_t kListItemOffset = 0x10;
 constexpr size_t kListSizeOffset = 0x10;
@@ -87,11 +95,16 @@ struct ListNodeHeader {
     ListNodeHeader *next;
 };
 
-// WCDB::Handle 大小 0xA8，用户声明析构确保 ARM64 ABI 通过 x8 间接返回。
+// WCDB::Handle 在 arm64 是 0xA8、x86_64 是 0xE0（libc++ std::function 更大）。
+// 用户声明析构确保按各架构 ABI 间接返回。
 struct WcdbHandleStorage {
-    alignas(16) uint8_t bytes[0xA8];
+    alignas(16) uint8_t bytes[kWcdbHandleBytes];
     ~WcdbHandleStorage() {}
 };
+#if defined(__x86_64__)
+static_assert(sizeof(WcdbHandleStorage) == 0xE0, "x86_64 WCDB Handle size mismatch");
+static_assert(alignof(WcdbHandleStorage) == 16, "x86_64 WCDB Handle alignment mismatch");
+#endif
 
 using SearchContactFtsFn = std::shared_ptr<void> (*)(
     void *engine,
@@ -100,7 +113,7 @@ using SearchContactFtsFn = std::shared_ptr<void> (*)(
     void *cancelFlag,
     uint32_t flag);
 
-using FTSContactItemCtorFn = void *(*)(
+using FTSContactItemCtorFn = void (*)(
     void *item,
     const std::string *searchKey,
     const int32_t *localType);
@@ -132,10 +145,126 @@ std::atomic_bool gInstalled{false};
 std::atomic<SearchContactFtsFn> gOriginal{nullptr};
 std::atomic<FTSContactItemCtorFn> gItemCtor{nullptr};
 FtsDbAPI gFtsDbAPI;
+#if defined(__arm64__)
 uint8_t gSavedEntry[kEntryBytes];
+#endif
 uint8_t *gEntry = nullptr;
+#if defined(__arm64__)
 void *gTrampoline = nullptr;
+#endif
+#if defined(__x86_64__)
+WCRX86Hook gX86Hook = {};
+#endif
 std::mutex gLogMutex;
+
+#if defined(__x86_64__)
+// push rbp; mov rbp,rsp; push r15 是 6 字节完整指令边界。
+constexpr size_t kX86HookLength = 6;
+
+struct IDSearchX86Sites {
+    const char *build;
+    uint64_t contactFtsSearch;
+    uint64_t contactFtsItemCtor;
+    uint64_t wcdbGetHandle;
+    uint64_t wcdbGetInnerHandle;
+    uint64_t wcdbHandleDtor;
+    uint64_t sqlitePrepareV2;
+    uint64_t sqliteStep;
+    uint64_t sqliteFinalize;
+    uint64_t sqliteColumnInt64;
+    uint64_t sqliteColumnText;
+    uint64_t sqliteColumnBytes;
+};
+
+const IDSearchX86Sites kIDSearchX86Sites[] = {
+    {
+        "270416",
+        0x2c1f070,
+        0x4d3f160,
+        0x58dfc40,
+        0x58e2690,
+        0x58e2530,
+        0x5b3bd30,
+        0x5b607c0,
+        0x5b5fc40,
+        0x5b611c0,
+        0x5b61250,
+        0x5b60fe0,
+    },
+};
+
+const IDSearchX86Sites *IDSearchX86SitesFor(const char *build) {
+    if (!build) return nullptr;
+    for (const IDSearchX86Sites &sites : kIDSearchX86Sites) {
+        if (strcmp(build, sites.build) == 0) return &sites;
+    }
+    return nullptr;
+}
+
+constexpr uint8_t kX86ContactFtsSearchWindow[32] = {
+    0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56,
+    0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x81, 0xec,
+    0xc8, 0x0c, 0x00, 0x00, 0x4c, 0x89, 0xc3, 0x49,
+    0x89, 0xd6, 0x48, 0x89, 0xb5, 0x30, 0xf3, 0xff,
+};
+constexpr uint8_t kX86ContactFtsItemCtorWindow[32] = {
+    0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56,
+    0x41, 0x54, 0x53, 0x49, 0x89, 0xd7, 0x49, 0x89,
+    0xf4, 0x48, 0x89, 0xfb, 0xbf, 0x30, 0x00, 0x00,
+    0x00, 0xe8, 0x9e, 0xe2, 0x83, 0x02, 0x0f, 0x57,
+};
+constexpr uint8_t kX86WcdbGetHandleWindow[24] = {
+    0x55, 0x48, 0x89, 0xe5, 0x41, 0x56, 0x53, 0x48,
+    0x83, 0xec, 0x60, 0x48, 0x89, 0xfb, 0x48, 0x8b,
+    0x05, 0x1b, 0xbc, 0x5e, 0x04, 0x48, 0x8b, 0x00,
+};
+constexpr uint8_t kX86WcdbGetInnerHandleWindow[24] = {
+    0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56,
+    0x53, 0x48, 0x83, 0xec, 0x78, 0x48, 0x8b, 0x05,
+    0xcc, 0x91, 0x5e, 0x04, 0x48, 0x8b, 0x00, 0x48,
+};
+constexpr uint8_t kX86WcdbHandleDtorWindow[24] = {
+    0x55, 0x48, 0x89, 0xe5, 0x41, 0x56, 0x53, 0x48,
+    0x83, 0xec, 0x10, 0x48, 0x89, 0xfb, 0x48, 0xc7,
+    0x87, 0xd0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+};
+constexpr uint8_t kX86SqlitePrepareV2Window[32] = {
+    0x55, 0x48, 0x89, 0xe5, 0x48, 0x83, 0xec, 0x10,
+    0x49, 0x89, 0xc9, 0x4c, 0x89, 0x04, 0x24, 0xb9,
+    0x80, 0x00, 0x00, 0x00, 0x45, 0x31, 0xc0, 0xe8,
+    0x84, 0xf5, 0xff, 0xff, 0x48, 0x83, 0xc4, 0x10,
+};
+constexpr uint8_t kX86SqliteStepWindow[32] = {
+    0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56,
+    0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec,
+    0x18, 0x48, 0x85, 0xff, 0x0f, 0x84, 0xe2, 0x02,
+    0x00, 0x00, 0x49, 0x89, 0xfe, 0x4c, 0x8b, 0x3f,
+};
+constexpr uint8_t kX86SqliteFinalizeWindow[32] = {
+    0x55, 0x48, 0x89, 0xe5, 0x41, 0x56, 0x53, 0x48,
+    0x85, 0xff, 0x74, 0x4b, 0x49, 0x89, 0xfe, 0x48,
+    0x8b, 0x1f, 0x48, 0x85, 0xdb, 0x74, 0x47, 0x48,
+    0x8b, 0x7b, 0x18, 0xe8, 0x10, 0xf9, 0xfb, 0xff,
+};
+constexpr uint8_t kX86SqliteColumnInt64Window[32] = {
+    0x48, 0x85, 0xff, 0x74, 0x7b, 0x55, 0x48, 0x89,
+    0xe5, 0x41, 0x56, 0x53, 0x41, 0x89, 0xf6, 0x48,
+    0x89, 0xfb, 0x48, 0x8b, 0x07, 0x48, 0x8b, 0x78,
+    0x18, 0xe8, 0x92, 0xe3, 0xfb, 0xff, 0x48, 0x8b,
+};
+constexpr uint8_t kX86SqliteColumnTextWindow[32] = {
+    0x48, 0x85, 0xff, 0x0f, 0x84, 0x80, 0x00, 0x00,
+    0x00, 0x55, 0x48, 0x89, 0xe5, 0x41, 0x56, 0x53,
+    0x41, 0x89, 0xf6, 0x48, 0x89, 0xfb, 0x48, 0x8b,
+    0x07, 0x48, 0x8b, 0x78, 0x18, 0xe8, 0xfe, 0xe2,
+};
+constexpr uint8_t kX86SqliteColumnBytesWindow[32] = {
+    0x48, 0x85, 0xff, 0x0f, 0x84, 0x80, 0x00, 0x00,
+    0x00, 0x55, 0x48, 0x89, 0xe5, 0x41, 0x56, 0x53,
+    0x41, 0x89, 0xf6, 0x48, 0x89, 0xfb, 0x48, 0x8b,
+    0x07, 0x48, 0x8b, 0x78, 0x18, 0xe8, 0x6e, 0xe5,
+};
+#endif
 
 os_log_t IDSearchLog(void) {
     static os_log_t log;
@@ -179,6 +308,7 @@ bool FindWeChatSlide(uintptr_t *slide) {
     return false;
 }
 
+#if defined(__arm64__)
 bool CheckPrologue4(uintptr_t address, const uint32_t expected[4]) {
     uint8_t actual[16];
     uint8_t exp[16];
@@ -188,6 +318,7 @@ bool CheckPrologue4(uintptr_t address, const uint32_t expected[4]) {
     }
     return memcmp(actual, exp, 16) == 0;
 }
+#endif
 
 bool IsReadable(const void *address, size_t length) {
     if (!address || length == 0) return false;
@@ -218,6 +349,43 @@ bool IsReadable(const void *address, size_t length) {
         current = next;
     }
     return true;
+}
+
+#if defined(__x86_64__)
+bool CheckX86Window(uintptr_t address, const uint8_t *expected, size_t length,
+                    NSString *label, NSError **error) {
+    const void *pointer = reinterpret_cast<const void *>(address);
+    if (!expected || length == 0 || !IsReadable(pointer, length)) {
+        if (error) {
+            *error = IDSearchError([NSString stringWithFormat:@"无法读取%@", label]);
+        }
+        return false;
+    }
+    if (memcmp(pointer, expected, length) != 0) {
+        if (error) {
+            *error = IDSearchError([NSString stringWithFormat:@"%@字节不匹配", label]);
+        }
+        return false;
+    }
+    return true;
+}
+#endif
+
+bool IsCanceled(void *cancelFlag) {
+    if (!cancelFlag) return false;
+#if defined(__x86_64__)
+    void *token = nullptr;
+    if (!IsReadable(cancelFlag, sizeof(token))) return false;
+    memcpy(&token, cancelFlag, sizeof(token));
+    if (!token || !IsReadable(token, 1)) return false;
+    uint8_t flags = 0;
+    memcpy(&flags, token, 1);
+    return (flags & 0x01u) != 0;
+#else
+    if (!IsReadable(cancelFlag, 1)) return false;
+    auto *canceled = reinterpret_cast<std::atomic<bool> *>(cancelFlag);
+    return canceled->load(std::memory_order_relaxed);
+#endif
 }
 
 bool ReadLibcppString(const void *object, std::string &out) {
@@ -546,10 +714,7 @@ void AppendIDMatches(void *engine,
     std::vector<std::string> tokens;
     if (!ParseQueryTokens(queryRaw, tokens)) return;
 
-    if (cancelFlag && IsReadable(cancelFlag, 1)) {
-        auto *canceled = reinterpret_cast<std::atomic<bool> *>(cancelFlag);
-        if (canceled->load(std::memory_order_relaxed)) return;
-    }
+    if (IsCanceled(cancelFlag)) return;
 
     if (!IsReadable(static_cast<const uint8_t *>(engine) + kEngineMapperOffset, sizeof(void *))) {
         return;
@@ -715,6 +880,9 @@ std::shared_ptr<void> WCRSearchContactFtsHook(void *engine,
                                               void *cancelFlag,
                                               uint32_t flag) {
     SearchContactFtsFn original = gOriginal.load(std::memory_order_acquire);
+#if defined(__x86_64__)
+    if (!original) original = reinterpret_cast<SearchContactFtsFn>(gX86Hook.trampoline);
+#endif
     std::shared_ptr<void> result;
     if (!original) return result;
 
@@ -731,6 +899,11 @@ std::shared_ptr<void> WCRSearchContactFtsHook(void *engine,
 }  // namespace
 
 BOOL WCRIDSearchSupportsProfile(const WCRPatchProfile *profile) {
+#if defined(__x86_64__)
+    return profile &&
+           profile->cpuType == CPU_TYPE_X86_64 &&
+           IDSearchX86SitesFor(profile->buildVersion) != nullptr;
+#else
     return profile &&
            profile->contactFtsSearchAddress != 0 &&
            profile->contactFtsItemCtorAddress != 0 &&
@@ -743,6 +916,7 @@ BOOL WCRIDSearchSupportsProfile(const WCRPatchProfile *profile) {
            profile->sqliteColumnInt64Address != 0 &&
            profile->sqliteColumnTextAddress != 0 &&
            profile->sqliteColumnBytesAddress != 0;
+#endif
 }
 
 BOOL WCRIDSearchInstall(const WCRPatchProfile *profile, NSError **error) {
@@ -758,6 +932,77 @@ BOOL WCRIDSearchInstall(const WCRPatchProfile *profile, NSError **error) {
         return NO;
     }
 
+#if defined(__x86_64__)
+    const IDSearchX86Sites *sites = IDSearchX86SitesFor(profile->buildVersion);
+    if (!sites) {
+        if (error) *error = IDSearchError(@"当前微信构建尚未登记 x86_64 原始 ID 搜索入口");
+        return NO;
+    }
+
+    uintptr_t entryAddr = slide + sites->contactFtsSearch;
+    uintptr_t ctorAddr = slide + sites->contactFtsItemCtor;
+    uintptr_t getHandleAddr = slide + sites->wcdbGetHandle;
+    uintptr_t getInnerAddr = slide + sites->wcdbGetInnerHandle;
+    uintptr_t handleDtorAddr = slide + sites->wcdbHandleDtor;
+    uintptr_t prepareAddr = slide + sites->sqlitePrepareV2;
+    uintptr_t stepAddr = slide + sites->sqliteStep;
+    uintptr_t finalizeAddr = slide + sites->sqliteFinalize;
+    uintptr_t colInt64Addr = slide + sites->sqliteColumnInt64;
+    uintptr_t colTextAddr = slide + sites->sqliteColumnText;
+    uintptr_t colBytesAddr = slide + sites->sqliteColumnBytes;
+
+    if (!CheckX86Window(entryAddr, kX86ContactFtsSearchWindow,
+                        sizeof(kX86ContactFtsSearchWindow), @"原始 ID 搜索入口", error) ||
+        !CheckX86Window(ctorAddr, kX86ContactFtsItemCtorWindow,
+                        sizeof(kX86ContactFtsItemCtorWindow), @"原始 ID 搜索结果构造入口", error) ||
+        !CheckX86Window(getHandleAddr, kX86WcdbGetHandleWindow,
+                        sizeof(kX86WcdbGetHandleWindow), @"原始 ID 搜索 WCDB Handle 入口", error) ||
+        !CheckX86Window(getInnerAddr, kX86WcdbGetInnerHandleWindow,
+                        sizeof(kX86WcdbGetInnerHandleWindow), @"原始 ID 搜索 WCDB InnerHandle 入口", error) ||
+        !CheckX86Window(handleDtorAddr, kX86WcdbHandleDtorWindow,
+                        sizeof(kX86WcdbHandleDtorWindow), @"原始 ID 搜索 WCDB Handle 析构入口", error) ||
+        !CheckX86Window(prepareAddr, kX86SqlitePrepareV2Window,
+                        sizeof(kX86SqlitePrepareV2Window), @"原始 ID 搜索 SQLite prepare 入口", error) ||
+        !CheckX86Window(stepAddr, kX86SqliteStepWindow,
+                        sizeof(kX86SqliteStepWindow), @"原始 ID 搜索 SQLite step 入口", error) ||
+        !CheckX86Window(finalizeAddr, kX86SqliteFinalizeWindow,
+                        sizeof(kX86SqliteFinalizeWindow), @"原始 ID 搜索 SQLite finalize 入口", error) ||
+        !CheckX86Window(colInt64Addr, kX86SqliteColumnInt64Window,
+                        sizeof(kX86SqliteColumnInt64Window), @"原始 ID 搜索 SQLite column_int64 入口", error) ||
+        !CheckX86Window(colTextAddr, kX86SqliteColumnTextWindow,
+                        sizeof(kX86SqliteColumnTextWindow), @"原始 ID 搜索 SQLite column_text 入口", error) ||
+        !CheckX86Window(colBytesAddr, kX86SqliteColumnBytesWindow,
+                        sizeof(kX86SqliteColumnBytesWindow), @"原始 ID 搜索 SQLite column_bytes 入口", error)) {
+        return NO;
+    }
+
+    gFtsDbAPI.getHandle = reinterpret_cast<WcdbGetHandleFn>(getHandleAddr);
+    gFtsDbAPI.getInnerHandle = reinterpret_cast<WcdbGetInnerHandleFn>(getInnerAddr);
+    gFtsDbAPI.handleDtor = reinterpret_cast<WcdbHandleDtorFn>(handleDtorAddr);
+    gFtsDbAPI.prepareV2 = reinterpret_cast<SqlitePrepareV2Fn>(prepareAddr);
+    gFtsDbAPI.step = reinterpret_cast<SqliteStepFn>(stepAddr);
+    gFtsDbAPI.finalize = reinterpret_cast<SqliteFinalizeFn>(finalizeAddr);
+    gFtsDbAPI.columnInt64 = reinterpret_cast<SqliteColumnInt64Fn>(colInt64Addr);
+    gFtsDbAPI.columnText = reinterpret_cast<SqliteColumnTextFn>(colTextAddr);
+    gFtsDbAPI.columnBytes = reinterpret_cast<SqliteColumnBytesFn>(colBytesAddr);
+    gItemCtor.store(reinterpret_cast<FTSContactItemCtorFn>(ctorAddr), std::memory_order_release);
+
+    auto *entry = reinterpret_cast<uint8_t *>(entryAddr);
+    if (!WCRX86HookInstall(&gX86Hook, entry,
+                           kX86ContactFtsSearchWindow, sizeof(kX86ContactFtsSearchWindow),
+                           kX86HookLength,
+                           reinterpret_cast<void *>(&WCRSearchContactFtsHook), error)) {
+        gItemCtor.store(nullptr, std::memory_order_release);
+        return NO;
+    }
+
+    gEntry = entry;
+    gOriginal.store(reinterpret_cast<SearchContactFtsFn>(gX86Hook.trampoline),
+                    std::memory_order_release);
+    gInstalled.store(true, std::memory_order_release);
+    AppendDiagLog("installed x86_64 hook on contact_fts (sync sqlite3)");
+    return YES;
+#else
     uint8_t *entry = reinterpret_cast<uint8_t *>(slide + profile->contactFtsSearchAddress);
     if (!CheckPrologue4(reinterpret_cast<uintptr_t>(entry), profile->contactFtsSearchPrologue)) {
         if (error) *error = IDSearchError(@"原始 ID 搜索入口字节不匹配");
@@ -846,17 +1091,28 @@ BOOL WCRIDSearchInstall(const WCRPatchProfile *profile, NSError **error) {
     gInstalled.store(true, std::memory_order_release);
     AppendDiagLog("installed hook on contact_fts (sync sqlite3)");
     return YES;
+#endif
 }
 
 BOOL WCRIDSearchUninstall(NSError **error) {
     if (!gInstalled.load(std::memory_order_acquire)) return YES;
     gInstalled.store(false, std::memory_order_release);
+#if defined(__x86_64__)
+    if (!WCRX86HookUninstall(&gX86Hook, error)) {
+        gInstalled.store(true, std::memory_order_release);
+        return NO;
+    }
+    gEntry = nullptr;
+    AppendDiagLog("uninstalled x86_64 hook on contact_fts");
+    return YES;
+#else
     if (gEntry && !WCRPatchCodeBytes(gEntry, gSavedEntry, kEntryBytes, error)) {
         gInstalled.store(true, std::memory_order_release);
         return NO;
     }
     AppendDiagLog("uninstalled hook on contact_fts");
     return YES;
+#endif
 }
 
 BOOL WCRIDSearchIsInstalled(void) {

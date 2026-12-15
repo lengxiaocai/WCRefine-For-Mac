@@ -175,7 +175,10 @@ extern "C" { void *gCaptureTrampolineTarget = nullptr; }
 #if defined(__x86_64__)
 static void WCRMessageCaptureHook(void *message, uint32_t flag) {
     WCRMessageCaptureCapturePoint(message);
-    if (gOriginalFinalizer) gOriginalFinalizer(message, flag);
+    FinalizerFn original = gOriginalFinalizer
+        ? gOriginalFinalizer
+        : reinterpret_cast<FinalizerFn>(gX86Hook.trampoline);
+    if (original) original(message, flag);
 }
 #else
 // 裸函数桩：被入口补丁（ldr x16/br x16）跳入。保存 x0-x18/x29/x30 →

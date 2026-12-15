@@ -4,6 +4,7 @@
 #import "WCREmoticonSave.h"
 #import "WCRLibcppString.h"
 #import "WCRMessageDecrypt.h"
+#import "WCRX86Hook.h"
 
 #import <Foundation/Foundation.h>
 #import <mach/mach.h>
@@ -64,6 +65,34 @@ constexpr uint32_t kForwardPrologue[4] = {0xd10643ff, 0xa9136ffc, 0xa91467fa, 0x
 constexpr uint32_t kForwardPrologue270604[4] = {0xd10683ff, 0xa9146ffc, 0xa91567fa, 0xa9165ff8};
 constexpr uint32_t kForwardTargetProbe270604 = 0x39411ea8;
 constexpr uint64_t kForwardTargetProbeOffset270604 = 0x48;
+
+#if defined(__x86_64__)
+constexpr uint32_t kBuildMenuPrologue270416[4] = {
+    0xE5894855, 0x56415741, 0x54415541, 0xEC814853};
+constexpr uint32_t kAddMenuItemPrologue270416[4] = {
+    0xE5894855, 0x56415741, 0x54415541, 0xEC814853};
+constexpr uint32_t kMakeTitlePrologue270416[4] = {
+    0xE5894855, 0xF2895053, 0x48FB8948, 0x1274FF85};
+constexpr uint32_t kQStringFreePrologue270416[4] = {
+    0xE5894855, 0x9D058D48, 0x48033878, 0x0674C739};
+constexpr uint32_t kMessageCopyPrologue270416[4] = {
+    0xE5894855, 0x56415741, 0x54415541, 0xEC814853};
+constexpr uint32_t kMessageDestroyPrologue270416[4] = {
+    0xE5894855, 0x48535641, 0x8B48FB89, 0x000330BF};
+constexpr uint32_t kAddRecipientPrologue270416[4] = {
+    0xE5894855, 0x56415741, 0x54415541, 0xEC834853};
+constexpr uint32_t kForwardMessagePrologue270416[4] = {
+    0xE5894855, 0x56415741, 0x54415541, 0xEC814853};
+constexpr uint32_t kMenuItemCopyPrologue270416[4] = {
+    0xE5894855, 0x56415741, 0x54415541, 0x068B5053};
+constexpr uint32_t kMenuItemMovePrologue270416[4] = {
+    0xE5894855, 0x56415741, 0x89495053, 0xFB8948F6};
+constexpr uint32_t kMenuItemDestroyPrologue270416[4] = {
+    0xE5894855, 0x89485053, 0xC78148FB, 0x000001A0};
+constexpr uint64_t kMessageCopyProbeOffset270416 = 0x1A;
+constexpr uint64_t kAddRecipientProbeOffset270416 = 0x178;
+constexpr uint64_t kForwardTargetProbeOffset270416 = 0x3D;
+#endif
 
 // 运行时按构建取地址。270135 的数字就是上面的常量，测试仍核对那些字面量。
 // 270351 的入口由两份 arm64 切片的唯一指令窗口对上，序言与 270135 相同。
@@ -263,6 +292,33 @@ static const RepeatSites kRepeatSites[] = {
         0x1f4404,
         0x897ffc8,
     },
+#if defined(__x86_64__)
+    {
+        // 270416 x86_64: builder 0xdf8540, addMenuItem 0xdf7da0, makeTitle 0x729b340.
+        // 动作表 0x9f91158：+0x10 clone 0x28f480，+0x28 deleting dtor 0x28f530，
+        // +0x30 invoke 0x28f580。菜单项 stride 为 0x1c0。
+        // 转发 0x1988090 使用 SysV hidden sret（rdi）并读取目标 +0x30 的企微标记。
+        "270416",
+        0xdf8540,
+        0xdf7da0,
+        0x729b340,
+        0x9f91158,
+        0x28f480,
+        0x28f580,
+        0x757d41c,
+        0x757d404,
+        0x7237750,
+        0x3c90a0,
+        0x3ca810,
+        0x18da410,
+        0x1988090,
+        0xa6c8a60,
+        0xdf9310,
+        0xdf95d0,
+        0x237810,
+        0xa23a4b0,
+    },
+#endif
 };
 
 static const RepeatSites *gSites = nullptr;
@@ -294,12 +350,25 @@ constexpr size_t kMessageSubtypeOffset = 0xC;
 constexpr size_t kMessageSessionOffset = 0x58;
 constexpr size_t kMessageSourceIDOffset = 0x90;
 constexpr size_t kMessageBodyOffset = 0xB8;
+#if defined(__x86_64__)
+constexpr size_t kMenuItemStride = 0x1C0;
+constexpr size_t kMenuHolderBytes = 0x30;
+constexpr size_t kMenuHolderActionOffset = 0x20;
+#else
 constexpr size_t kMenuItemStride = 0x190;
+constexpr size_t kMenuHolderBytes = 0x20;
+constexpr size_t kMenuHolderActionOffset = 0x18;
+#endif
 constexpr size_t kActionBytes = 0x20;
 constexpr size_t kVtableBytes = 0x80;
 constexpr size_t kTrampolineBytes = 32;
 constexpr size_t kMenuStyleBytes = 0x100;
 constexpr int kMaxMenuItems = 64;
+
+static_assert(sizeof(std::function<void()>) == kMenuHolderBytes,
+              "message repeat menu holder ABI mismatch");
+static_assert(kMenuHolderActionOffset + sizeof(void *) <= kMenuHolderBytes,
+              "message repeat menu action offset mismatch");
 
 static std::atomic_bool gInstalled(false);
 static std::atomic_bool gEnabled(false);
@@ -312,6 +381,11 @@ static thread_local bool gInBuilderHook = false;
 
 static uint8_t *gBuilderEntry = nullptr;
 static uint8_t gSavedPrologue[16];
+#if defined(__x86_64__)
+static WCRX86Hook gX86BuilderHook = {};
+using BuildMenuX86Fn = void (*)(void *menuObject, void *menu, uintptr_t fillNames);
+static BuildMenuX86Fn gOriginalBuildMenu = nullptr;
+#endif
 static void *gCallableVtable = nullptr;
 static void *gTargetMalloc = nullptr;
 static void *gTargetFree = nullptr;
@@ -358,10 +432,12 @@ struct ForwardCallbacks {
 using ForwardMessageFn = ForwardSubscription (*)(ForwardTargets *, const void *,
                                                   const uintptr_t *, const uintptr_t *);
 
-#if defined(__arm64__)
 static_assert(sizeof(ForwardTargets) == 0x48, "270135 forward target ABI mismatch");
 static_assert(sizeof(ForwardSubscription) == 0x28, "270135 forward subscription ABI mismatch");
+#if defined(__arm64__)
 static_assert(sizeof(ForwardCallbacks) == 0x70, "270135 forward callback ABI mismatch");
+#elif defined(__x86_64__)
+static_assert(sizeof(ForwardCallbacks) == 0xA0, "270416 forward callback ABI mismatch");
 #endif
 
 static NSError *RepeatError(NSString *message) {
@@ -469,7 +545,63 @@ static const uint32_t *ForwardPrologue(void) {
     return kForwardPrologue;
 }
 
+#if defined(__x86_64__)
+static bool VerifyX86StackFrame(uintptr_t slide, uint64_t offset, uint32_t frameSize,
+                                bool wide, const char *name, NSError **error) {
+    uint8_t actual[7] = {};
+    const size_t length = wide ? sizeof(actual) : 4;
+    if (!SafeRead(reinterpret_cast<const void *>(slide + offset + 13), actual, length) ||
+        actual[0] != 0x48 || actual[1] != (wide ? 0x81 : 0x83) || actual[2] != 0xEC) {
+        if (error) *error = RepeatError([NSString stringWithFormat:@"%s栈帧字节不匹配", name]);
+        return false;
+    }
+    if (wide) {
+        uint32_t actualSize = 0;
+        memcpy(&actualSize, actual + 3, sizeof(actualSize));
+        if (actualSize != frameSize) {
+            if (error) *error = RepeatError([NSString stringWithFormat:@"%s栈帧大小不匹配", name]);
+            return false;
+        }
+    } else if (frameSize > 0x7F || actual[3] != static_cast<uint8_t>(frameSize)) {
+        if (error) *error = RepeatError([NSString stringWithFormat:@"%s栈帧大小不匹配", name]);
+        return false;
+    }
+    return true;
+}
+
+static bool VerifyX86Probe(uintptr_t slide, uint64_t offset, uint64_t probeOffset,
+                           const uint8_t *expected, size_t length,
+                           const char *name, NSError **error) {
+    uint8_t actual[16] = {};
+    if (!expected || length == 0 || length > sizeof(actual) ||
+        !SafeRead(reinterpret_cast<const void *>(slide + offset + probeOffset),
+                  actual, length) ||
+        memcmp(actual, expected, length) != 0) {
+        if (error) *error = RepeatError([NSString stringWithFormat:@"%s内部探针不匹配", name]);
+        return false;
+    }
+    return true;
+}
+
+static bool VerifyX86ForwardProbe(uintptr_t slide, uint64_t offset, NSError **error) {
+    static const uint8_t kProbe[7] = {0x41, 0x0F, 0xB6, 0x47, 0x30, 0xA8, 0x01};
+    return VerifyX86Probe(slide, offset, kForwardTargetProbeOffset270416,
+                          kProbe, sizeof(kProbe), "复读原生转发", error);
+}
+#endif
+
 static bool VerifyForwardEntry(uintptr_t slide, NSError **error) {
+#if defined(__x86_64__)
+    if (!gSites ||
+        !VerifyEntry(slide, gSites->forwardMessage, kForwardMessagePrologue270416,
+                     "复读原生转发", error) ||
+        !VerifyX86StackFrame(slide, gSites->forwardMessage, 0x178, true,
+                             "复读原生转发", error) ||
+        !VerifyX86ForwardProbe(slide, gSites->forwardMessage, error)) {
+        return false;
+    }
+    return true;
+#else
     if (!gSites || !VerifyEntry(slide, gSites->forwardMessage, ForwardPrologue(),
                                 "复读原生转发", error)) {
         return false;
@@ -484,6 +616,7 @@ static bool VerifyForwardEntry(uintptr_t slide, NSError **error) {
         return false;
     }
     return true;
+#endif
 }
 
 enum class RepeatPayloadKind : uint8_t {
@@ -535,8 +668,8 @@ static void CopyMenuItem(void *destination, const void *source);
 static void MoveMenuItem(void *destination, void *source);
 static void DestroyMenuItem(void *item);
 
-/// The menu model stores 0x190-byte non-trivial items. This wrapper has the
-/// same size and root layout; every operation is delegated to the host.
+/// The menu model stores architecture-sized non-trivial items (0x190 on arm64,
+/// 0x1c0 on x86_64). This wrapper has the same size and root layout.
 struct MenuItem {
     alignas(16) uint8_t storage[kMenuItemStride];
 
@@ -553,9 +686,7 @@ struct MenuItem {
     MenuItem &operator=(MenuItem &&) = delete;
 };
 
-#if defined(__arm64__)
-static_assert(sizeof(MenuItem) == kMenuItemStride, "270135 menu item ABI mismatch");
-#endif
+static_assert(sizeof(MenuItem) == kMenuItemStride, "message repeat menu item ABI mismatch");
 
 static void CopyMenuItem(void *destination, const void *source) {
     if (gMenuItemCopy) reinterpret_cast<MessageCopyFn>(gMenuItemCopy)(destination, source);
@@ -691,7 +822,11 @@ static bool SetupCallableVtable(uintptr_t slide, NSError **error) {
     }
 
     uintptr_t clone = reinterpret_cast<uintptr_t>(&WCRMessageRepeatClone);
+#if defined(__x86_64__)
+    uintptr_t invoke = reinterpret_cast<uintptr_t>(&WCRMessageRepeatOnInvoke);
+#else
     uintptr_t invoke = reinterpret_cast<uintptr_t>(&WCRMessageRepeatInvokeStub);
+#endif
     memcpy(reinterpret_cast<uint8_t *>(copy) + 0x10, &clone, sizeof(clone));
     memcpy(reinterpret_cast<uint8_t *>(copy) + 0x30, &invoke, sizeof(invoke));
     sys_icache_invalidate(copy, kVtableBytes);
@@ -825,9 +960,9 @@ static void AppendRepeatItem(void *menuObject) {
             return;
         }
 
-        alignas(16) uint8_t holder[0x20] = {};
+        alignas(16) uint8_t holder[kMenuHolderBytes] = {};
         const uintptr_t actionAddress = reinterpret_cast<uintptr_t>(action);
-        memcpy(holder + 0x18, &actionAddress, sizeof(actionAddress));
+        memcpy(holder + kMenuHolderActionOffset, &actionAddress, sizeof(actionAddress));
 
         int flags = kMenuFlags;
         reinterpret_cast<AddMenuItemFn>(gSlide.load() + gSites->addMenuItem)(
@@ -1156,9 +1291,9 @@ static void AppendDecryptItem(void *menuObject) {
             return;
         }
 
-        alignas(16) uint8_t holder[0x20] = {};
+        alignas(16) uint8_t holder[kMenuHolderBytes] = {};
         const uintptr_t actionAddress = reinterpret_cast<uintptr_t>(action);
-        memcpy(holder + 0x18, &actionAddress, sizeof(actionAddress));
+        memcpy(holder + kMenuHolderActionOffset, &actionAddress, sizeof(actionAddress));
 
         int flags = kMenuFlags;
         reinterpret_cast<AddMenuItemFn>(gSlide.load() + gSites->addMenuItem)(
@@ -1249,9 +1384,9 @@ static void AppendEmoticonSaveItem(void *menuObject) {
             return;
         }
 
-        alignas(16) uint8_t holder[0x20] = {};
+        alignas(16) uint8_t holder[kMenuHolderBytes] = {};
         const uintptr_t actionAddress = reinterpret_cast<uintptr_t>(action);
-        memcpy(holder + 0x18, &actionAddress, sizeof(actionAddress));
+        memcpy(holder + kMenuHolderActionOffset, &actionAddress, sizeof(actionAddress));
 
         int flags = kMenuFlags;
         reinterpret_cast<AddMenuItemFn>(gSlide.load() + gSites->addMenuItem)(
@@ -1528,6 +1663,17 @@ extern "C" void WCRMessageRepeatBuilderHook(void *menuObject, void *menu, uintpt
     gInBuilderHook = false;
 }
 
+#if defined(__x86_64__)
+extern "C" void WCRMessageRepeatBuilderHookX86(void *menuObject, void *menu,
+                                                uintptr_t fillNames) {
+    WCRMessageRepeatBuilderHook(menuObject, menu, fillNames);
+    BuildMenuX86Fn original = gOriginalBuildMenu
+        ? gOriginalBuildMenu
+        : reinterpret_cast<BuildMenuX86Fn>(gX86BuilderHook.trampoline);
+    if (original) original(menuObject, menu, fillNames);
+}
+#endif
+
 /// 微信菜单入口：保留参数寄存器，先追加菜单项，再跳回原函数第 4 条指令后。
 #if defined(__arm64__)
 __attribute__((naked)) extern "C" void WCRMessageRepeatBuilderStub(void) {
@@ -1628,8 +1774,10 @@ extern "C" void WCRMessageRepeatInvokeStub(void) {}
 
 BOOL WCRMessageRepeatSupportsProfile(const WCRPatchProfile *profile) {
 #if defined(__x86_64__)
-    (void)profile;
-    return NO;
+    if (!profile || !profile->buildVersion) return NO;
+    const RepeatSites *sites = RepeatSitesFor(profile->buildVersion);
+    return sites && profile->repeatMenuBuilderAddress != 0 &&
+           profile->repeatMenuBuilderAddress == sites->buildMenu;
 #else
     return profile && profile->repeatMenuBuilderAddress != 0 &&
            RepeatSitesFor(profile->buildVersion) != nullptr;
@@ -1643,6 +1791,10 @@ static BOOL EnsureMenuHookInstalled(const WCRPatchProfile *profile, NSError **er
         return NO;
     }
     gSites = RepeatSitesFor(profile->buildVersion);
+    if (!gSites) {
+        if (error) *error = RepeatError(@"当前微信构建没有消息菜单站点表");
+        return NO;
+    }
 
     uintptr_t slide = CurrentWeChatSlide();
     if (!slide) {
@@ -1650,13 +1802,35 @@ static BOOL EnsureMenuHookInstalled(const WCRPatchProfile *profile, NSError **er
         return NO;
     }
 
-    auto *entry = reinterpret_cast<uint8_t *>(slide + gSites->buildMenu);
+    uint64_t builderOffset = gSites->buildMenu;
+    const uint32_t *builderPrologue = nullptr;
+#if defined(__x86_64__)
+    if (strcmp(gSites->build, "270416") == 0) {
+        builderPrologue = kBuildMenuPrologue270416;
+    } else if (profile->repeatMenuBuilderAddress != 0) {
+        builderOffset = profile->repeatMenuBuilderAddress;
+        builderPrologue = profile->repeatMenuBuilderPrologue;
+    }
+#else
+    builderPrologue = profile->repeatMenuBuilderPrologue;
+#endif
+    if (!builderOffset || !builderPrologue) {
+        if (error) *error = RepeatError(@"消息菜单入口序言未登记");
+        return NO;
+    }
+
+    uint8_t expectedBuilderPrologue[16] = {};
+    for (int index = 0; index < 4; ++index) {
+        memcpy(expectedBuilderPrologue + index * 4, &builderPrologue[index], 4);
+    }
+
+    auto *entry = reinterpret_cast<uint8_t *>(slide + builderOffset);
     uint8_t current[16] = {};
     if (!SafeRead(entry, current, sizeof(current))) {
         if (error) *error = RepeatError(@"无法读取消息菜单入口");
         return NO;
     }
-    if (memcmp(current, profile->repeatMenuBuilderPrologue, sizeof(current)) != 0) {
+    if (memcmp(current, expectedBuilderPrologue, sizeof(current)) != 0) {
         NSMutableString *actual = [NSMutableString string];
         for (uint8_t byte : current) [actual appendFormat:@"%02x", byte];
         LogLine([NSString stringWithFormat:@"install: prologue mismatch %@", actual]);
@@ -1665,6 +1839,47 @@ static BOOL EnsureMenuHookInstalled(const WCRPatchProfile *profile, NSError **er
         return NO;
     }
 
+#if defined(__x86_64__)
+    static const uint8_t kMessageCopyProbe[11] = {
+        0x48, 0x8D, 0x05, 0xDF, 0x13, 0xE7, 0x09, 0x48, 0x83, 0xC0, 0x10};
+    static const uint8_t kAddRecipientProbe[10] = {
+        0xBF, 0x40, 0x00, 0x00, 0x00, 0xE8, 0x8A, 0x2E, 0xCA, 0x05};
+    if (!VerifyEntry(slide, gSites->addMenuItem, kAddMenuItemPrologue270416,
+                     "复读添加菜单项", error) ||
+        !VerifyX86StackFrame(slide, gSites->addMenuItem, 0x288, true,
+                             "复读添加菜单项", error) ||
+        !VerifyEntry(slide, gSites->makeTitle, kMakeTitlePrologue270416,
+                     "复读标题构造", error) ||
+        !VerifyEntry(slide, gSites->messageCopy, kMessageCopyPrologue270416,
+                     "复读消息快照", error) ||
+        !VerifyX86StackFrame(slide, gSites->messageCopy, 0xA8, true,
+                             "复读消息快照", error) ||
+        !VerifyX86Probe(slide, gSites->messageCopy, kMessageCopyProbeOffset270416,
+                        kMessageCopyProbe, sizeof(kMessageCopyProbe),
+                        "复读消息快照", error) ||
+        !VerifyEntry(slide, gSites->messageDestroy, kMessageDestroyPrologue270416,
+                     "复读消息快照析构", error) ||
+        !VerifyEntry(slide, gSites->addRecipient, kAddRecipientPrologue270416,
+                     "复读目标插入", error) ||
+        !VerifyX86StackFrame(slide, gSites->addRecipient, 0x28, false,
+                             "复读目标插入", error) ||
+        !VerifyX86Probe(slide, gSites->addRecipient, kAddRecipientProbeOffset270416,
+                        kAddRecipientProbe, sizeof(kAddRecipientProbe),
+                        "复读目标插入", error) ||
+        !VerifyEntry(slide, gSites->qstringFree, kQStringFreePrologue270416,
+                     "复读标题释放", error) ||
+        !VerifyForwardEntry(slide, error) ||
+        !VerifyEntry(slide, gSites->menuItemCopy, kMenuItemCopyPrologue270416,
+                     "复读菜单项复制", error) ||
+        !VerifyEntry(slide, gSites->menuItemMove, kMenuItemMovePrologue270416,
+                     "复读菜单项移动", error) ||
+        !VerifyEntry(slide, gSites->menuItemDestroy, kMenuItemDestroyPrologue270416,
+                     "复读菜单项析构", error) ||
+        !VerifyX86StackFrame(slide, builderOffset, 0x228, true,
+                             "消息菜单入口", error)) {
+        return NO;
+    }
+#else
     static const uint32_t menuPrologue[4] = {0xa9bb67fa, 0xa9015ff8, 0xa90257f6, 0xa9034ff4};
     // 270604 的菜单项添加函数改成 6 个寄存器一起入栈。
     static const uint32_t menuPrologue270604[4] = {
@@ -1714,6 +1929,7 @@ static BOOL EnsureMenuHookInstalled(const WCRPatchProfile *profile, NSError **er
         !VerifyEntry(slide, gSites->makeTitle + 16, titleFollow270604, "复读标题构造", error)) {
         return NO;
     }
+#endif
 
     NSError *vtableError = nil;
     if (!SetupCallableVtable(slide, &vtableError)) {
@@ -1721,6 +1937,30 @@ static BOOL EnsureMenuHookInstalled(const WCRPatchProfile *profile, NSError **er
         return NO;
     }
 
+#if defined(__x86_64__)
+    gSlide.store(slide);
+    gTargetMalloc = reinterpret_cast<void *>(slide + gSites->targetMalloc);
+    gTargetFree = reinterpret_cast<void *>(slide + gSites->targetFree);
+    gQStringFree = reinterpret_cast<void *>(slide + gSites->qstringFree);
+    gMessageCopy = reinterpret_cast<void *>(slide + gSites->messageCopy);
+    gMessageDestroy = reinterpret_cast<void *>(slide + gSites->messageDestroy);
+    gAddRecipient = reinterpret_cast<void *>(slide + gSites->addRecipient);
+    gForwardMessage = reinterpret_cast<void *>(slide + gSites->forwardMessage);
+    gMenuItemCopy = reinterpret_cast<void *>(slide + gSites->menuItemCopy);
+    gMenuItemMove = reinterpret_cast<void *>(slide + gSites->menuItemMove);
+    gMenuItemDestroy = reinterpret_cast<void *>(slide + gSites->menuItemDestroy);
+
+    if (!WCRX86HookInstall(&gX86BuilderHook, entry, expectedBuilderPrologue,
+                           sizeof(expectedBuilderPrologue), 13,
+                           reinterpret_cast<void *>(&WCRMessageRepeatBuilderHookX86),
+                           error)) {
+        gSlide.store(0);
+        return NO;
+    }
+    gOriginalBuildMenu = reinterpret_cast<BuildMenuX86Fn>(gX86BuilderHook.trampoline);
+    memcpy(gSavedPrologue, current, sizeof(current));
+    gBuilderEntry = entry;
+#else
     void *trampoline = mmap(nullptr, kTrampolineBytes, PROT_READ | PROT_WRITE,
                             MAP_ANON | MAP_PRIVATE, -1, 0);
     if (trampoline == MAP_FAILED) {
@@ -1769,6 +2009,7 @@ static BOOL EnsureMenuHookInstalled(const WCRPatchProfile *profile, NSError **er
 
     memcpy(gSavedPrologue, current, sizeof(current));
     gBuilderEntry = entry;
+#endif
     gInstalled.store(true);
     LogLine([NSString stringWithFormat:@"install: ok entry=%p slide=0x%llx",
              entry, (unsigned long long)slide]);
@@ -1782,6 +2023,13 @@ static BOOL UninstallMenuHookIfIdle(NSError **error) {
     }
     if (!gInstalled.load()) return YES;
 
+#if defined(__x86_64__)
+    if (WCRX86HookIsInstalled(&gX86BuilderHook) &&
+        !WCRX86HookUninstall(&gX86BuilderHook, error)) {
+        return NO;
+    }
+    gOriginalBuildMenu = nullptr;
+#else
     NSError *patchError = nil;
     if (gBuilderEntry &&
         !WCRPatchCodeBytes(gBuilderEntry, gSavedPrologue, sizeof(gSavedPrologue), &patchError)) {
@@ -1793,6 +2041,7 @@ static BOOL UninstallMenuHookIfIdle(NSError **error) {
         munmap(gWCRMessageRepeatTrampoline, kTrampolineBytes);
         gWCRMessageRepeatTrampoline = nullptr;
     }
+#endif
     gBuilderEntry = nullptr;
     gSlide.store(0);
     gInstalled.store(false);
