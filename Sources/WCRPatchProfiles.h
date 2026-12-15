@@ -150,6 +150,21 @@ typedef struct {
     uint64_t forwardLimitSecondaryAddress;
     uint32_t forwardLimitSecondaryWindow[4];
 
+    /// 输入框多图/多媒体「发送后合并展示照片」。三处都非 0 才支持，缺一处开关置灰。
+    /// 显示阈值在 UpdateMergePhotoOption：cmp wR, #2 / cset gt，改成 cmp #1 后
+    /// 2 张及以上才显示勾选框，1 张仍然不显示。
+    /// 默认勾选在 SyncMergePhotoCheckedState：m_sessionMergeMap 未命中时 mov wR, #0
+    /// 改成 mov #1。用户对该会话手动取消后，仍以记下的值为准。
+    /// 发送校验在合并分组函数：cmp wR, #2 / csel le，改成 cmp #1 后
+    /// count >= 2 且已勾选才进入合并发送。
+    /// 0 表示这一构建还没核实，不能猜。
+    uint64_t autoMergeVisibilityAddress;
+    uint32_t autoMergeVisibilityWindow[4];
+    uint64_t autoMergeDefaultCheckedAddress;
+    uint32_t autoMergeDefaultCheckedWindow[4];
+    uint64_t autoMergeSendGateAddress;
+    uint32_t autoMergeSendGateWindow[4];
+
     /// 语音视图模型构造。270351: 0x78e98c。x0 是 ChatVoiceItemViewModel，
     /// 4 个参数，返回 x0。前 16 字节能搬走，但单独不唯一，所以核对 44 字节。
     /// 第 11 条是 bl，留在原地。0 表示这一构建还没核实。
@@ -173,6 +188,38 @@ typedef struct {
     /// MessageData 对象首 qword 里的虚表。0 表示语音自动转文字仍用 270351 的
     /// 0xa002468。只在复制函数把这个地址写进对象时登记。
     uint64_t messageDataVtableAddress;
+
+    /// 本地联系人/群聊 FTS 搜索入口（search_contact_fts）与结果项构造函数。
+    /// 270690: search=0x25c9d40, ctor=0x417aba0。
+    /// x0 是 FTS 引擎（+0x90 映射器，映射器 +0x28 含带锁内存 unordered_map<rowid, username>），
+    /// x1 是查询 std::string*，w2 是 isPinyin（0=contact_fts, 1=contact_fts_pinyin），
+    /// x3 是 cancelFlag，x8 返回 std::shared_ptr<std::list<FTSContactItem>>。
+    /// 0 表示这一构建还没核实，原始 ID 搜索开关保持置灰。
+    uint64_t contactFtsSearchAddress;
+    uint32_t contactFtsSearchPrologue[4];
+    uint64_t contactFtsItemCtorAddress;
+    uint32_t contactFtsItemCtorPrologue[4];
+    /// 同步查询 contact_fts.db（[engine + 0x08]）所需的 WCDB Handle 与 SQLite3 C API。
+    /// 直接在同一工作线程的 WCDB 连接池上查 `SELECT rowid, local_type, search_key FROM contact_fts WHERE rowid IN (...)`，
+    /// 零协程、零 TLS，天然过滤非好友群成员并复用微信自身的真实备注/昵称/群名。
+    uint64_t wcdbGetHandleAddress;
+    uint32_t wcdbGetHandlePrologue[4];
+    uint64_t wcdbGetInnerHandleAddress;
+    uint32_t wcdbGetInnerHandlePrologue[4];
+    uint64_t wcdbHandleDtorAddress;
+    uint32_t wcdbHandleDtorPrologue[4];
+    uint64_t sqlitePrepareV2Address;
+    uint32_t sqlitePrepareV2Prologue[4];
+    uint64_t sqliteStepAddress;
+    uint32_t sqliteStepPrologue[4];
+    uint64_t sqliteFinalizeAddress;
+    uint32_t sqliteFinalizePrologue[4];
+    uint64_t sqliteColumnInt64Address;
+    uint32_t sqliteColumnInt64Prologue[4];
+    uint64_t sqliteColumnTextAddress;
+    uint32_t sqliteColumnTextPrologue[4];
+    uint64_t sqliteColumnBytesAddress;
+    uint32_t sqliteColumnBytesPrologue[4];
 } WCRPatchProfile;
 
 typedef struct {
@@ -213,6 +260,13 @@ BOOL WCRInstallNullProfileGuard(NSError **error);
 /// 这 28 字节只出现一次。把 mov w4,#0 改成 mov w4,#1（replace），
 /// 非法字节换成 U+FFFD。字节对不上就不写。其它构建直接返回 YES。
 BOOL WCRInstallBrandSearchDumpGuard(NSError **error);
+
+/// 270690：搜索聊天记录里的语音条，转写视图还没建出来时
+/// onVoiceTextUpdated（0x4fe5d8）和 onVoiceTranscribing（0x4fe3bc）
+/// 的 cbz 在 +0x4c0 为空时仍跳进去读 +0x538，空指针闪退。
+/// 两处各 24 字节只出现一次。把 cbz 改跳到清理并返回。
+/// 字节对不上就不写。其它构建直接返回 YES。
+BOOL WCRInstallVoiceTextViewNullGuard(NSError **error);
 
 /// Applies or restores the memory-only patch in the current WeChat process.
 BOOL WCRApplyAntiRevokePatch(NSError **error);

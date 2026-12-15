@@ -260,11 +260,22 @@ bool LooksLikeAccount(const std::string &value) {
     return false;
 }
 
+bool IsGroupSession(const std::string &session) {
+    return session.find("@chatroom") != std::string::npos ||
+           session.find("@im.chatroom") != std::string::npos ||
+           session.find("@openim") != std::string::npos;
+}
+
+bool LooksLikeRawMessageXML(const std::string &value) {
+    return value.rfind("<?xml", 0) == 0 || value.rfind("<msg", 0) == 0;
+}
+
 bool UsableBody(const std::string &value, const std::string &session) {
     if (value.empty()) return false;
     if (!session.empty() && value == session) return false;
     if (LooksLikeAccount(value)) return false;
     if (LooksLikeOurTip(value)) return false;
+    if (LooksLikeRawMessageXML(value)) return false;
     if (value.find("撤回了一条消息") != std::string::npos) return false;
     if (value.find("撤回了一条群公告") != std::string::npos) return false;
     if (value.find("recalled a message") != std::string::npos) return false;
@@ -273,12 +284,23 @@ bool UsableBody(const std::string &value, const std::string &session) {
     return true;
 }
 
-std::string StripSenderPrefix(std::string value) {
+bool LooksLikeSenderPrefix(const std::string &head, bool isGroup) {
+    if (head.empty() || head.size() > 128) return false;
+    if (LooksLikeAccount(head)) return true;
+    if (!isGroup || head.back() != ':' || head.size() < 2) return false;
+    for (size_t i = 0; i + 1 < head.size(); ++i) {
+        unsigned char c = static_cast<unsigned char>(head[i]);
+        if (!(isalnum(c) || c == '_' || c == '-' || c == '@' || c == '.')) return false;
+    }
+    return true;
+}
+
+std::string StripSenderPrefix(std::string value, bool isGroup) {
     value = Trim(value);
     size_t nl = value.find('\n');
     if (nl == std::string::npos || nl == 0 || nl > 128) return value;
     std::string head = Trim(value.substr(0, nl));
-    if (!LooksLikeAccount(head)) return value;
+    if (!LooksLikeSenderPrefix(head, isGroup)) return value;
     return Trim(value.substr(nl + 1));
 }
 
@@ -335,8 +357,7 @@ std::string UserIDFromXML(const std::string &xml,
     };
     std::string value = FirstTagValue(xml, tags);
     if (!value.empty()) return value;
-    if (!session.empty() && session.find("@chatroom") == std::string::npos &&
-        session.find("@openim") == std::string::npos) {
+    if (!session.empty() && !IsGroupSession(session)) {
         return session;
     }
     value = WxidFromText(tip);
@@ -345,9 +366,7 @@ std::string UserIDFromXML(const std::string &xml,
 }
 
 std::string GroupIDFromSession(const std::string &session) {
-    if (session.find("@chatroom") != std::string::npos) return session;
-    if (session.find("@openim") != std::string::npos) return session;
-    return "";
+    return IsGroupSession(session) ? session : "";
 }
 
 std::string FormatTime(const std::string &xml) {
@@ -407,8 +426,7 @@ RevokeFields ParseRevokeFields(const std::string &xml,
         if (!skip) {
             NSString *who = [NSString stringWithUTF8String:fields.userID.c_str()];
             NSString *seen = [NSString stringWithUTF8String:fields.display.c_str()];
-            const bool group = fields.session.find("@chatroom") != std::string::npos ||
-                               fields.session.find("@openim") != std::string::npos;
+            const bool group = IsGroupSession(fields.session);
             if (group) WCRContactNameRemember(who, nil, seen, nil, nil);
             else WCRContactNameRemember(who, nil, nil, seen, nil);
             NSString *preferred = WCRContactNamePreferred(who, seen);
@@ -507,12 +525,8 @@ NSString *RenderTipText(const RevokeFields &fields) {
         }
         [lines addObject:line];
     }
-    // 旧模板没有 {group}。群名读到了就补一行，避免只剩原始 ID。
-    if (group.length > 0 &&
-        [WCRRecallTipStoredTemplate() rangeOfString:@"{group}"].location == NSNotFound) {
-        [lines addObject:[NSString stringWithFormat:@"群：%@", group]];
-    }
     // 行合并后置入零宽哨兵（放在末尾不影响排版），供 hook 识别自己渲染的提示。
+    // 聊天内灰字本身就在当前会话里，模板未显式包含 {group} 时不再强行补「群：...」。
     return [NSString stringWithFormat:@"%@%@", [lines componentsJoinedByString:@"\n"],
             @(kTipSentinelUTF8)];
 }
@@ -647,17 +661,69 @@ struct BuiltTip {
     RevokeFields fields;
 };
 
+std::string SummarizeAppMsgXML(const std::string &xml) {
+    size_t inner = FindTagInnerStart(xml, "appmsg", 0);
+    std::string region = xml;
+    if (inner != std::string::npos) {
+        size_t close = xml.find("</appmsg>", inner);
+        if (close != std::string::npos && close > inner) {
+            region = xml.substr(inner, close - inner);
+        }
+    }
+    std::string appType = TagValue(region, "type");
+    std::string title = Trim(TagValue(region, "title"));
+    if (appType == "57" && !title.empty()) return title;
+    if (appType == "6") return !title.empty() ? "[文件] " + title : "[文件]";
+    if (appType == "19") return "[聊天记录]";
+    if (appType == "2000") return "[转账]";
+    if (appType == "2001") return "[红包]";
+    if (!title.empty()) return title;
+    return "[链接/文件]";
+}
+
+std::string TypeLabelForCapturedType(NSUInteger capturedType) {
+    static const std::map<uint64_t, const char *> kTypeNames = {
+        {3, "[图片]"}, {34, "[语音]"}, {42, "[名片]"}, {43, "[视频]"},
+        {47, "[表情]"}, {48, "[位置]"}, {49, "[链接/文件]"}, {50, "[音视频通话]"},
+        {51, "[状态]"}, {62, "[视频]"}, {2000, "[转账]"}, {419430449, "[转账]"},
+        {2001, "[红包]"}, {436207665, "[红包]"}, {469762097, "[红包]"},
+    };
+    auto it = kTypeNames.find(capturedType);
+    return it != kTypeNames.end() ? std::string(it->second) : std::string();
+}
+
 void FillCapturedContent(RevokeFields &fields, uint64_t newMsgID) {
-    std::string chosen;
+    const bool isGroup = IsGroupSession(fields.session);
+    const NSUInteger capturedType = newMsgID != 0 ? WCRMessageCaptureType(newMsgID) : 0;
+    std::string capturedText;
     if (newMsgID != 0) {
         NSString *captured = WCRMessageCaptureContent(newMsgID);
         if (captured.length) {
-            std::string text = StripSenderPrefix(captured.UTF8String ?: "");
-            if (UsableBody(text, fields.session)) chosen = std::move(text);
+            capturedText = StripSenderPrefix(captured.UTF8String ?: "", isGroup);
         }
     }
+
+    // 非文本消息的正文通常是 XML（<msg><img...>/<appmsg...>），先按类型摘要，
+    // 避免把原始 XML 直接塞进「撤回内容」。
+    if (capturedType != 0 && capturedType != 1) {
+        std::string summary;
+        if (capturedType == 49 && !capturedText.empty()) {
+            summary = SummarizeAppMsgXML(capturedText);
+        } else {
+            summary = TypeLabelForCapturedType(capturedType);
+        }
+        if (!summary.empty()) {
+            fields.content = TruncateUTF8(std::move(summary), kMaxContentBytes);
+            return;
+        }
+    }
+
+    std::string chosen;
+    if (!capturedText.empty() && UsableBody(capturedText, fields.session)) {
+        chosen = std::move(capturedText);
+    }
     if (chosen.empty()) {
-        std::string text = StripSenderPrefix(fields.content);
+        std::string text = StripSenderPrefix(fields.content, isGroup);
         if (UsableBody(text, fields.session)) chosen = std::move(text);
     }
     if (!chosen.empty()) {
@@ -665,16 +731,6 @@ void FillCapturedContent(RevokeFields &fields, uint64_t newMsgID) {
         return;
     }
     fields.content.clear();
-    if (newMsgID == 0) return;
-    NSUInteger capturedType = WCRMessageCaptureType(newMsgID);
-    if (capturedType != 0 && capturedType != 1) {
-        static const std::map<uint64_t, const char *> kTypeNames = {
-            {3, "[图片]"}, {34, "[语音]"}, {42, "[名片]"}, {43, "[视频]"},
-            {47, "[表情]"}, {48, "[位置]"}, {49, "[链接/文件]"}, {51, "[状态]"},
-        };
-        auto it = kTypeNames.find(capturedType);
-        if (it != kTypeNames.end()) fields.content = it->second;
-    }
 }
 
 BuiltTip BuildTipFromXML(const std::string &xml, void *message) {
@@ -920,7 +976,7 @@ bool HookedParseRevokeXML(void *message, std::string *xml, void *flag) {
 }  // namespace
 
 NSString *WCRRecallTipDefaultTemplate(void) {
-    return @"⚠️ 已拦截一条撤回消息 ⚠️\n撤回人：{name}\n撤回时间：{time}\n撤回内容：{content}\n群：{group}";
+    return @"⚠️ 已拦截一条撤回消息 ⚠️\n撤回人：{name}\n撤回时间：{time}\n撤回内容：{content}";
 }
 
 NSString *WCRRecallTipStoredTemplate(void) {

@@ -18,7 +18,7 @@
 // 入口前 4 条指令可能含 B.cond / CBZ / TBZ 一类 PC 相对跳转，
 // 跳板里必须重编码，不能整块拷贝。
 constexpr size_t kTrampBytes = 48;
-constexpr size_t kMaxCapturedMessages = 1024;
+constexpr size_t kMaxCapturedMessages = 8192;
 
 namespace {
 

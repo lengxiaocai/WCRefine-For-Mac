@@ -12,4 +12,19 @@ BOOL WCRMessageRepeatInstall(const WCRPatchProfile *profile, NSError **error);
 BOOL WCRMessageRepeatUninstall(NSError **error);
 BOOL WCRMessageRepeatIsInstalled(void);
 
+/// 消息解密复用同一个消息右键菜单构建 Hook，避免与消息复读冲突。
+BOOL WCRMessageRepeatInstallDecrypt(const WCRPatchProfile *profile, NSError **error);
+BOOL WCRMessageRepeatUninstallDecrypt(NSError **error);
+BOOL WCRMessageRepeatIsDecryptInstalled(void);
+
+/// 补全聊天右键菜单缺失图标，独立开关控制，复用同一个菜单构建 Hook。
+BOOL WCRMessageRepeatInstallMenuIconFill(const WCRPatchProfile *profile, NSError **error);
+BOOL WCRMessageRepeatUninstallMenuIconFill(NSError **error);
+BOOL WCRMessageRepeatIsMenuIconFillInstalled(void);
+
+/// 表情保存本地同样复用同一个消息右键菜单构建 Hook，在表情消息右键菜单中追加「保存本地」。
+BOOL WCRMessageRepeatInstallEmoticonSave(const WCRPatchProfile *profile, NSError **error);
+BOOL WCRMessageRepeatUninstallEmoticonSave(NSError **error);
+BOOL WCRMessageRepeatIsEmoticonSaveInstalled(void);
+
 NS_ASSUME_NONNULL_END

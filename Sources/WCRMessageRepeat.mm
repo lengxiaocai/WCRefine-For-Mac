@@ -1,6 +1,8 @@
 #import "WCRMessageRepeat.h"
 
 #import "WCRCodePatch.h"
+#import "WCREmoticonSave.h"
+#import "WCRMessageDecrypt.h"
 
 #import <Foundation/Foundation.h>
 #import <mach/mach.h>
@@ -277,14 +279,20 @@ static const RepeatSites *RepeatSitesFor(const char *build) {
 }
 
 constexpr uint32_t kRepeatKey = 1001;
+// 微信 buildMenu 按 key 排序并按 key/1000 分组插分割线；1000/1001/1003 都在第一组且不与内置图标冲突。
+constexpr uint32_t kDecryptKey = 1000;
+constexpr uint32_t kEmoticonSaveKey = 1003;
+constexpr uint32_t kMessageTypeEmoticon = 47;
 constexpr uint32_t kMenuFlags = 2;
 // 原生转发 action（0x647a00）从 model+0x120 读取 MessageData：
 // +0x128 type、+0x12c subtype、+0x1b0 source ID。
 constexpr size_t kMessageDataOffset = 0x120;
 constexpr size_t kMessageDataBytes = 0x350;
 constexpr size_t kMessageTypeOffset = 0x8;
+constexpr size_t kMessageSubtypeOffset = 0xC;
 constexpr size_t kMessageSessionOffset = 0x58;
 constexpr size_t kMessageSourceIDOffset = 0x90;
+constexpr size_t kMessageBodyOffset = 0xB8;
 constexpr size_t kMenuItemStride = 0x190;
 constexpr size_t kActionBytes = 0x20;
 constexpr size_t kVtableBytes = 0x80;
@@ -294,6 +302,9 @@ constexpr int kMaxMenuItems = 64;
 
 static std::atomic_bool gInstalled(false);
 static std::atomic_bool gEnabled(false);
+static std::atomic_bool gDecryptEnabled(false);
+static std::atomic_bool gEmoticonSaveEnabled(false);
+static std::atomic_bool gMenuIconFillEnabled(false);
 static std::atomic_bool gInFlight(false);
 static std::atomic<uintptr_t> gSlide(0);
 static thread_local bool gInBuilderHook = false;
@@ -472,22 +483,48 @@ static bool VerifyForwardEntry(uintptr_t slide, NSError **error) {
     return true;
 }
 
+enum class RepeatPayloadKind : uint8_t {
+    Repeat = 0,
+    Decrypt = 1,
+    EmoticonSave = 2,
+};
+
 /// MenuData 的 native copy/destroy pair. The storage itself must stay aligned
 /// and uninitialized until MessageCopy runs.
 struct RepeatPayload {
+    RepeatPayloadKind kind = RepeatPayloadKind::Repeat;
+    bool hasMessageCopy = false;
     std::string session;
+    std::string bodyPayload;
+    std::vector<std::string> candidatePaths;
     alignas(16) uint8_t message[kMessageDataBytes];
     uint32_t type = 0;
+    uint32_t subtype = 0;
     uint64_t sourceID = 0;
 
     RepeatPayload(const void *source, std::string sourceSession)
-        : session(std::move(sourceSession)) {
+        : kind(RepeatPayloadKind::Repeat),
+          hasMessageCopy(true),
+          session(std::move(sourceSession)) {
         memset(message, 0, sizeof(message));
         reinterpret_cast<MessageCopyFn>(gMessageCopy)(message, source);
     }
 
+    RepeatPayload(RepeatPayloadKind payloadKind, uint32_t msgType, uint32_t msgSubtype,
+                  std::string body, std::vector<std::string> candidates)
+        : kind(payloadKind),
+          hasMessageCopy(false),
+          bodyPayload(std::move(body)),
+          candidatePaths(std::move(candidates)),
+          type(msgType),
+          subtype(msgSubtype) {
+        memset(message, 0, sizeof(message));
+    }
+
     ~RepeatPayload() {
-        if (gMessageDestroy) reinterpret_cast<MessageDestroyFn>(gMessageDestroy)(message);
+        if (hasMessageCopy && gMessageDestroy) {
+            reinterpret_cast<MessageDestroyFn>(gMessageDestroy)(message);
+        }
     }
 };
 
@@ -525,6 +562,34 @@ static void MoveMenuItem(void *destination, void *source) {
 
 static void DestroyMenuItem(void *item) {
     if (gMenuItemDestroy) reinterpret_cast<MessageDestroyFn>(gMenuItemDestroy)(item);
+}
+
+static bool ReadLibcppStringAt(const void *message, size_t offset, size_t maxLength,
+                               std::string *out) {
+    if (!message || !out) return false;
+    uint8_t raw[24] = {};
+    if (!SafeRead(reinterpret_cast<const uint8_t *>(message) + offset, raw, sizeof(raw))) {
+        return false;
+    }
+    const bool isLong = static_cast<int8_t>(raw[23]) < 0;
+    size_t length = 0;
+    const void *bytes = nullptr;
+    if (isLong) {
+        uint64_t rawLength = 0;
+        memcpy(&bytes, raw, sizeof(bytes));
+        memcpy(&rawLength, raw + 8, sizeof(rawLength));
+        length = static_cast<size_t>(rawLength & 0x7FFFFFFFFFFFFFFFULL);
+        if (!PlausiblePointer(reinterpret_cast<uintptr_t>(bytes))) return false;
+    } else {
+        length = raw[23] & 0x7F;
+        if (length > 22) return false;
+        bytes = raw;
+    }
+    if (length == 0 || length > maxLength) return false;
+    std::string buffer(length, '\0');
+    if (!SafeRead(bytes, buffer.data(), length)) return false;
+    *out = std::move(buffer);
+    return true;
 }
 
 static bool ReadSessionString(const void *message, std::string *session) {
@@ -689,7 +754,7 @@ static void DeleteAction(void *action) {
     }
 }
 
-static bool ReorderNativeItems(void *menuObject) {
+static bool ReorderNativeItems(void *menuObject, uint32_t expectedKey) {
     auto *vector = reinterpret_cast<std::vector<MenuItem> *>(
         static_cast<uint8_t *>(menuObject) + 8);
     if (!vector || vector->size() < 2 ||
@@ -698,7 +763,7 @@ static bool ReorderNativeItems(void *menuObject) {
     }
 
     uint32_t lastKey = 0;
-    if (!SafeRead(&vector->back(), &lastKey, sizeof(lastKey)) || lastKey != kRepeatKey) {
+    if (!SafeRead(&vector->back(), &lastKey, sizeof(lastKey)) || lastKey != expectedKey) {
         return false;
     }
 
@@ -798,7 +863,7 @@ static void AppendRepeatItem(void *menuObject) {
             LogLine(@"append: native item was rejected");
             return;
         }
-        if (!ReorderNativeItems(menuObject)) {
+        if (!ReorderNativeItems(menuObject, kRepeatKey)) {
             reinterpret_cast<std::vector<MenuItem> *>(base + 8)->pop_back();
             LogLine(@"append: repeat item removed because it could not be moved to top");
             return;
@@ -806,6 +871,425 @@ static void AppendRepeatItem(void *menuObject) {
         LogLine([NSString stringWithFormat:@"append: repeat item added type=%u", type]);
     } catch (...) {
         LogLine(@"append: native allocation or snapshot failed");
+    }
+}
+
+static std::vector<std::string> CollectMessagePathCandidates(const uint8_t *source) {
+    std::vector<std::string> candidates;
+    if (!source) return candidates;
+    static const size_t kCandidateOffsetsPre270690[] = {
+        0xD0, 0x108, 0x120, 0x140, 0x158, 0x170, 0x188, 0x1A0, 0x1B8,
+        0x1E0, 0x1F8, 0x248, 0x260, 0x278, 0x290, 0x2A8, 0x2C0, 0x2D8
+    };
+    static const size_t kCandidateOffsets270690[] = {
+        0xD0, 0x108, 0x120, 0x140, 0x158, 0x170, 0x188, 0x1A0, 0x1B8,
+        0x1E0, 0x1F8, 0x248, 0x260, 0x278, 0x290, 0x2A8, 0x2C0, 0x2E0, 0x2F8
+    };
+    const bool is270690 = gSites && strcmp(gSites->build, "270690") == 0;
+    const size_t *offsets = is270690 ? kCandidateOffsets270690 : kCandidateOffsetsPre270690;
+    const size_t countOffsets = is270690
+        ? (sizeof(kCandidateOffsets270690) / sizeof(kCandidateOffsets270690[0]))
+        : (sizeof(kCandidateOffsetsPre270690) / sizeof(kCandidateOffsetsPre270690[0]));
+    for (size_t i = 0; i < countOffsets; ++i) {
+        std::string value;
+        if (ReadLibcppStringAt(source, offsets[i], 2048, &value) &&
+            !value.empty() && value[0] == '/') {
+            candidates.push_back(std::move(value));
+        }
+    }
+    return candidates;
+}
+
+static bool ReadStrictLibcppStringAt(const void *base, size_t offset, size_t maxLength,
+                                     std::string *out) {
+    if (!base || !out) return false;
+    uint8_t raw[24] = {};
+    if (!SafeRead(reinterpret_cast<const uint8_t *>(base) + offset, raw, sizeof(raw))) {
+        return false;
+    }
+    const bool isLong = static_cast<int8_t>(raw[23]) < 0;
+    size_t length = 0;
+    const void *bytes = nullptr;
+    if (isLong) {
+        uint64_t rawLength = 0;
+        uint64_t rawCap = 0;
+        memcpy(&bytes, raw, sizeof(bytes));
+        memcpy(&rawLength, raw + 8, sizeof(rawLength));
+        memcpy(&rawCap, raw + 16, sizeof(rawCap));
+        uint64_t cap = rawCap & 0x7FFFFFFFFFFFFFFFULL;
+        length = static_cast<size_t>(rawLength);
+        if (!PlausiblePointer(reinterpret_cast<uintptr_t>(bytes))) return false;
+        if (length == 0 || length > maxLength || cap < length || cap > 16 * 1024 * 1024) {
+            return false;
+        }
+    } else {
+        length = raw[23] & 0x7F;
+        if (length == 0 || length > 22 || length > maxLength) return false;
+        if (raw[length] != '\0') return false;
+        bytes = raw;
+    }
+    std::string buffer(length, '\0');
+    if (!SafeRead(bytes, buffer.data(), length)) return false;
+    // 长字符串结尾也必须是 NUL
+    if (isLong) {
+        char nul = 1;
+        if (!SafeRead(reinterpret_cast<const uint8_t *>(bytes) + length, &nul, 1) || nul != '\0') {
+            return false;
+        }
+    }
+    *out = std::move(buffer);
+    return true;
+}
+
+static bool IsInterestingEmoticonString(const std::string &value) {
+    if (value.empty()) return false;
+    if (value.find("<emoji") != std::string::npos || value.find("<EMOJI") != std::string::npos) {
+        return true;
+    }
+    if (value.rfind("http://", 0) == 0 || value.rfind("https://", 0) == 0) {
+        return true;
+    }
+    if (value.size() == 32) {
+        for (unsigned char c : value) {
+            bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+            if (!hex) return false;
+        }
+        return true;
+    }
+    if (value[0] == '/' && value.size() >= 4 && value.size() <= 1024) {
+        for (unsigned char c : value) {
+            if (c < 0x20 || c == 0x7F) return false;
+        }
+        return true;
+    }
+    return false;
+}
+
+static void ScanObjectForEmoticonStrings(const void *obj,
+                                         const char *tag,
+                                         size_t maxBytes,
+                                         std::string *xmlOut,
+                                         std::vector<std::string> *extrasOut,
+                                         NSMutableString *debugSummary) {
+    if (!obj || !PlausiblePointer(reinterpret_cast<uintptr_t>(obj))) return;
+
+    // 1. 优先尝试 EmoticonObj 已验证的精确偏移（aeskey/md5/cdnurl/encrypturl/thumburl/externurl）
+    struct NamedOffset {
+        const char *key;
+        size_t offset;
+    };
+    static const NamedOffset kKnownEmoticonFields[] = {
+        {"aeskey", 0x190},
+        {"md5", 0x1b0},
+        {"cdnurl", 0x1e0},
+        {"encrypturl", 0x1f8},
+        {"thumburl", 0x228},
+        {"externurl", 0x250},
+    };
+    for (const NamedOffset &field : kKnownEmoticonFields) {
+        if (field.offset + 24 > maxBytes) continue;
+        std::string value;
+        if (ReadStrictLibcppStringAt(obj, field.offset, 4096, &value) &&
+            IsInterestingEmoticonString(value)) {
+            if (extrasOut) {
+                extrasOut->push_back(std::string(field.key) + "=" + value);
+            }
+            if (debugSummary) {
+                [debugSummary appendFormat:@" [%s+0x%zx %s len=%zu]",
+                 tag, field.offset, field.key, value.size()];
+            }
+        }
+    }
+
+    // 2. 通用 8 字节步长扫描，捕获其他偏移或不同版本的 URL / XML / MD5 / 路径
+    for (size_t off = 0; off + 24 <= maxBytes; off += 8) {
+        std::string value;
+        if (!ReadStrictLibcppStringAt(obj, off, 65536, &value)) continue;
+        if (!IsInterestingEmoticonString(value)) continue;
+        if (xmlOut && xmlOut->empty() &&
+            (value.find("<emoji") != std::string::npos || value.find("<EMOJI") != std::string::npos)) {
+            *xmlOut = value;
+            if (debugSummary) {
+                [debugSummary appendFormat:@" [%s+0x%zx XML len=%zu]", tag, off, value.size()];
+            }
+            continue;
+        }
+        if (extrasOut && value.size() <= 4096) {
+            extrasOut->push_back(value);
+            if (debugSummary) {
+                NSString *preview = [[NSString alloc] initWithBytes:value.data()
+                                                             length:std::min<size_t>(value.size(), 36)
+                                                           encoding:NSUTF8StringEncoding];
+                [debugSummary appendFormat:@" [%s+0x%zx '%@']", tag, off, preview ?: @"?"];
+            }
+        }
+    }
+}
+
+static void CollectEmoticonFields(void *menuObject,
+                                  const uint8_t *source,
+                                  std::string *xmlOut,
+                                  std::vector<std::string> *extrasOut,
+                                  NSMutableString *debugSummary) {
+    if (!source) return;
+    static const size_t kOffsetsPre270690[] = {
+        0x10, 0x28, 0x40, 0x78, 0xB8, 0xD0, 0x108, 0x120, 0x140, 0x158, 0x170, 0x188,
+        0x1A0, 0x1B8, 0x1E0, 0x1F8, 0x248, 0x260, 0x278, 0x290, 0x2A8, 0x2C0, 0x2D8
+    };
+    static const size_t kOffsets270690[] = {
+        0x10, 0x28, 0x40, 0x78, 0xB8, 0xD0, 0x108, 0x120, 0x140, 0x158, 0x170, 0x188,
+        0x1A0, 0x1B8, 0x1E0, 0x1F8, 0x248, 0x260, 0x278, 0x290, 0x2A8, 0x2C0, 0x2E0, 0x2F8
+    };
+    const bool is270690 = gSites && strcmp(gSites->build, "270690") == 0;
+    const size_t *offsets = is270690 ? kOffsets270690 : kOffsetsPre270690;
+    const size_t countOffsets = is270690
+        ? (sizeof(kOffsets270690) / sizeof(kOffsets270690[0]))
+        : (sizeof(kOffsetsPre270690) / sizeof(kOffsetsPre270690[0]));
+
+    for (size_t i = 0; i < countOffsets; ++i) {
+        std::string value;
+        if (!ReadStrictLibcppStringAt(source, offsets[i], 2 * 1024 * 1024, &value) || value.empty()) {
+            continue;
+        }
+        if (xmlOut && xmlOut->empty()) {
+            if (value.find("<emoji") != std::string::npos || value.find("<EMOJI") != std::string::npos) {
+                *xmlOut = value;
+                if (debugSummary) {
+                    [debugSummary appendFormat:@" [msg+0x%zx XML len=%zu]", offsets[i], value.size()];
+                }
+                continue;
+            }
+        }
+        if (IsInterestingEmoticonString(value) && extrasOut && value.size() <= 4096) {
+            extrasOut->push_back(value);
+            if (debugSummary) {
+                [debugSummary appendFormat:@" [msg+0x%zx len=%zu]", offsets[i], value.size()];
+            }
+        }
+    }
+
+    // 扫描 MessageData 中的 shared_ptr 子对象（+0x218 / +0x228 / +0x238）
+    static const size_t kSubPtrOffsets[] = {0x218, 0x228, 0x238};
+    for (size_t ptrOff : kSubPtrOffsets) {
+        uintptr_t subPtr = 0;
+        if (SafeRead(source + ptrOff, &subPtr, sizeof(subPtr)) && PlausiblePointer(subPtr)) {
+            char tag[32];
+            snprintf(tag, sizeof(tag), "sub0x%zx", ptrOff);
+            ScanObjectForEmoticonStrings(reinterpret_cast<const void *>(subPtr),
+                                         tag, 0x380, xmlOut, extrasOut, debugSummary);
+        }
+    }
+
+    // 若尚未找到，检查 menuObject 头部（0x20..0x118）可能持有的 ViewModel / Emoticon 指针
+    if (menuObject && (!xmlOut || xmlOut->empty()) && (!extrasOut || extrasOut->empty())) {
+        auto *menuBase = reinterpret_cast<const uint8_t *>(menuObject);
+        for (size_t off = 0x20; off + 8 <= kMessageDataOffset; off += 8) {
+            uintptr_t ptr = 0;
+            if (!SafeRead(menuBase + off, &ptr, sizeof(ptr)) || !PlausiblePointer(ptr)) continue;
+            char tag[32];
+            snprintf(tag, sizeof(tag), "menu0x%zx", off);
+            ScanObjectForEmoticonStrings(reinterpret_cast<const void *>(ptr),
+                                         tag, 0x380, xmlOut, extrasOut, debugSummary);
+        }
+    }
+}
+
+static void AppendDecryptItem(void *menuObject) {
+    auto *base = reinterpret_cast<uint8_t *>(menuObject);
+    uintptr_t begin = 0;
+    uintptr_t end = 0;
+    if (!SafeRead(base + 8, &begin, sizeof(begin)) ||
+        !SafeRead(base + 16, &end, sizeof(end)) ||
+        !PlausiblePointer(begin) || end <= begin) {
+        return;
+    }
+    const uint64_t span = end - begin;
+    if (span % kMenuItemStride != 0) return;
+    const uint64_t count = span / kMenuItemStride;
+    if (count == 0 || count > static_cast<uint64_t>(kMaxMenuItems)) return;
+    if (MenuHasKey(reinterpret_cast<const uint8_t *>(begin), count, kDecryptKey, nullptr)) return;
+
+    uint32_t type = 0;
+    uint64_t sourceID = 0;
+    std::string session;
+    if (!ReadMessageHeader(menuObject, &type, &sourceID, &session)) {
+        return;
+    }
+    auto *source = base + kMessageDataOffset;
+    uint32_t subtype = 0;
+    SafeRead(source + kMessageSubtypeOffset, &subtype, sizeof(subtype));
+
+    std::string body;
+    ReadLibcppStringAt(source, kMessageBodyOffset, 2 * 1024 * 1024, &body);
+    NSString *nsBody = body.empty()
+        ? @""
+        : [[NSString alloc] initWithBytes:body.data() length:body.size() encoding:NSUTF8StringEncoding];
+    if (!nsBody) nsBody = @"";
+
+    BOOL isFileAppMsg = WCRMessageDecryptIsFileAppMsg(type, subtype, nsBody);
+    BOOL eligible = NO;
+    if (type == 1) {
+        eligible = WCRMessageDecryptLooksLikeEncryptedText(nsBody);
+    } else if (isFileAppMsg) {
+        eligible = YES;
+    } else if (type == 49 && WCRMessageDecryptLooksLikeEncryptedText(nsBody)) {
+        eligible = YES;
+    }
+    if (!eligible) return;
+
+    std::vector<std::string> candidates;
+    if (isFileAppMsg) {
+        candidates = CollectMessagePathCandidates(source);
+    }
+
+    try {
+        auto payload = std::make_shared<RepeatPayload>(
+            RepeatPayloadKind::Decrypt, type, subtype, std::move(body), std::move(candidates));
+        void *action = CreateAction(menuObject, payload);
+        if (!action) return;
+
+        static const char titleBytes[] = "解密";
+        void *title = reinterpret_cast<MakeTitleFn>(gSlide.load() + gSites->makeTitle)(
+            titleBytes, -1);
+        if (!title) {
+            DeleteAction(action);
+            return;
+        }
+
+        uint8_t style[kMenuStyleBytes] = {};
+        if (!gSites ||
+            !SafeRead(reinterpret_cast<const void *>(gSlide.load() + gSites->menuStyle),
+                      style, sizeof(style))) {
+            ReleaseRefcounted(title);
+            DeleteAction(action);
+            return;
+        }
+
+        alignas(16) uint8_t holder[0x20] = {};
+        const uintptr_t actionAddress = reinterpret_cast<uintptr_t>(action);
+        memcpy(holder + 0x18, &actionAddress, sizeof(actionAddress));
+
+        int flags = kMenuFlags;
+        reinterpret_cast<AddMenuItemFn>(gSlide.load() + gSites->addMenuItem)(
+            menuObject, kDecryptKey, &title, &flags, holder, style);
+        ReleaseRefcounted(title);
+        DeleteAction(action);
+
+        uintptr_t updatedBegin = 0;
+        uintptr_t updatedEnd = 0;
+        if (!SafeRead(base + 8, &updatedBegin, sizeof(updatedBegin)) ||
+            !SafeRead(base + 16, &updatedEnd, sizeof(updatedEnd)) ||
+            updatedEnd <= updatedBegin ||
+            (updatedEnd - updatedBegin) % kMenuItemStride != 0) {
+            return;
+        }
+        const uint64_t updatedCount = (updatedEnd - updatedBegin) / kMenuItemStride;
+        if (updatedCount == 0 || updatedCount > static_cast<uint64_t>(kMaxMenuItems)) return;
+        if (!MenuHasKey(reinterpret_cast<const uint8_t *>(updatedBegin), updatedCount,
+                        kDecryptKey, nullptr)) {
+            return;
+        }
+        if (!ReorderNativeItems(menuObject, kDecryptKey)) {
+            reinterpret_cast<std::vector<MenuItem> *>(base + 8)->pop_back();
+            return;
+        }
+        LogLine([NSString stringWithFormat:@"append: decrypt item added type=%u subtype=%u",
+                 type, subtype]);
+    } catch (...) {
+        LogLine(@"append: decrypt item failed");
+    }
+}
+
+static void AppendEmoticonSaveItem(void *menuObject) {
+    auto *base = reinterpret_cast<uint8_t *>(menuObject);
+    uintptr_t begin = 0;
+    uintptr_t end = 0;
+    if (!SafeRead(base + 8, &begin, sizeof(begin)) ||
+        !SafeRead(base + 16, &end, sizeof(end)) ||
+        !PlausiblePointer(begin) || end <= begin) {
+        return;
+    }
+    const uint64_t span = end - begin;
+    if (span % kMenuItemStride != 0) return;
+    const uint64_t count = span / kMenuItemStride;
+    if (count == 0 || count > static_cast<uint64_t>(kMaxMenuItems)) return;
+    if (MenuHasKey(reinterpret_cast<const uint8_t *>(begin), count, kEmoticonSaveKey, nullptr)) return;
+
+    uint32_t type = 0;
+    uint64_t sourceID = 0;
+    std::string session;
+    if (!ReadMessageHeader(menuObject, &type, &sourceID, &session)) {
+        return;
+    }
+    if (type != kMessageTypeEmoticon) return;
+
+    auto *source = base + kMessageDataOffset;
+    uint32_t subtype = 0;
+    SafeRead(source + kMessageSubtypeOffset, &subtype, sizeof(subtype));
+
+    std::string body;
+    std::vector<std::string> candidates;
+    NSMutableString *debugSummary = [NSMutableString string];
+    CollectEmoticonFields(menuObject, source, &body, &candidates, debugSummary);
+    if (body.empty()) {
+        ReadLibcppStringAt(source, kMessageBodyOffset, 2 * 1024 * 1024, &body);
+    }
+
+    try {
+        auto payload = std::make_shared<RepeatPayload>(
+            RepeatPayloadKind::EmoticonSave, type, subtype, std::move(body), std::move(candidates));
+        void *action = CreateAction(menuObject, payload);
+        if (!action) return;
+
+        static const char titleBytes[] = "保存本地";
+        void *title = reinterpret_cast<MakeTitleFn>(gSlide.load() + gSites->makeTitle)(
+            titleBytes, -1);
+        if (!title) {
+            DeleteAction(action);
+            return;
+        }
+
+        uint8_t style[kMenuStyleBytes] = {};
+        if (!gSites ||
+            !SafeRead(reinterpret_cast<const void *>(gSlide.load() + gSites->menuStyle),
+                      style, sizeof(style))) {
+            ReleaseRefcounted(title);
+            DeleteAction(action);
+            return;
+        }
+
+        alignas(16) uint8_t holder[0x20] = {};
+        const uintptr_t actionAddress = reinterpret_cast<uintptr_t>(action);
+        memcpy(holder + 0x18, &actionAddress, sizeof(actionAddress));
+
+        int flags = kMenuFlags;
+        reinterpret_cast<AddMenuItemFn>(gSlide.load() + gSites->addMenuItem)(
+            menuObject, kEmoticonSaveKey, &title, &flags, holder, style);
+        ReleaseRefcounted(title);
+        DeleteAction(action);
+
+        uintptr_t updatedBegin = 0;
+        uintptr_t updatedEnd = 0;
+        if (!SafeRead(base + 8, &updatedBegin, sizeof(updatedBegin)) ||
+            !SafeRead(base + 16, &updatedEnd, sizeof(updatedEnd)) ||
+            updatedEnd <= updatedBegin ||
+            (updatedEnd - updatedBegin) % kMenuItemStride != 0) {
+            return;
+        }
+        const uint64_t updatedCount = (updatedEnd - updatedBegin) / kMenuItemStride;
+        if (updatedCount == 0 || updatedCount > static_cast<uint64_t>(kMaxMenuItems)) return;
+        if (!MenuHasKey(reinterpret_cast<const uint8_t *>(updatedBegin), updatedCount,
+                        kEmoticonSaveKey, nullptr)) {
+            return;
+        }
+        if (!ReorderNativeItems(menuObject, kEmoticonSaveKey)) {
+            reinterpret_cast<std::vector<MenuItem> *>(base + 8)->pop_back();
+            return;
+        }
+        LogLine([NSString stringWithFormat:@"append: emoticon save item added subtype=%u fields=%@",
+                 subtype, debugSummary]);
+    } catch (...) {
+        LogLine(@"append: emoticon save item failed");
     }
 }
 
@@ -874,13 +1358,177 @@ extern "C" void *WCRMessageRepeatClone(void *self) {
     return copy;
 }
 
+static bool ReadQStringAt(const void *slot, NSString **out) {
+    if (!slot || !out) return false;
+    void *dataPtr = nullptr;
+    if (!SafeRead(slot, &dataPtr, sizeof(dataPtr)) ||
+        !PlausiblePointer(reinterpret_cast<uintptr_t>(dataPtr))) {
+        return false;
+    }
+    int32_t length = 0;
+    int64_t byteOffset = 0;
+    const auto *header = static_cast<const uint8_t *>(dataPtr);
+    if (!SafeRead(header + 4, &length, sizeof(length)) ||
+        !SafeRead(header + 16, &byteOffset, sizeof(byteOffset))) {
+        return false;
+    }
+    if (length < 0 || length > 256 || byteOffset < 16 || byteOffset > 64) {
+        return false;
+    }
+    if (length == 0) {
+        *out = @"";
+        return true;
+    }
+    std::vector<unichar> chars(static_cast<size_t>(length));
+    if (!SafeRead(header + byteOffset, chars.data(), static_cast<size_t>(length) * sizeof(unichar))) {
+        return false;
+    }
+    *out = [NSString stringWithCharacters:chars.data() length:static_cast<NSUInteger>(length)];
+    return true;
+}
+
+static bool HasBuiltinWeChatIcon(uint32_t key) {
+    switch (key) {
+        case 1002: case 1011: case 1013: case 1015: case 1019: case 1022: case 1023:
+        case 2001: case 2002: case 2005: case 2006: case 2009: case 2010: case 2012:
+        case 3001: case 3004:
+        case 4001: case 4003:
+            return true;
+        default:
+            return false;
+    }
+}
+
+static const char *NativeFallbackIconPathForMenuItem(uint32_t key, NSString *title) {
+    if (HasBuiltinWeChatIcon(key) || title.length == 0) return nullptr;
+
+    // 补齐微信自身未配置图标的右键菜单项（全部复用微信内置 :/wedesign/common/*_medium.svg 资源）。
+    if ([title hasPrefix:@"复制"] || [title isEqualToString:@"Copy"]) {
+        return ":/wedesign/common/copy_medium.svg";
+    }
+    if ([title hasPrefix:@"多选"] || [title isEqualToString:@"Select"]) {
+        return ":/wedesign/common/checkmark_circle_medium.svg";
+    }
+    if ([title hasPrefix:@"提醒"] || [title isEqualToString:@"Remind"]) {
+        return ":/wedesign/common/bell_on_medium.svg";
+    }
+    if ([title containsString:@"访达"] || [title isEqualToString:@"Show in Finder"]) {
+        return ":/wedesign/common/folder_medium.svg";
+    }
+    if ([title hasPrefix:@"另存为"] || [title hasPrefix:@"Save As"]) {
+        return ":/wedesign/common/download_medium.svg";
+    }
+    if ([title hasPrefix:@"打开方式"] || [title hasPrefix:@"Open With"]) {
+        return ":/wedesign/common/square_arrow_up_medium.svg";
+    }
+    if ([title isEqualToString:@"打开"] || [title isEqualToString:@"Open"]) {
+        return ":/wedesign/common/arrow_up_right_medium.svg";
+    }
+    if ([title hasPrefix:@"搜一搜"] || [title hasPrefix:@"Search"]) {
+        return ":/wedesign/common/search_medium.svg";
+    }
+    if ([title containsString:@"表情"] || [title containsString:@"Sticker"]) {
+        return ":/wedesign/common/smile_medium.svg";
+    }
+    if ([title hasPrefix:@"放大阅读"] || [title hasPrefix:@"Zoom"]) {
+        return ":/wedesign/common/magnifying_glass_medium.svg";
+    }
+    if ([title hasPrefix:@"重新发送"] || [title hasPrefix:@"Resend"]) {
+        return ":/wedesign/common/sending_medium.svg";
+    }
+    if ([title containsString:@"定位"]) {
+        return ":/wedesign/common/location_medium.svg";
+    }
+    if ([title containsString:@"待办"]) {
+        return ":/wedesign/common/todo_square_medium.svg";
+    }
+    if ([title hasPrefix:@"朗读"] || [title containsString:@"播放"]) {
+        return ":/wedesign/common/audio_medium.svg";
+    }
+    return nullptr;
+}
+
+static void SetMenuItemIconIfEmpty(uint8_t *item, const char *iconPath) {
+    if (!item || !iconPath || !gSites) return;
+    void *oldIcon = nullptr;
+    if (!SafeRead(item + 0x18, &oldIcon, sizeof(oldIcon)) ||
+        !PlausiblePointer(reinterpret_cast<uintptr_t>(oldIcon))) {
+        return;
+    }
+    int32_t oldRef = 0;
+    int32_t oldLen = 0;
+    const auto *header = static_cast<const uint8_t *>(oldIcon);
+    if (!SafeRead(header, &oldRef, sizeof(oldRef)) ||
+        !SafeRead(header + 4, &oldLen, sizeof(oldLen))) {
+        return;
+    }
+    if (oldLen != 0) return;
+    if (oldRef != -1 && (oldRef <= 0 || oldRef > 100000)) return;
+
+    void *newIcon = reinterpret_cast<MakeTitleFn>(gSlide.load() + gSites->makeTitle)(iconPath, -1);
+    if (!newIcon) return;
+    memcpy(item + 0x18, &newIcon, sizeof(newIcon));
+    ReleaseRefcounted(oldIcon);
+}
+
+static void FillMenuIcons(void *menuObject, bool fillNativeItems) {
+    if (!menuObject || !gSites) return;
+    auto *base = reinterpret_cast<uint8_t *>(menuObject);
+    uintptr_t begin = 0;
+    uintptr_t end = 0;
+    if (!SafeRead(base + 8, &begin, sizeof(begin)) ||
+        !SafeRead(base + 16, &end, sizeof(end)) ||
+        !PlausiblePointer(begin) || end <= begin) {
+        return;
+    }
+    const uint64_t span = end - begin;
+    if (span % kMenuItemStride != 0) return;
+    const uint64_t count = span / kMenuItemStride;
+    if (count == 0 || count > static_cast<uint64_t>(kMaxMenuItems)) return;
+
+    for (uint64_t index = 0; index < count; ++index) {
+        uint8_t *item = reinterpret_cast<uint8_t *>(begin + index * kMenuItemStride);
+        uint32_t key = 0;
+        if (!SafeRead(item, &key, sizeof(key))) continue;
+        if (key == kDecryptKey) {
+            SetMenuItemIconIfEmpty(item, ":/wedesign/common/lock_medium.svg");
+            continue;
+        }
+        if (key == kRepeatKey) {
+            SetMenuItemIconIfEmpty(item, ":/wedesign/common/refresh_medium.svg");
+            continue;
+        }
+        if (key == kEmoticonSaveKey) {
+            SetMenuItemIconIfEmpty(item, ":/wedesign/common/download_medium.svg");
+            continue;
+        }
+        if (!fillNativeItems) continue;
+        NSString *title = nil;
+        ReadQStringAt(item + 0x08, &title);
+        const char *iconPath = NativeFallbackIconPathForMenuItem(key, title);
+        if (iconPath) {
+            SetMenuItemIconIfEmpty(item, iconPath);
+        }
+    }
+}
+
 extern "C" void WCRMessageRepeatBuilderHook(void *menuObject, void *menu, uintptr_t fillNames) {
     (void)menu;
-    if (!gEnabled.load(std::memory_order_acquire) || !menuObject || fillNames != 1) return;
+    const bool wantRepeat = gEnabled.load(std::memory_order_acquire);
+    const bool wantDecrypt = gDecryptEnabled.load(std::memory_order_acquire);
+    const bool wantEmoticonSave = gEmoticonSaveEnabled.load(std::memory_order_acquire);
+    const bool wantIconFill = gMenuIconFillEnabled.load(std::memory_order_acquire);
+    if ((!wantRepeat && !wantDecrypt && !wantEmoticonSave && !wantIconFill) ||
+        !menuObject || fillNames != 1) {
+        return;
+    }
     if (gInBuilderHook) return;
     gInBuilderHook = true;
     @try {
-        AppendRepeatItem(menuObject);
+        if (wantEmoticonSave) AppendEmoticonSaveItem(menuObject);
+        if (wantDecrypt) AppendDecryptItem(menuObject);
+        if (wantRepeat) AppendRepeatItem(menuObject);
+        FillMenuIcons(menuObject, wantIconFill);
     } @catch (NSException *exception) {
         LogLine([NSString stringWithFormat:@"append: exception %@", exception.reason ?: @"unknown"]);
     } @catch (...) {
@@ -911,20 +1559,57 @@ __attribute__((naked)) extern "C" void WCRMessageRepeatBuilderStub(void) {
 }
 
 extern "C" void WCRMessageRepeatOnInvoke(void *action) {
-    if (!gEnabled.load(std::memory_order_acquire) || !gInstalled.load() || !action) return;
+    if (!gInstalled.load() || !action) return;
     if (![NSThread isMainThread]) {
         LogLine(@"invoke: ignored off-main-thread click");
         return;
     }
     if (gInFlight.exchange(true)) return;
-    void *payload = nullptr;
-    memcpy(&payload, static_cast<uint8_t *>(action) + 0x10, sizeof(payload));
-    if (!payload) {
+    void *rawPayload = nullptr;
+    memcpy(&rawPayload, static_cast<uint8_t *>(action) + 0x10, sizeof(rawPayload));
+    if (!rawPayload) {
         gInFlight.store(false);
         return;
     }
     @try {
-        SubmitMessage(static_cast<RepeatPayload *>(payload));
+        auto *payload = static_cast<RepeatPayload *>(rawPayload);
+        if (payload->kind == RepeatPayloadKind::Decrypt) {
+            if (gDecryptEnabled.load(std::memory_order_acquire)) {
+                NSString *body = payload->bodyPayload.empty()
+                    ? @""
+                    : [[NSString alloc] initWithBytes:payload->bodyPayload.data()
+                                               length:payload->bodyPayload.size()
+                                             encoding:NSUTF8StringEncoding];
+                NSMutableArray<NSString *> *candidates =
+                    [NSMutableArray arrayWithCapacity:payload->candidatePaths.size()];
+                for (const std::string &item : payload->candidatePaths) {
+                    NSString *str = [[NSString alloc] initWithBytes:item.data()
+                                                             length:item.size()
+                                                           encoding:NSUTF8StringEncoding];
+                    if (str.length > 0) [candidates addObject:str];
+                }
+                WCRMessageDecryptHandleChatMessage(payload->type, payload->subtype, body ?: @"", candidates);
+            }
+        } else if (payload->kind == RepeatPayloadKind::EmoticonSave) {
+            if (gEmoticonSaveEnabled.load(std::memory_order_acquire)) {
+                NSString *body = payload->bodyPayload.empty()
+                    ? @""
+                    : [[NSString alloc] initWithBytes:payload->bodyPayload.data()
+                                               length:payload->bodyPayload.size()
+                                             encoding:NSUTF8StringEncoding];
+                NSMutableArray<NSString *> *candidates =
+                    [NSMutableArray arrayWithCapacity:payload->candidatePaths.size()];
+                for (const std::string &item : payload->candidatePaths) {
+                    NSString *str = [[NSString alloc] initWithBytes:item.data()
+                                                             length:item.size()
+                                                           encoding:NSUTF8StringEncoding];
+                    if (str.length > 0) [candidates addObject:str];
+                }
+                WCREmoticonSaveHandleChatMessage(body ?: @"", candidates);
+            }
+        } else if (gEnabled.load(std::memory_order_acquire)) {
+            SubmitMessage(payload);
+        }
     } @catch (NSException *exception) {
         LogLine([NSString stringWithFormat:@"invoke: exception %@", exception.reason ?: @"unknown"]);
     } @catch (...) {
@@ -947,10 +1632,10 @@ BOOL WCRMessageRepeatSupportsProfile(const WCRPatchProfile *profile) {
            RepeatSitesFor(profile->buildVersion) != nullptr;
 }
 
-BOOL WCRMessageRepeatInstall(const WCRPatchProfile *profile, NSError **error) {
+static BOOL EnsureMenuHookInstalled(const WCRPatchProfile *profile, NSError **error) {
     if (gInstalled.load()) return YES;
     if (!WCRMessageRepeatSupportsProfile(profile)) {
-        if (error) *error = RepeatError(@"当前微信构建没有复读所需的入口");
+        if (error) *error = RepeatError(@"当前微信构建没有消息菜单所需的入口");
         return NO;
     }
     gSites = RepeatSitesFor(profile->buildVersion);
@@ -964,7 +1649,7 @@ BOOL WCRMessageRepeatInstall(const WCRPatchProfile *profile, NSError **error) {
     auto *entry = reinterpret_cast<uint8_t *>(slide + gSites->buildMenu);
     uint8_t current[16] = {};
     if (!SafeRead(entry, current, sizeof(current))) {
-        if (error) *error = RepeatError(@"无法读取复读菜单入口");
+        if (error) *error = RepeatError(@"无法读取消息菜单入口");
         return NO;
     }
     if (memcmp(current, profile->repeatMenuBuilderPrologue, sizeof(current)) != 0) {
@@ -972,7 +1657,7 @@ BOOL WCRMessageRepeatInstall(const WCRPatchProfile *profile, NSError **error) {
         for (uint8_t byte : current) [actual appendFormat:@"%02x", byte];
         LogLine([NSString stringWithFormat:@"install: prologue mismatch %@", actual]);
         if (error) *error = RepeatError([NSString stringWithFormat:
-            @"复读菜单入口字节不匹配（当前 %@）", actual]);
+            @"消息菜单入口字节不匹配（当前 %@）", actual]);
         return NO;
     }
 
@@ -1080,15 +1765,17 @@ BOOL WCRMessageRepeatInstall(const WCRPatchProfile *profile, NSError **error) {
 
     memcpy(gSavedPrologue, current, sizeof(current));
     gBuilderEntry = entry;
-    gEnabled.store(true);
     gInstalled.store(true);
     LogLine([NSString stringWithFormat:@"install: ok entry=%p slide=0x%llx",
              entry, (unsigned long long)slide]);
     return YES;
 }
 
-BOOL WCRMessageRepeatUninstall(NSError **error) {
-    gEnabled.store(false);
+static BOOL UninstallMenuHookIfIdle(NSError **error) {
+    if (gEnabled.load() || gDecryptEnabled.load() ||
+        gEmoticonSaveEnabled.load() || gMenuIconFillEnabled.load()) {
+        return YES;
+    }
     if (!gInstalled.load()) return YES;
 
     NSError *patchError = nil;
@@ -1109,6 +1796,62 @@ BOOL WCRMessageRepeatUninstall(NSError **error) {
     return YES;
 }
 
+BOOL WCRMessageRepeatInstall(const WCRPatchProfile *profile, NSError **error) {
+    if (!EnsureMenuHookInstalled(profile, error)) return NO;
+    gEnabled.store(true);
+    return YES;
+}
+
+BOOL WCRMessageRepeatUninstall(NSError **error) {
+    gEnabled.store(false);
+    return UninstallMenuHookIfIdle(error);
+}
+
 BOOL WCRMessageRepeatIsInstalled(void) {
-    return gInstalled.load();
+    return gInstalled.load() && gEnabled.load();
+}
+
+BOOL WCRMessageRepeatInstallDecrypt(const WCRPatchProfile *profile, NSError **error) {
+    if (!EnsureMenuHookInstalled(profile, error)) return NO;
+    gDecryptEnabled.store(true);
+    return YES;
+}
+
+BOOL WCRMessageRepeatUninstallDecrypt(NSError **error) {
+    gDecryptEnabled.store(false);
+    return UninstallMenuHookIfIdle(error);
+}
+
+BOOL WCRMessageRepeatIsDecryptInstalled(void) {
+    return gInstalled.load() && gDecryptEnabled.load();
+}
+
+BOOL WCRMessageRepeatInstallEmoticonSave(const WCRPatchProfile *profile, NSError **error) {
+    if (!EnsureMenuHookInstalled(profile, error)) return NO;
+    gEmoticonSaveEnabled.store(true);
+    return YES;
+}
+
+BOOL WCRMessageRepeatUninstallEmoticonSave(NSError **error) {
+    gEmoticonSaveEnabled.store(false);
+    return UninstallMenuHookIfIdle(error);
+}
+
+BOOL WCRMessageRepeatIsEmoticonSaveInstalled(void) {
+    return gInstalled.load() && gEmoticonSaveEnabled.load();
+}
+
+BOOL WCRMessageRepeatInstallMenuIconFill(const WCRPatchProfile *profile, NSError **error) {
+    if (!EnsureMenuHookInstalled(profile, error)) return NO;
+    gMenuIconFillEnabled.store(true);
+    return YES;
+}
+
+BOOL WCRMessageRepeatUninstallMenuIconFill(NSError **error) {
+    gMenuIconFillEnabled.store(false);
+    return UninstallMenuHookIfIdle(error);
+}
+
+BOOL WCRMessageRepeatIsMenuIconFillInstalled(void) {
+    return gInstalled.load() && gMenuIconFillEnabled.load();
 }

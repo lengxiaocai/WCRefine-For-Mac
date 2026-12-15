@@ -536,6 +536,16 @@ const WCRPatchProfile kProfiles[] = {
         .forwardLimitPrimaryWindow = {0x52800129, 0x1A9F0529, 0xB901F3E9, 0x390AA3E8},
         .forwardLimitSecondaryAddress = 0x16813c4,
         .forwardLimitSecondaryWindow = {0x52800129, 0x1A9F0529, 0xB90223E9, 0x390B63F8},
+        // 多图合并。显示 0x75a984：cmp w21,#2 改成 cmp #1，2 张即显示勾选框。
+        // 默认勾选 0x75aabc：mov w8,#0 改成 mov #1，未手动取消的会话默认勾选。
+        // 发送校验 0x7d8f5c：cmp w20,#2 改成 cmp #1，>= 2 且已勾选才合并发送。
+        // 三处 16 字节窗口在 arm64 切片里各只出现一次。
+        .autoMergeVisibilityAddress = 0x75a984,
+        .autoMergeVisibilityWindow = {0x71000ABF, 0x1A9FD7E1, 0xF9411E60, 0x394CD014},
+        .autoMergeDefaultCheckedAddress = 0x75aabc,
+        .autoMergeDefaultCheckedWindow = {0x52800008, 0x12000101, 0xAA1303E0, 0xA9437BFD},
+        .autoMergeSendGateAddress = 0x7d8f5c,
+        .autoMergeSendGateWindow = {0x71000A9F, 0x1A80D3E8, 0x36001088, 0x94D5593F},
         // ChatVoiceItemViewModel 构造，嵌入的 MessageData 仍在 +0x130。
         .voiceAutoTextSetStateAddress = 0x69cc40,
         .voiceAutoTextSetStateWindow = {
@@ -553,6 +563,30 @@ const WCRPatchProfile kProfiles[] = {
             0x7100217F, 0xDA9FA3F5, 0x5400060B, 0x5280000B, 0xD2800015, 0xD280000C},
         // 消息复制 0x42630b0 写入的 MessageData 虚表。
         .messageDataVtableAddress = 0x897ffc8,
+        // 本地联系人/群聊 FTS 搜索 0x25c9d40 与 FTSContactItem 构造 0x417aba0，
+        // 以及直接复用 [engine + 0x08] 同步查询 contact_fts.db 的 WCDB/SQLite3 入口。
+        .contactFtsSearchAddress = 0x25c9d40,
+        .contactFtsSearchPrologue = {0xA9BA6FFC, 0xA90167FA, 0xA9025FF8, 0xA90357F6},
+        .contactFtsItemCtorAddress = 0x417aba0,
+        .contactFtsItemCtorPrologue = {0xA9BD57F6, 0xA9014FF4, 0xA9027BFD, 0x910083FD},
+        .wcdbGetHandleAddress = 0x4c31acc,
+        .wcdbGetHandlePrologue = {0xD101C3FF, 0xA9054FF4, 0xA9067BFD, 0x910183FD},
+        .wcdbGetInnerHandleAddress = 0x4c345ec,
+        .wcdbGetInnerHandlePrologue = {0xD10203FF, 0xA9064FF4, 0xA9077BFD, 0x9101C3FD},
+        .wcdbHandleDtorAddress = 0x4c344dc,
+        .wcdbHandleDtorPrologue = {0xD100C3FF, 0xA9014FF4, 0xA9027BFD, 0x910083FD},
+        .sqlitePrepareV2Address = 0x4fd0264,
+        .sqlitePrepareV2Prologue = {0xAA0403E6, 0xAA0303E5, 0x52801003, 0xD2800004},
+        .sqliteStepAddress = 0x4ffcd18,
+        .sqliteStepPrologue = {0xA9BA6FFC, 0xA90167FA, 0xA9025FF8, 0xA90357F6},
+        .sqliteFinalizeAddress = 0x4ffc540,
+        .sqliteFinalizePrologue = {0xA9BE4FF4, 0xA9017BFD, 0x910043FD, 0xB40002C0},
+        .sqliteColumnInt64Address = 0x4ffd5cc,
+        .sqliteColumnInt64Prologue = {0xB4000460, 0xA9BE4FF4, 0xA9017BFD, 0x910043FD},
+        .sqliteColumnTextAddress = 0x4ffd664,
+        .sqliteColumnTextPrologue = {0xB4000480, 0xA9BE4FF4, 0xA9017BFD, 0x910043FD},
+        .sqliteColumnBytesAddress = 0x4ffd3e4,
+        .sqliteColumnBytesPrologue = {0xB4000480, 0xA9BE4FF4, 0xA9017BFD, 0x910043FD},
     },
 };
 
@@ -856,6 +890,9 @@ BOOL WCRCheckDylibProfile(NSString *path,
         {profile->voiceAutoTextOnClickAddress, profile->voiceAutoTextOnClickWindow, 8, @"语音转文字"},
         {profile->voiceAutoTextFeatureCheckAddress, profile->voiceAutoTextFeatureCheckWindow, 6, @"语音转文字开关"},
         {profile->messageFoldGateAddress, profile->messageFoldGateWindow, 6, @"消息折叠入口"},
+        {profile->autoMergeVisibilityAddress, profile->autoMergeVisibilityWindow, 4, @"合并照片显示阈值"},
+        {profile->autoMergeDefaultCheckedAddress, profile->autoMergeDefaultCheckedWindow, 4, @"合并照片默认勾选"},
+        {profile->autoMergeSendGateAddress, profile->autoMergeSendGateWindow, 4, @"合并照片发送校验"},
     };
     for (const EntryCheck &check : checks) {
         if (check.address == 0) continue;
@@ -1151,6 +1188,87 @@ BOOL WCRInstallBrandSearchDumpGuard(NSError **error) {
         return NO;
     }
     return WCRWriteProcessBytes(site + 20, replacement, sizeof(replacement), error);
+}
+
+BOOL WCRInstallVoiceTextViewNullGuard(NSError **error) {
+    const WCRPatchProfile *profile = WCRProfileForMainBundle(error);
+    if (!profile) return NO;
+    if (strcmp(profile->buildVersion, "270690") != 0) return YES;
+
+    uintptr_t slide = 0;
+    if (!WCRFindLoadedWeChatDylib(&slide)) {
+        if (error) *error = WCRError(@"wechat.dylib 尚未加载");
+        return NO;
+    }
+
+    // 搜索聊天记录时 ChatVoiceItemView 的转写子视图可能还没建，
+    // +0x4b8 / +0x4c0 / +0x538 / +0x540 都是空。
+    // onVoiceTextUpdated，文件偏移 0x4fe5d8，这 24 字节只出现一次：
+    //   ldr x0, [x19, #0x4c0]
+    //   cbz x0, #0x4fe5e8       ; 空则掉进下面两行
+    //   mov w1, #1
+    //   bl  ...
+    //   ldr x0, [x19, #0x538]
+    //   ldr x8, [x0]            ; x0 为空即闪退
+    // 把 cbz 改跳 0x4fe620，做 QString 引用计数清理后返回。
+    // onVoiceTranscribing，文件偏移 0x4fe3bc，这 24 字节只出现一次。
+    // 开头是 ldr x0, [x0, #0x4c0]; cbz x0, #0x4fe3cc。
+    // 空指针仍继续读 +0x4b8 / +0x538 / +0x540。
+    // 把 cbz 改跳 0x4fe418（mov x0, x19; 收尾; b QWidget::update）。
+    static const uint8_t originalUpdated[24] = {
+        0x60, 0x62, 0x42, 0xf9, 0x60, 0x00, 0x00, 0xb4,
+        0x21, 0x00, 0x80, 0x52, 0xe1, 0x38, 0x6f, 0x95,
+        0x60, 0x9e, 0x42, 0xf9, 0x08, 0x00, 0x40, 0xf9,
+    };
+    static const uint8_t appliedUpdated[24] = {
+        0x60, 0x62, 0x42, 0xf9, 0x20, 0x02, 0x00, 0xb4,
+        0x21, 0x00, 0x80, 0x52, 0xe1, 0x38, 0x6f, 0x95,
+        0x60, 0x9e, 0x42, 0xf9, 0x08, 0x00, 0x40, 0xf9,
+    };
+    static const uint8_t originalTranscribing[24] = {
+        0x00, 0x60, 0x42, 0xf9, 0x60, 0x00, 0x00, 0xb4,
+        0x41, 0x00, 0x80, 0x52, 0x68, 0x39, 0x6f, 0x95,
+        0x28, 0x00, 0x80, 0x52, 0x68, 0xc6, 0x14, 0x39,
+    };
+    static const uint8_t appliedTranscribing[24] = {
+        0x00, 0x60, 0x42, 0xf9, 0xc0, 0x02, 0x00, 0xb4,
+        0x41, 0x00, 0x80, 0x52, 0x68, 0x39, 0x6f, 0x95,
+        0x28, 0x00, 0x80, 0x52, 0x68, 0xc6, 0x14, 0x39,
+    };
+    static const uint8_t replacementUpdated[4] = {0x20, 0x02, 0x00, 0xb4};
+    static const uint8_t replacementTranscribing[4] = {0xc0, 0x02, 0x00, 0xb4};
+    struct Site {
+        uint64_t offset;
+        const char *name;
+        const uint8_t *original;
+        const uint8_t *applied;
+        const uint8_t *replacement;
+        size_t replacementLength;
+    };
+    const Site sites[] = {
+        {0x4fe5d8, "语音转文字更新回调", originalUpdated, appliedUpdated,
+         replacementUpdated, sizeof(replacementUpdated)},
+        {0x4fe3bc, "语音转写中回调", originalTranscribing, appliedTranscribing,
+         replacementTranscribing, sizeof(replacementTranscribing)},
+    };
+    for (const Site &site : sites) {
+        uint8_t *address = reinterpret_cast<uint8_t *>(slide + site.offset);
+        uint8_t current[24];
+        memcpy(current, address, sizeof(current));
+        if (memcmp(current, site.applied, sizeof(current)) == 0) continue;
+        if (memcmp(current, site.original, sizeof(current)) != 0) {
+            if (error) {
+                *error = WCRError([NSString stringWithFormat:
+                    @"%s的指令和 270690 不一致，没有写入", site.name]);
+            }
+            return NO;
+        }
+        if (!WCRWriteProcessBytes(address + 4, site.replacement,
+                                  site.replacementLength, error)) {
+            return NO;
+        }
+    }
+    return YES;
 }
 
 BOOL WCRApplyAntiRevokePatch(NSError **error) {

@@ -14,6 +14,7 @@
 #import "WCRVoiceAutoText.h"
 #import "WCRAvatarRound.h"
 #import "WCRMessageRepeat.h"
+#import "WCRMessageDecrypt.h"
 #import "WCRCommentRepeat.h"
 #import "WCRMessageBlock.h"
 #import "WCRMessageCapture.h"
@@ -24,6 +25,8 @@
 #import "WCRRecallNotify.h"
 #import "WCRMultiSelectLimit.h"
 #import "WCRForwardLimit.h"
+#import "WCRAutoMerge.h"
+#import "WCRIDSearch.h"
 #import "WCRMessageFold.h"
 #import "WCRContactName.h"
 #import "WCRContactPicker.h"
@@ -42,8 +45,13 @@ static NSString *const kWCRDefaultsKeyOriginalIDEnabled = @"WCRefineMacOriginalI
 static NSString *const kWCRDefaultsKeyFloatingIDEnabled = @"WCRefineMacFloatingIDEnabled";
 static NSString *const kWCRDefaultsKeyVoiceForwardEnabled = @"WCRefineMacVoiceForwardEnabled";
 static NSString *const kWCRDefaultsKeyMessageRepeatEnabled = @"WCRefineMacMessageRepeatEnabled";
+static NSString *const kWCRDefaultsKeyMessageDecryptEnabled = @"WCRefineMacMessageDecryptEnabled";
+static NSString *const kWCRDefaultsKeyEmoticonSaveEnabled = @"WCRefineMacEmoticonSaveEnabled";
+static NSString *const kWCRDefaultsKeyMenuIconFillEnabled = @"WCRefineMacMenuIconFillEnabled";
 static NSString *const kWCRDefaultsKeyMultiSelectLimitEnabled = @"WCRefineMacMultiSelectLimitEnabled";
 static NSString *const kWCRDefaultsKeyForwardLimitEnabled = @"WCRefineMacForwardLimitEnabled";
+static NSString *const kWCRDefaultsKeyAutoMergeEnabled = @"WCRefineMacAutoMergeEnabled";
+static NSString *const kWCRDefaultsKeyIDSearchEnabled = @"WCRefineMacIDSearchEnabled";
 static NSString *const kWCRDefaultsKeyMessageNoFoldEnabled = @"WCRefineMacMessageNoFoldEnabled";
 static NSString *const kWCRDefaultsKeyCommentRepeatEnabled = @"WCRefineMacCommentRepeatEnabled";
 static NSString *const kWCRDefaultsKeyAvatarRoundEnabled = @"WCRefineMacAvatarRoundEnabled";
@@ -52,7 +60,7 @@ static NSString *const kWCRDefaultsKeyScreenCaptureBypassEnabled = @"WCRefineMac
 static NSString *const kWCRDefaultsKeyAutoUpdateDisabled = @"WCRefineMacAutoUpdateDisabled";
 
 /// 菜单里展示的插件版本号；随功能变更手动递增。
-static NSString *const kWCRPluginVersion = @"1.0.8";
+static NSString *const kWCRPluginVersion = @"1.0.9";
 
 /// Menu items with a tag >= this value are rebuilt every time the submenu
 /// opens (original-ID rows and the option-key diagnostics entry).
@@ -110,8 +118,16 @@ static NSString *WCRRecallNotifyTargetLabel(void) {
 @property(nonatomic, strong) NSMenuItem *voiceAutoTextGroupItem;
 @property(nonatomic, strong) NSMenuItem *voiceAutoTextIgnoreSelfItem;
 @property(nonatomic, strong) NSMenuItem *messageRepeatItem;
+@property(nonatomic, strong) NSMenuItem *emoticonSaveItem;
+@property(nonatomic, strong) NSMenuItem *menuIconFillItem;
+@property(nonatomic, strong) NSMenuItem *messageDecryptParentItem;
+@property(nonatomic, strong) NSMenuItem *messageDecryptItem;
+@property(nonatomic, strong) NSMenuItem *messageDecryptFileItem;
+@property(nonatomic, strong) NSMenuItem *messageDecryptClipboardItem;
 @property(nonatomic, strong) NSMenuItem *multiSelectLimitItem;
 @property(nonatomic, strong) NSMenuItem *forwardLimitItem;
+@property(nonatomic, strong) NSMenuItem *autoMergeItem;
+@property(nonatomic, strong) NSMenuItem *idSearchItem;
 @property(nonatomic, strong) NSMenuItem *messageFoldItem;
 @property(nonatomic, strong) NSMenuItem *commentRepeatItem;
 @property(nonatomic, strong) NSMenuItem *messageBlockItem;
@@ -164,10 +180,20 @@ static NSString *WCRRecallNotifyTargetLabel(void) {
 - (BOOL)syncVoiceAutoText:(NSError **)error;
 /// 消息复读跟随偏好安装长按菜单 Hook。关闭时卸掉，菜单立即恢复原生。
 - (BOOL)syncMessageRepeat:(NSError **)error;
+- (BOOL)syncEmoticonSave:(NSError **)error;
+- (BOOL)syncMenuIconFill:(NSError **)error;
+- (BOOL)syncMessageDecrypt:(NSError **)error;
 /// 多选突破跟随偏好改写条数上限和转发校验。关闭时恢复原来的 100 条。
 - (BOOL)syncMultiSelectLimit:(NSError **)error;
 /// 转发突破上限跟随偏好改写转发弹窗会话多选上限。关闭时恢复原来的 9 个聊天。
 - (BOOL)syncForwardLimit:(NSError **)error;
+/// 自动勾选合并跟随偏好把多图合并从 3 张改成 2 张，并默认勾选。关闭时写回原指令。
+- (BOOL)syncAutoMerge:(NSError **)error;
+- (BOOL)autoMergeEnabled;
+- (void)setAutoMergeEnabled:(BOOL)enabled;
+- (BOOL)currentProfileSupportsAutoMerge;
+- (void)toggleAutoMerge:(NSMenuItem *)sender;
+- (BOOL)syncIDSearch:(NSError **)error;
 /// 禁用消息折叠跟随偏好改掉长消息截断。关闭时恢复「…更多」。
 - (BOOL)syncMessageFold:(NSError **)error;
 /// 朋友圈评论复读跟随偏好安装评论菜单 Hook。关闭时卸掉。
@@ -660,6 +686,21 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     return stored ? [stored boolValue] : NO;
 }
 
+- (BOOL)emoticonSaveEnabled {
+    id stored = [[NSUserDefaults standardUserDefaults] objectForKey:kWCRDefaultsKeyEmoticonSaveEnabled];
+    return stored ? [stored boolValue] : YES;
+}
+
+- (BOOL)menuIconFillEnabled {
+    id stored = [[NSUserDefaults standardUserDefaults] objectForKey:kWCRDefaultsKeyMenuIconFillEnabled];
+    return stored ? [stored boolValue] : NO;
+}
+
+- (BOOL)messageDecryptEnabled {
+    id stored = [[NSUserDefaults standardUserDefaults] objectForKey:kWCRDefaultsKeyMessageDecryptEnabled];
+    return stored ? [stored boolValue] : NO;
+}
+
 - (BOOL)multiSelectLimitEnabled {
     id stored = [[NSUserDefaults standardUserDefaults] objectForKey:kWCRDefaultsKeyMultiSelectLimitEnabled];
     return stored ? [stored boolValue] : NO;
@@ -667,6 +708,16 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
 
 - (BOOL)forwardLimitEnabled {
     id stored = [[NSUserDefaults standardUserDefaults] objectForKey:kWCRDefaultsKeyForwardLimitEnabled];
+    return stored ? [stored boolValue] : NO;
+}
+
+- (BOOL)autoMergeEnabled {
+    id stored = [[NSUserDefaults standardUserDefaults] objectForKey:kWCRDefaultsKeyAutoMergeEnabled];
+    return stored ? [stored boolValue] : NO;
+}
+
+- (BOOL)idSearchEnabled {
+    id stored = [[NSUserDefaults standardUserDefaults] objectForKey:kWCRDefaultsKeyIDSearchEnabled];
     return stored ? [stored boolValue] : NO;
 }
 
@@ -739,12 +790,32 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kWCRDefaultsKeyMessageRepeatEnabled];
 }
 
+- (void)setEmoticonSaveEnabled:(BOOL)enabled {
+    [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kWCRDefaultsKeyEmoticonSaveEnabled];
+}
+
+- (void)setMenuIconFillEnabled:(BOOL)enabled {
+    [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kWCRDefaultsKeyMenuIconFillEnabled];
+}
+
+- (void)setMessageDecryptEnabled:(BOOL)enabled {
+    [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kWCRDefaultsKeyMessageDecryptEnabled];
+}
+
 - (void)setMultiSelectLimitEnabled:(BOOL)enabled {
     [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kWCRDefaultsKeyMultiSelectLimitEnabled];
 }
 
 - (void)setForwardLimitEnabled:(BOOL)enabled {
     [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kWCRDefaultsKeyForwardLimitEnabled];
+}
+
+- (void)setAutoMergeEnabled:(BOOL)enabled {
+    [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kWCRDefaultsKeyAutoMergeEnabled];
+}
+
+- (void)setIDSearchEnabled:(BOOL)enabled {
+    [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kWCRDefaultsKeyIDSearchEnabled];
 }
 
 - (void)setMessageNoFoldEnabled:(BOOL)enabled {
@@ -808,6 +879,16 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
 - (BOOL)currentProfileSupportsForwardLimit {
     NSError *error = nil;
     return WCRForwardLimitSupportsProfile(WCRCurrentProcessProfile(&error));
+}
+
+- (BOOL)currentProfileSupportsAutoMerge {
+    NSError *error = nil;
+    return WCRAutoMergeSupportsProfile(WCRCurrentProcessProfile(&error));
+}
+
+- (BOOL)currentProfileSupportsIDSearch {
+    NSError *error = nil;
+    return WCRIDSearchSupportsProfile(WCRCurrentProcessProfile(&error));
 }
 
 - (BOOL)currentProfileSupportsMessageFold {
@@ -1010,6 +1091,60 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     return [self syncVoiceForward:error];
 }
 
+/// 表情保存打开时复用消息右键菜单 Hook，在表情消息右键菜单中追加「保存本地」。
+- (BOOL)syncEmoticonSave:(NSError **)error {
+    if (![self emoticonSaveEnabled]) {
+        return WCRMessageRepeatUninstallEmoticonSave(error);
+    }
+
+    if (!WCRMessageRepeatIsEmoticonSaveInstalled()) {
+        NSError *profileError = nil;
+        const WCRPatchProfile *profile = WCRCurrentProcessProfile(&profileError);
+        if (!profile) {
+            if (error) *error = profileError;
+            return NO;
+        }
+        if (!WCRMessageRepeatInstallEmoticonSave(profile, error)) return NO;
+    }
+    return YES;
+}
+
+/// 补全菜单图标打开时复用消息右键菜单 Hook，为缺失图标的原生条目补齐微信内置图标。
+- (BOOL)syncMenuIconFill:(NSError **)error {
+    if (![self menuIconFillEnabled]) {
+        return WCRMessageRepeatUninstallMenuIconFill(error);
+    }
+
+    if (!WCRMessageRepeatIsMenuIconFillInstalled()) {
+        NSError *profileError = nil;
+        const WCRPatchProfile *profile = WCRCurrentProcessProfile(&profileError);
+        if (!profile) {
+            if (error) *error = profileError;
+            return NO;
+        }
+        if (!WCRMessageRepeatInstallMenuIconFill(profile, error)) return NO;
+    }
+    return YES;
+}
+
+/// 消息解密打开时复用消息右键菜单 Hook，追加「解密」入口；关闭时卸载（若复读也未开）。
+- (BOOL)syncMessageDecrypt:(NSError **)error {
+    if (![self messageDecryptEnabled]) {
+        return WCRMessageRepeatUninstallDecrypt(error);
+    }
+
+    if (!WCRMessageRepeatIsDecryptInstalled()) {
+        NSError *profileError = nil;
+        const WCRPatchProfile *profile = WCRCurrentProcessProfile(&profileError);
+        if (!profile) {
+            if (error) *error = profileError;
+            return NO;
+        }
+        if (!WCRMessageRepeatInstallDecrypt(profile, error)) return NO;
+    }
+    return YES;
+}
+
 /// 多选突破打开时改内存里的上限和转发校验；关闭时写回原指令。
 /// 启动早期 wechat.dylib 还没映射时保留偏好，由启动重试补装。
 /// 已经打开的多选面板仍拿着旧的 100，要退出重进才按新上限计。
@@ -1042,6 +1177,39 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
         return NO;
     }
     return WCRForwardLimitInstall(profile, error);
+}
+
+/// 自动勾选合并打开时，2 张及以上图片或视频显示「发送后合并展示照片」并默认勾选，
+/// 发送路径同样在 2 张及以上时合并分组。关闭时写回原来的 3 张阈值和默认不勾选。
+/// 启动早期 wechat.dylib 还没映射时保留偏好，由启动重试补装。
+- (BOOL)syncAutoMerge:(NSError **)error {
+    if (![self autoMergeEnabled]) {
+        return WCRAutoMergeUninstall(error);
+    }
+    if (WCRAutoMergeIsInstalled()) return YES;
+    NSError *profileError = nil;
+    const WCRPatchProfile *profile = WCRCurrentProcessProfile(&profileError);
+    if (!profile) {
+        if (error) *error = profileError;
+        return NO;
+    }
+    return WCRAutoMergeInstall(profile, error);
+}
+
+/// 原始 ID 搜索打开时，搜索框直接输入好友 wxid 或群 ID（至少 4 个 ASCII 字符）也能搜出结果。
+/// 原微信号/备注/昵称 FTS 搜索完全保留，命中结果按匹配度追加到末尾。默认关闭。
+- (BOOL)syncIDSearch:(NSError **)error {
+    if (![self idSearchEnabled]) {
+        return WCRIDSearchUninstall(error);
+    }
+    if (WCRIDSearchIsInstalled()) return YES;
+    NSError *profileError = nil;
+    const WCRPatchProfile *profile = WCRCurrentProcessProfile(&profileError);
+    if (!profile) {
+        if (error) *error = profileError;
+        return NO;
+    }
+    return WCRIDSearchInstall(profile, error);
 }
 
 /// 禁用消息折叠打开时，长消息不再截成前几个字加「…更多」；关闭时写回原跳转。
@@ -1457,12 +1625,49 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     self.messageRepeatItem = [self persistentMenuItemWithTitle:@"启用消息复读"
                                                         action:@selector(toggleMessageRepeat:)
                                                           menu:submenu];
+
+    self.emoticonSaveItem = [self persistentMenuItemWithTitle:@"表情保存本地"
+                                                       action:@selector(toggleEmoticonSave:)
+                                                         menu:submenu];
+    self.menuIconFillItem = [self persistentMenuItemWithTitle:@"补全菜单图标"
+                                                       action:@selector(toggleMenuIconFill:)
+                                                         menu:submenu];
+
+    NSMenu *messageDecryptMenu = [[NSMenu alloc] initWithTitle:@"启用消息解密"];
+    messageDecryptMenu.delegate = self;
+    messageDecryptMenu.autoenablesItems = NO;
+    self.messageDecryptItem = [self persistentMenuItemWithTitle:@"启用消息解密"
+                                                         action:@selector(toggleMessageDecrypt:)
+                                                           menu:messageDecryptMenu];
+    [messageDecryptMenu addItem:[NSMenuItem separatorItem]];
+    self.messageDecryptFileItem = [[NSMenuItem alloc] initWithTitle:@"解密本地文件…"
+                                                             action:@selector(decryptLocalFile:)
+                                                      keyEquivalent:@""];
+    self.messageDecryptFileItem.target = self;
+    [messageDecryptMenu addItem:self.messageDecryptFileItem];
+    self.messageDecryptClipboardItem = [[NSMenuItem alloc] initWithTitle:@"解密剪贴板文字…"
+                                                                  action:@selector(decryptClipboardText:)
+                                                           keyEquivalent:@""];
+    self.messageDecryptClipboardItem.target = self;
+    [messageDecryptMenu addItem:self.messageDecryptClipboardItem];
+    NSMenuItem *messageDecryptParent = [[NSMenuItem alloc] initWithTitle:@"启用消息解密"
+                                                                  action:nil
+                                                           keyEquivalent:@""];
+    self.messageDecryptParentItem = messageDecryptParent;
+    messageDecryptParent.submenu = messageDecryptMenu;
+    [submenu addItem:messageDecryptParent];
     self.multiSelectLimitItem = [self persistentMenuItemWithTitle:@"多选突破上限"
                                                            action:@selector(toggleMultiSelectLimit:)
                                                              menu:submenu];
     self.forwardLimitItem = [self persistentMenuItemWithTitle:@"转发突破上限"
                                                        action:@selector(toggleForwardLimit:)
                                                          menu:submenu];
+    self.autoMergeItem = [self persistentMenuItemWithTitle:@"自动勾选合并"
+                                                    action:@selector(toggleAutoMerge:)
+                                                      menu:submenu];
+    self.idSearchItem = [self persistentMenuItemWithTitle:@"原始 ID 搜索"
+                                                   action:@selector(toggleIDSearch:)
+                                                     menu:submenu];
     self.messageFoldItem = [self persistentMenuItemWithTitle:@"禁用消息折叠"
                                                       action:@selector(toggleMessageFold:)
                                                         menu:submenu];
@@ -2199,6 +2404,28 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
         ? NSControlStateValueOn : NSControlStateValueOff;
     // 复读依赖已登记构建的长按菜单收口和动作对象布局；未登记构建置灰。
     self.messageRepeatItem.enabled = supportsMessageRepeat;
+
+    BOOL emoticonSaveOn = [self emoticonSaveEnabled];
+    self.emoticonSaveItem.state = (supportsMessageRepeat && emoticonSaveOn)
+        ? NSControlStateValueOn : NSControlStateValueOff;
+    self.emoticonSaveItem.enabled = supportsMessageRepeat || emoticonSaveOn;
+    self.emoticonSaveItem.toolTip = @"右键聊天中的表情包，点击「保存本地」即可导出原图或动图";
+
+    BOOL menuIconFillOn = [self menuIconFillEnabled];
+    self.menuIconFillItem.state = (supportsMessageRepeat && menuIconFillOn)
+        ? NSControlStateValueOn : NSControlStateValueOff;
+    self.menuIconFillItem.enabled = supportsMessageRepeat || menuIconFillOn;
+    self.menuIconFillItem.toolTip = @"为聊天右键菜单中微信未配置的条目（复制、多选、提醒、访达、另存为等）补齐原生图标，若新版微信已自带可关闭";
+
+    BOOL messageDecryptOn = [self messageDecryptEnabled];
+    self.messageDecryptItem.state = (supportsMessageRepeat && messageDecryptOn)
+        ? NSControlStateValueOn : NSControlStateValueOff;
+    self.messageDecryptItem.enabled = supportsMessageRepeat || messageDecryptOn;
+    self.messageDecryptParentItem.state = self.messageDecryptItem.state;
+    self.messageDecryptParentItem.enabled = YES;
+    self.messageDecryptParentItem.toolTip = @"可解密 WCRefine 手机版的普通加密文字、图片、视频与文件";
+    self.messageDecryptFileItem.enabled = YES;
+    self.messageDecryptClipboardItem.enabled = YES;
     BOOL supportsMultiSelect = [self currentProfileSupportsMultiSelectLimit];
     self.multiSelectLimitItem.state = (supportsMultiSelect && [self multiSelectLimitEnabled])
         ? NSControlStateValueOn : NSControlStateValueOff;
@@ -2213,6 +2440,22 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     self.forwardLimitItem.toolTip = supportsForwardLimit
         ? @"转发选择会话不设上限，不再停在 9 个聊天。重新打开转发窗口后生效。"
         : @"当前微信版本还不支持转发突破上限";
+    BOOL supportsAutoMerge = [self currentProfileSupportsAutoMerge];
+    BOOL autoMergeOn = [self autoMergeEnabled];
+    self.autoMergeItem.state = (supportsAutoMerge && autoMergeOn)
+        ? NSControlStateValueOn : NSControlStateValueOff;
+    self.autoMergeItem.enabled = supportsAutoMerge || autoMergeOn;
+    self.autoMergeItem.toolTip = supportsAutoMerge
+        ? @"发送 2 张及以上图片或视频时自动显示并默认勾选「发送后合并展示照片」，多图多媒体直接合并发送；仍可手动取消勾选。"
+        : @"当前微信版本还不支持自动勾选合并";
+    BOOL supportsIDSearch = [self currentProfileSupportsIDSearch];
+    BOOL idSearchOn = [self idSearchEnabled];
+    self.idSearchItem.state = (supportsIDSearch && idSearchOn)
+        ? NSControlStateValueOn : NSControlStateValueOff;
+    self.idSearchItem.enabled = supportsIDSearch || idSearchOn;
+    self.idSearchItem.toolTip = supportsIDSearch
+        ? @"在搜索框直接输入好友 wxid 或群 ID（至少 4 个字符）也能搜出结果，不影响原微信号搜索。"
+        : @"当前微信版本还不支持原始 ID 搜索";
     BOOL supportsMessageFold = [self currentProfileSupportsMessageFold];
     BOOL messageFoldOn = [self messageNoFoldEnabled];
     self.messageFoldItem.state = messageFoldOn
@@ -2730,6 +2973,104 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     os_log_info(WCRLog(), "message repeat changed enabled=%{public}d", enable ? 1 : 0);
 }
 
+- (void)toggleEmoticonSave:(NSMenuItem *)sender {
+    BOOL enable = !WCRMenuItemChecked(sender);
+    [self setEmoticonSaveEnabled:enable];
+    NSError *error = nil;
+    BOOL ok = [self syncEmoticonSave:&error];
+    if (!ok) {
+        NSString *message = error.localizedDescription ?: @"";
+        BOOL pending = [message containsString:@"尚未加载"];
+        if (enable && !pending) {
+            [self setEmoticonSaveEnabled:NO];
+            [self syncEmoticonSave:nil];
+            [self showFailureTitle:@"无法开启表情保存本地" error:error];
+        } else if (!enable) {
+            [self setEmoticonSaveEnabled:YES];
+            [self showFailureTitle:@"无法关闭表情保存本地" error:error];
+        }
+    }
+    [self refreshState];
+    os_log_info(WCRLog(), "emoticon save changed enabled=%{public}d", enable ? 1 : 0);
+}
+
+- (void)toggleMenuIconFill:(NSMenuItem *)sender {
+    BOOL enable = !WCRMenuItemChecked(sender);
+    [self setMenuIconFillEnabled:enable];
+    NSError *error = nil;
+    BOOL ok = [self syncMenuIconFill:&error];
+    if (!ok) {
+        NSString *message = error.localizedDescription ?: @"";
+        BOOL pending = [message containsString:@"尚未加载"];
+        if (enable && !pending) {
+            [self setMenuIconFillEnabled:NO];
+            [self syncMenuIconFill:nil];
+            [self showFailureTitle:@"无法开启补全菜单图标" error:error];
+        } else if (!enable) {
+            [self setMenuIconFillEnabled:YES];
+            [self showFailureTitle:@"无法关闭补全菜单图标" error:error];
+        }
+    }
+    [self refreshState];
+    os_log_info(WCRLog(), "menu icon fill changed enabled=%{public}d", enable ? 1 : 0);
+}
+
+- (void)toggleMessageDecrypt:(NSMenuItem *)sender {
+    BOOL enable = !WCRMenuItemChecked(sender);
+    [self setMessageDecryptEnabled:enable];
+    NSError *error = nil;
+    BOOL ok = [self syncMessageDecrypt:&error];
+    if (!ok) {
+        NSString *message = error.localizedDescription ?: @"";
+        BOOL pending = [message containsString:@"尚未加载"];
+        if (enable && !pending) {
+            [self setMessageDecryptEnabled:NO];
+            [self syncMessageDecrypt:nil];
+            [self showFailureTitle:@"无法开启消息解密" error:error];
+            [self refreshState];
+            return;
+        } else if (!enable) {
+            [self setMessageDecryptEnabled:YES];
+            [self showFailureTitle:@"无法关闭消息解密" error:error];
+            [self refreshState];
+            return;
+        }
+    }
+    [self refreshState];
+    os_log_info(WCRLog(), "message decrypt changed enabled=%{public}d", enable ? 1 : 0);
+
+    if (enable) {
+        NSMenu *root = sender.menu;
+        if (root) {
+            while (root.supermenu) root = root.supermenu;
+            [root cancelTracking];
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSAlert *alert = [[NSAlert alloc] init];
+            alert.alertStyle = NSAlertStyleInformational;
+            alert.messageText = @"已启用消息解密";
+            alert.informativeText =
+                @"可以解密 WCRefine 手机版的普通加密文件与消息（文字、图片、视频、文件）。\n\n"
+                @"使用方式：\n"
+                @"• 聊天中右键点击加密文字或已下载的加密文件，选择「解密」\n"
+                @"• 或在「启用消息解密 → 解密本地文件…」中直接选取本地加密文件\n\n"
+                @"注：指定用户加密与密码加密仅支持在手机端解密。";
+            [alert addButtonWithTitle:@"好"];
+            [alert runModal];
+        });
+    }
+}
+
+- (void)decryptLocalFile:(id)sender {
+    (void)sender;
+    WCRMessageDecryptPresentOpenFilePanel();
+}
+
+- (void)decryptClipboardText:(id)sender {
+    (void)sender;
+    WCRMessageDecryptPresentClipboardText();
+}
+
 - (void)toggleMultiSelectLimit:(NSMenuItem *)sender {
     BOOL enable = !WCRMenuItemChecked(sender);
     [self setMultiSelectLimitEnabled:enable];
@@ -2770,6 +3111,48 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     }
     [self refreshState];
     os_log_info(WCRLog(), "forward limit changed enabled=%{public}d", enable ? 1 : 0);
+}
+
+- (void)toggleAutoMerge:(NSMenuItem *)sender {
+    BOOL enable = !WCRMenuItemChecked(sender);
+    [self setAutoMergeEnabled:enable];
+    NSError *error = nil;
+    BOOL ok = [self syncAutoMerge:&error];
+    if (!ok) {
+        NSString *message = error.localizedDescription ?: @"";
+        BOOL pending = [message containsString:@"尚未加载"];
+        if (enable && !pending) {
+            [self setAutoMergeEnabled:NO];
+            [self syncAutoMerge:nil];
+            [self showFailureTitle:@"无法开启自动勾选合并" error:error];
+        } else if (!enable) {
+            [self setAutoMergeEnabled:YES];
+            [self showFailureTitle:@"无法关闭自动勾选合并" error:error];
+        }
+    }
+    [self refreshState];
+    os_log_info(WCRLog(), "auto merge changed enabled=%{public}d", enable ? 1 : 0);
+}
+
+- (void)toggleIDSearch:(NSMenuItem *)sender {
+    BOOL enable = !WCRMenuItemChecked(sender);
+    [self setIDSearchEnabled:enable];
+    NSError *error = nil;
+    BOOL ok = [self syncIDSearch:&error];
+    if (!ok) {
+        NSString *message = error.localizedDescription ?: @"";
+        BOOL pending = [message containsString:@"尚未加载"];
+        if (enable && !pending) {
+            [self setIDSearchEnabled:NO];
+            [self syncIDSearch:nil];
+            [self showFailureTitle:@"无法开启原始 ID 搜索" error:error];
+        } else if (!enable) {
+            [self setIDSearchEnabled:YES];
+            [self showFailureTitle:@"无法关闭原始 ID 搜索" error:error];
+        }
+    }
+    [self refreshState];
+    os_log_info(WCRLog(), "id search changed enabled=%{public}d", enable ? 1 : 0);
 }
 
 - (void)toggleMessageFold:(NSMenuItem *)sender {
@@ -3221,6 +3604,17 @@ static BOOL WCRApplyStartupMode(NSError **error) {
             os_log_error(WCRLog(), "brand search dump guard failed: %{public}@", message);
         }
     }
+    // 搜索聊天记录里的语音条在转写视图还没建好时会空指针闪退。字节对不上就不写。
+    // wechat.dylib 还没映射时下一次启动重试再装，不当成失败。
+    NSError *voiceGuardError = nil;
+    if (!WCRInstallVoiceTextViewNullGuard(&voiceGuardError)) {
+        NSString *message = voiceGuardError.localizedDescription ?: @"";
+        if ([message containsString:@"尚未加载"]) {
+            os_log_debug(WCRLog(), "voice text view null guard pending: %{public}@", message);
+        } else {
+            os_log_error(WCRLog(), "voice text view null guard failed: %{public}@", message);
+        }
+    }
     [gMenuController syncMessageCapture:nil];
     // 头像圆角开着就安装绘制钩子。失败不清偏好。
     [gMenuController syncAvatarRound:nil];
@@ -3230,10 +3624,20 @@ static BOOL WCRApplyStartupMode(NSError **error) {
     [gMenuController syncVoiceAutoText:nil];
     // 消息复读默认关闭；开启后安装长按菜单 Hook。失败不清偏好。
     [gMenuController syncMessageRepeat:nil];
+    // 表情保存本地默认开启；在表情消息右键菜单中追加「保存本地」。失败不清偏好。
+    [gMenuController syncEmoticonSave:nil];
+    // 补全菜单图标默认关闭；开启后为聊天右键菜单缺失图标的条目补齐原生图标。
+    [gMenuController syncMenuIconFill:nil];
+    // 消息解密默认关闭；开启后复用消息右键菜单 Hook 追加「解密」。失败不清偏好。
+    [gMenuController syncMessageDecrypt:nil];
     // 多选突破默认关闭；开启后把 100 条上限和转发校验改掉。失败不清偏好。
     [gMenuController syncMultiSelectLimit:nil];
     // 转发突破上限默认关闭；开启后转发选择会话不再停在 9 个。失败不清偏好。
     [gMenuController syncForwardLimit:nil];
+    // 自动勾选合并默认关闭；开启后 2 张及以上图片或视频默认合并发送。失败不清偏好。
+    [gMenuController syncAutoMerge:nil];
+    // 原始 ID 搜索默认关闭；开启后搜索框支持直接搜 wxid 和群 ID。失败不清偏好。
+    [gMenuController syncIDSearch:nil];
     // 禁用消息折叠默认关闭；开启后长消息不再截成「…更多」。失败不清偏好。
     [gMenuController syncMessageFold:nil];
     // 朋友圈评论复读默认关闭；开启后安装评论菜单 Hook。失败不清偏好。
