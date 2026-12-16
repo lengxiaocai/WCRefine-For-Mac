@@ -1,4 +1,5 @@
 #import "WCRConfigStore.h"
+#import "WCRAutoReceive.h"
 
 #import "WCRContactName.h"
 
@@ -39,11 +40,17 @@ void WCRConfigStoreBumpRevision(void) {
     [defaults setInteger:revision + 1 forKey:kRevisionKey];
 }
 
+static BOOL LocalOnlyPreference(NSString *key) {
+    return [key isEqualToString:kWCRRedPacketPrivateKey] || [key isEqualToString:kWCRRedPacketGroupKey] ||
+           [key isEqualToString:kWCRTransferAccountKey];
+}
+
 static NSDictionary *Preferences(void) {
     NSDictionary *all = [[NSUserDefaults standardUserDefaults] dictionaryRepresentation];
     NSMutableDictionary *prefs = [NSMutableDictionary dictionary];
     for (NSString *key in all) {
         if (![key isKindOfClass:[NSString class]] || ![key hasPrefix:@"WCRefineMac"]) continue;
+        if (LocalOnlyPreference(key)) continue;
         id value = all[key];
         if (!PlistValue(value)) continue;
         prefs[key] = value;
@@ -202,6 +209,7 @@ BOOL WCRConfigStoreImportDocument(NSDictionary *document, NSError **error) {
         ? document[@"preferences"] : nil;
     [prefs enumerateKeysAndObjectsUsingBlock:^(NSString *key, id obj, BOOL *stop) {
         (void)stop;
+        if (LocalOnlyPreference(key)) return;
         if (obj == [NSNull null]) [defaults removeObjectForKey:key];
         else [defaults setObject:obj forKey:key];
     }];

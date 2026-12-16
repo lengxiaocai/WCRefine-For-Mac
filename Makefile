@@ -14,7 +14,7 @@ PLUGIN_SOURCES := Sources/WCRefineMac.mm Sources/WCRPatchProfiles.mm \
 	Sources/WCRVoiceForward.mm Sources/WCRVoiceAutoText.mm Sources/WCRAvatarRound.mm \
 	Sources/WCRMessageRepeat.mm Sources/WCRCommentRepeat.mm \
 	Sources/WCRMessageBlock.mm Sources/WCRMessageBlockPicker.mm \
-	Sources/WCRMessageCapture.mm Sources/WCRGroupLeaveMonitor.mm \
+	Sources/WCRMessageCapture.mm Sources/WCRGroupLeaveMonitor.mm Sources/WCRAutoReceive.mm \
 	Sources/WCRFloatingID.mm Sources/WCRScreenCapture.mm \
 	Sources/WCRAutoUpdate.mm \
 	Sources/WCRContactName.mm \
@@ -44,6 +44,8 @@ SHARE_TEMPLATE := $(BUILD_DIR)/share-template/WCRefineShare.appex
 .PHONY: all app clean check dist help share
 
 all: $(BUILD_DIR)/WCRefineMac.dylib $(BUILD_DIR)/wcrefine-check app share
+
+$(BUILD_DIR)/WCRefineMac.dylib: Sources/WCRAutoReceive.h
 
 app: $(APP_SIGNATURE)
 

@@ -11,10 +11,12 @@
 #import <libkern/OSCacheControl.h>
 
 #include <atomic>
+#include <cerrno>
 #include <cstring>
 #include <map>
 #include <mutex>
 #include <string>
+#include <unistd.h>
 
 // 消息终结器约定：x0 = 消息对象。字段偏移来自构建 profile。
 // 入口前 4 条指令可能含 B.cond / CBZ / TBZ 一类 PC 相对跳转，
@@ -27,14 +29,15 @@ constexpr size_t kMaxCapturedMessages = 8192;
 namespace {
 
 std::atomic_bool gInstalled(false);
+std::atomic_bool gCaptureActive(false);
 std::atomic_bool gCaptureContent(false);
 std::atomic<uint64_t> gCaptureGeneration(0);
 uint8_t *gEntryAddress = nullptr;
 uint8_t gSavedEntry[16] = {};
 void *gTrampoline = nullptr;
+using FinalizerFn = void (*)(void *, uint32_t);
 #if defined(__x86_64__)
 WCRX86Hook gX86Hook = {};
-using FinalizerFn = void (*)(void *, uint32_t);
 FinalizerFn gOriginalFinalizer = nullptr;
 #endif
 
@@ -52,6 +55,7 @@ uint64_t gServerIDOffset = 0;
 uint64_t gContentOffset = 0;
 
 std::atomic<WCRMessageCaptureObjectObserver> gObjectObserver{nullptr};
+std::atomic<WCRMessageCapturePostObjectObserver> gPostObjectObserver{nullptr};
 
 NSError *CaptureError(NSString *message) {
     return [NSError errorWithDomain:@"WCRefineMac.MessageCapture"
@@ -106,10 +110,25 @@ bool ReadLibcppStringAt(const void *object, std::string &out) {
 
 }  // namespace
 
+extern "C" void WCRMessageCapturePostPoint(void *object, uint32_t mode) {
+    if (!gInstalled.load(std::memory_order_acquire) ||
+        !gCaptureActive.load(std::memory_order_acquire) || !object) return;
+    try {
+        @try {
+            WCRMessageCapturePostObjectObserver observer =
+                gPostObjectObserver.load(std::memory_order_acquire);
+            if (observer) observer(object, mode);
+        } @catch (id) {
+        }
+    } catch (...) {
+    }
+}
+
 // 捕获点：由裸函数桩在保存全部寄存器后调用，x0 = 消息对象。
 // 只做防御性读取与入库，任何异常都不得传播回微信。
 extern "C" void WCRMessageCaptureCapturePoint(void *object) {
-    if (!gInstalled.load() || !object) return;
+    if (!gInstalled.load(std::memory_order_acquire) ||
+        !gCaptureActive.load(std::memory_order_acquire) || !object) return;
     try {
         @try {
             WCRMessageCaptureObjectObserver observer = gObjectObserver.load();
@@ -143,6 +162,7 @@ extern "C" void WCRMessageCaptureCapturePoint(void *object) {
             }
 
             std::lock_guard<std::mutex> lock(gMutex);
+            if (!gCaptureActive.load(std::memory_order_acquire)) return;
             if (captureContent &&
                 gCaptureGeneration.load(std::memory_order_relaxed) != generation) {
                 captureContent = false;
@@ -169,8 +189,7 @@ extern "C" void WCRMessageCaptureCapturePoint(void *object) {
     }
 }
 
-// 跳板目标地址，桩通过它进入跳板。C 链接以便裸汇编按符号引用。
-extern "C" { void *gCaptureTrampolineTarget = nullptr; }
+std::atomic<void *> gCaptureTrampolineTarget{nullptr};
 
 #if defined(__x86_64__)
 static void WCRMessageCaptureHook(void *message, uint32_t flag) {
@@ -179,8 +198,17 @@ static void WCRMessageCaptureHook(void *message, uint32_t flag) {
         ? gOriginalFinalizer
         : reinterpret_cast<FinalizerFn>(gX86Hook.trampoline);
     if (original) original(message, flag);
+    WCRMessageCapturePostPoint(message, flag);
 }
 #else
+extern "C" __attribute__((used, noinline, visibility("hidden"))) void WCRMessageCaptureArmHook(
+    void *message, uint32_t flag) {
+    FinalizerFn original = reinterpret_cast<FinalizerFn>(
+        gCaptureTrampolineTarget.load(std::memory_order_acquire));
+    if (original) original(message, flag);
+    WCRMessageCapturePostPoint(message, flag);
+}
+
 // 裸函数桩：被入口补丁（ldr x16/br x16）跳入。保存 x0-x18/x29/x30 →
 // 调用捕获点（x0 原样作为参数）→ 恢复全部寄存器 → 跳到跳板执行原
 // prologue 语义。NZCV 一并保存：入口分支可能依赖调用前的标志位。
@@ -213,10 +241,9 @@ __attribute__((naked)) static void WCRCaptureStub(void) {
         "msr nzcv, x18\n"
         "ldr x18, [sp, #0xA0]\n"
         "ldp x29, x30, [sp], #0xB0\n"
-        "adrp x16, _gCaptureTrampolineTarget@PAGE\n"
-        "add x16, x16, _gCaptureTrampolineTarget@PAGEOFF\n"
-        "ldr x17, [x16]\n"
-        "br x17\n"
+        "adrp x16, _WCRMessageCaptureArmHook@PAGE\n"
+        "add x16, x16, _WCRMessageCaptureArmHook@PAGEOFF\n"
+        "br x16\n"
     );
 }
 #endif
@@ -268,6 +295,13 @@ bool IsPcRelativeNonBranch(uint32_t insn) {
     return (insn & 0x3B000000u) == 0x18000000u;            // LDR literal
 }
 
+bool IsIndirectBranchOrCall(uint32_t insn) {
+    if ((insn & 0xFC000000u) == 0x94000000u) return true;
+    const uint32_t masked = insn & 0xFFFFFC1Fu;
+    return masked == 0xD61F0000u || masked == 0xD63F0000u ||
+        masked == 0xD65F0000u;
+}
+
 int64_t SignExtend(uint64_t value, int bits) {
     const uint64_t sign = 1ULL << (bits - 1);
     return static_cast<int64_t>((value ^ sign) - sign);
@@ -315,7 +349,7 @@ BOOL BuildTrampoline(uint64_t entryAddress,
         int immBits = 0;
         BranchKind kind = BranchKindOf(insn, &immBits);
         if (kind == BranchKind::None) {
-            if (IsPcRelativeNonBranch(insn)) {
+            if (IsIndirectBranchOrCall(insn) || IsPcRelativeNonBranch(insn)) {
                 if (error) *error = CaptureError(@"消息终结器序言含 PC 相对非跳转指令，拒绝安装");
                 return NO;
             }
@@ -330,14 +364,18 @@ BOOL BuildTrampoline(uint64_t entryAddress,
         const uint64_t imm = (insn >> 5) &
             (immBits == 26 ? 0x03FFFFFFULL : (immBits == 14 ? 0x3FFFULL : 0x7FFFFULL));
         branchTarget = entryAddress + slot + static_cast<uint64_t>(SignExtend(imm, immBits) * 4);
+        if (branchTarget >= entryAddress && branchTarget < entryAddress + 16) {
+            if (error) *error = CaptureError(@"消息终结器序言分支落入入口补丁区，拒绝安装");
+            return NO;
+        }
         Put32(t, slot, ReencodeBranch(insn, kind, static_cast<int64_t>(0x20 - slot)));
     }
     if (profile->messageFinalizerContinuation < profile->messageFinalizerAddress) {
         if (error) *error = CaptureError(@"消息终结器续点在入口之前");
         return NO;
     }
-    // 入口补丁覆盖 16 字节。续点若落在这段里面（旧构建把 b.eq 自己的地址
-    // 记成续点，入口 +0xC），条件不成立时要落到补丁之后，不能跳回补丁中间。
+    // 跳板搬运入口前 4 条指令。续点若落在这 16 字节里面，条件不成立时要落到
+    // 跳板已经执行完的指令之后，不能回到其中间。
     uint64_t resumeDelta =
         profile->messageFinalizerContinuation - profile->messageFinalizerAddress;
     if (resumeDelta > 64) {
@@ -353,6 +391,80 @@ BOOL BuildTrampoline(uint64_t entryAddress,
     Put64(t, 0x28, branchTarget);
     sys_icache_invalidate(t, kTrampBytes);
     return YES;
+}
+
+bool Rel26InRange(uintptr_t from, uintptr_t to) {
+    const int64_t delta = static_cast<int64_t>(to) - static_cast<int64_t>(from);
+    return (delta & 3) == 0 && delta >= -(1LL << 27) && delta <= (1LL << 27) - 4;
+}
+
+void *AllocateNearbyPage(uintptr_t target, size_t page) {
+    const uintptr_t window = 0x07f00000ULL;
+    const uintptr_t start = target > window ? target - window : 0;
+    const uintptr_t limit = target + window;
+    mach_vm_address_t address = start;
+
+    auto tryHint = [&](uintptr_t hint) -> void * {
+        if (hint < start || hint >= limit) return nullptr;
+        void *mapped = mmap(reinterpret_cast<void *>(hint), page,
+                            PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (mapped == MAP_FAILED) return nullptr;
+        if (Rel26InRange(target, reinterpret_cast<uintptr_t>(mapped))) return mapped;
+        munmap(mapped, page);
+        return nullptr;
+    };
+
+    while (address < limit) {
+        mach_vm_address_t region = address;
+        mach_vm_size_t regionSize = 0;
+        vm_region_basic_info_data_64_t info = {};
+        mach_msg_type_number_t infoCount = VM_REGION_BASIC_INFO_COUNT_64;
+        mach_port_t objectName = MACH_PORT_NULL;
+        kern_return_t result = mach_vm_region(mach_task_self(), &region, &regionSize,
+                                              VM_REGION_BASIC_INFO_64,
+                                              reinterpret_cast<vm_region_info_t>(&info),
+                                              &infoCount, &objectName);
+        if (objectName != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), objectName);
+        uintptr_t gapEnd = result == KERN_SUCCESS ? static_cast<uintptr_t>(region) : limit;
+        if (gapEnd > limit) gapEnd = limit;
+        if (gapEnd > address && gapEnd - address >= page) {
+            uintptr_t aligned = (address + page - 1) & ~(static_cast<uintptr_t>(page) - 1);
+            uintptr_t last = (gapEnd - page) & ~(static_cast<uintptr_t>(page) - 1);
+            if (aligned <= last) {
+                uintptr_t desired = target & ~(static_cast<uintptr_t>(page) - 1);
+                if (desired < aligned) desired = aligned;
+                if (desired > last) desired = last;
+                if (void *mapped = tryHint(desired)) return mapped;
+            }
+        }
+        if (result != KERN_SUCCESS) break;
+        uintptr_t next = static_cast<uintptr_t>(region + regionSize);
+        if (next <= address) break;
+        address = next;
+    }
+    return nullptr;
+}
+
+void *CreateBranchStub(uintptr_t entry, NSError **error) {
+    const size_t page = static_cast<size_t>(getpagesize());
+    void *memory = AllocateNearbyPage(entry, page);
+    if (!memory) {
+        if (error) *error = CaptureError(@"无法在消息终结器附近分配分支桩");
+        return nullptr;
+    }
+    uint8_t *stub = static_cast<uint8_t *>(memory);
+    Put32(stub, 0, 0x58000050u);
+    Put32(stub, 4, 0xD61F0200u);
+    Put64(stub, 8, reinterpret_cast<uint64_t>(&WCRCaptureStub));
+    sys_icache_invalidate(stub, 16);
+    if (mprotect(memory, page, PROT_READ | PROT_EXEC) != 0) {
+        int savedErrno = errno;
+        munmap(memory, page);
+        if (error) *error = CaptureError([NSString stringWithFormat:
+            @"无法设置分支桩权限: %s", strerror(savedErrno)]);
+        return nullptr;
+    }
+    return memory;
 }
 #endif
 
@@ -443,25 +555,36 @@ BOOL WCRMessageCaptureInstall(const WCRPatchProfile *profile, NSError **error) {
         return NO;
     }
 
-    uint8_t patch[16] = {};
-    Put32(patch, 0, kLdrX17Pc8);
-    Put32(patch, 4, kBrX17);
-    uint64_t stubAddress = reinterpret_cast<uint64_t>(&WCRCaptureStub);
-    memcpy(patch + 8, &stubAddress, sizeof(stubAddress));
-
+    void *previousTrampoline = gCaptureTrampolineTarget.load(std::memory_order_acquire);
     memcpy(gSavedEntry, entry, sizeof(gSavedEntry));
+    void *branchPage = CreateBranchStub(reinterpret_cast<uintptr_t>(entry), error);
+    if (!branchPage) {
+        if (previousTrampoline == nullptr) munmap(trampoline, kTrampBytes);
+        return NO;
+    }
+    const uintptr_t stubAddress = reinterpret_cast<uintptr_t>(branchPage);
+    const int64_t branchDelta =
+        static_cast<int64_t>(stubAddress) - static_cast<int64_t>(reinterpret_cast<uintptr_t>(entry));
+    if (!Rel26InRange(reinterpret_cast<uintptr_t>(entry), stubAddress)) {
+        munmap(branchPage, static_cast<size_t>(getpagesize()));
+        if (previousTrampoline == nullptr) munmap(trampoline, kTrampBytes);
+        if (error) *error = CaptureError(@"分支桩不在入口可达范围内");
+        return NO;
+    }
+    const uint32_t branchInstruction =
+        0x14000000u | (static_cast<uint32_t>(branchDelta >> 2) & 0x03FFFFFFu);
     gEntryAddress = entry;
     // 桩在恢复寄存器后会读取这个指针。发布之后不能再 munmap，
     // 入口字节改回去时，已经进桩的线程仍会跳进来。
-    void *previousTrampoline = gCaptureTrampolineTarget;
     gTrampoline = trampoline;
-    gCaptureTrampolineTarget = trampoline;
+    gCaptureTrampolineTarget.store(trampoline, std::memory_order_release);
 
-    if (!WCRPatchCodeBytes(entry, patch, sizeof(patch), error)) {
+    if (!WCRPatchCodeBytes(entry, &branchInstruction, sizeof(branchInstruction), error)) {
         gEntryAddress = nullptr;
         gTrampoline = previousTrampoline;
-        gCaptureTrampolineTarget = previousTrampoline;
+        gCaptureTrampolineTarget.store(previousTrampoline, std::memory_order_release);
         if (previousTrampoline == nullptr) munmap(trampoline, kTrampBytes);
+        munmap(branchPage, static_cast<size_t>(getpagesize()));
         return NO;
     }
 
@@ -480,16 +603,17 @@ BOOL WCRMessageCaptureUninstall(NSError **error) {
     if (!WCRX86HookUninstall(&gX86Hook, error)) return NO;
     gInstalled.store(false);
     gEntryAddress = nullptr;
-    WCRMessageCaptureSetContentCaptureEnabled(NO);
+    WCRMessageCaptureSetCaptureActive(NO);
     return YES;
 #else
-    if (gEntryAddress && !WCRPatchCodeBytes(gEntryAddress, gSavedEntry, sizeof(gSavedEntry), error)) {
+    if (gEntryAddress &&
+        !WCRPatchCodeBytes(gEntryAddress, gSavedEntry, sizeof(uint32_t), error)) {
         return NO;
     }
     // 入口已恢复。跳板留在原处：桩里还没读指针的线程仍要能跳回去。
     gInstalled.store(false);
     gEntryAddress = nullptr;
-    WCRMessageCaptureSetContentCaptureEnabled(NO);
+    WCRMessageCaptureSetCaptureActive(NO);
     return YES;
 #endif
 }
@@ -502,6 +626,10 @@ void WCRMessageCaptureSetObjectObserver(WCRMessageCaptureObjectObserver observer
     gObjectObserver.store(observer);
 }
 
+void WCRMessageCaptureSetPostObjectObserver(WCRMessageCapturePostObjectObserver observer) {
+    gPostObjectObserver.store(observer, std::memory_order_release);
+}
+
 void WCRMessageCaptureSetContentCaptureEnabled(BOOL enabled) {
     if (enabled == YES) {
         gCaptureContent.store(true, std::memory_order_relaxed);
@@ -511,6 +639,16 @@ void WCRMessageCaptureSetContentCaptureEnabled(BOOL enabled) {
     gCaptureGeneration.fetch_add(1, std::memory_order_relaxed);
     std::lock_guard<std::mutex> lock(gMutex);
     gCaptured.clear();
+}
+
+void WCRMessageCaptureSetCaptureActive(BOOL active) {
+    gCaptureActive.store(active == YES, std::memory_order_release);
+    if (active != YES) {
+        gCaptureContent.store(false, std::memory_order_relaxed);
+        gCaptureGeneration.fetch_add(1, std::memory_order_relaxed);
+        std::lock_guard<std::mutex> lock(gMutex);
+        gCaptured.clear();
+    }
 }
 
 NSString *WCRMessageCaptureContent(uint64_t serverID) {

@@ -11,6 +11,9 @@ from message objects inside the running WeChat process:
 - message type and server message ID;
 - sender, recipient and group identifiers;
 - message text for the memory-only recall-content cache;
+- incoming message text inspected by the optional automatic red-packet and
+  transfer-receipt features;
+- recent transfer IDs and amounts for the default-off automatic receipt flow;
 - message timestamps;
 - names already visible in the message or entered by the user;
 - sender, recipient and message text used to decide whether a message block applies;
@@ -23,8 +26,14 @@ The plugin does not read `contact.db` or message databases directly.
 Recall text is held in process memory only while content capture is enabled or
 needed by the recall-notification workflow. It is capped, replaced by newer
 messages and cleared when capture is disabled or the module is uninstalled.
-Recent original-ID sessions are also memory-only. They are lost when the
-enhanced WeChat process exits.
+Recent original-ID sessions and automatic receipt IDs are also memory-only.
+They are lost when the enhanced WeChat process exits; automatic receipt keeps
+at most 1024 unique IDs per enabled session, and transfer amounts are discarded when an attempt
+finishes.
+
+When enabled, automatic receipt calls WeChat's own native red-packet and
+transfer services inside the WeChat process. The plugin does not contact
+Tencent servers directly and does not store passwords or verification codes.
 
 ## Local persistent data
 
@@ -32,6 +41,8 @@ The plugin uses the enhanced copy's own WeChat container for:
 
 - `NSUserDefaults` preferences such as feature toggles, templates, target
   sessions, blocked-session IDs, blocked message types and pet appearance;
+- a one-way SHA-256 digest of the WeChat account ID to bind automatic transfer
+  receipt to the account that enabled it;
 - a contact-name cache:
   `Library/Application Support/WCRefine/contact-names.plist`;
 - up to eight configuration backups under

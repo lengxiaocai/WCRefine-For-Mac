@@ -18,6 +18,7 @@
 #import "WCRCommentRepeat.h"
 #import "WCRMessageBlock.h"
 #import "WCRMessageCapture.h"
+#import "WCRAutoReceive.h"
 #import "WCRGroupLeaveMonitor.h"
 #import "WCRScreenCapture.h"
 #import "WCRAutoUpdate.h"
@@ -87,6 +88,10 @@ static void WCRMessageCaptureDispatch(const void *object) {
     WCRRecallNotifyObserveWrap(object);
 }
 
+static void WCRMessageCapturePostDispatch(const void *object, uint32_t mode) {
+    WCRAutoReceiveObserveFinalizedObject(object, mode);
+}
+
 static NSString *WCRRecallNotifyTargetLabel(void) {
     NSString *target = WCRRecallNotifyTargetSession();
     if (target.length == 0) return @"给自己";
@@ -130,6 +135,13 @@ static NSString *WCRRecallNotifyTargetLabel(void) {
 @property(nonatomic, strong) NSMenuItem *idSearchItem;
 @property(nonatomic, strong) NSMenuItem *messageFoldItem;
 @property(nonatomic, strong) NSMenuItem *commentRepeatItem;
+@property(nonatomic, strong) NSMenuItem *redPacketParentItem;
+@property(nonatomic, strong) NSMenuItem *redPacketPrivateItem;
+@property(nonatomic, strong) NSMenuItem *redPacketGroupItem;
+@property(nonatomic, strong) NSMenuItem *redPacketStatusItem;
+@property(nonatomic, strong) NSMenuItem *transferParentItem;
+@property(nonatomic, strong) NSMenuItem *transferItem;
+@property(nonatomic, strong) NSMenuItem *transferStatusItem;
 @property(nonatomic, strong) NSMenuItem *messageBlockItem;
 @property(nonatomic, strong) NSMenuItem *messageBlockParentItem;
 @property(nonatomic, strong) NSMenuItem *messageBlockPickerItem;
@@ -926,6 +938,15 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     NSError *leaveError = nil;
     const WCRPatchProfile *profile = WCRCurrentProcessProfile(&profileError);
 
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    BOOL privatePackets = [defaults boolForKey:kWCRRedPacketPrivateKey];
+    BOOL groupPackets = [defaults boolForKey:kWCRRedPacketGroupKey];
+    NSData *transferAccount = [defaults dataForKey:kWCRTransferAccountKey];
+    BOOL transferRequested = transferAccount.length && WCRTransferReceiveSupportsProfile(profile);
+    BOOL receiveRequested = (privatePackets || groupPackets || transferRequested) &&
+                            WCRAutoReceiveSupportsProfile(profile);
+    if (!receiveRequested) WCRAutoReceiveConfigure(nullptr, NO, NO, nil, nil);
+
     if (groupLeaveRequested) {
         if (WCRGroupLeaveMonitorInstall(profile, &leaveError)) {
             groupLeaveActive = YES;
@@ -964,14 +985,11 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
         WCRRecallNotifyReleaseHeldMessages();
     }
     WCRMessageCaptureSetContentCaptureEnabled(tipNeedsCapture);
+    BOOL captureNeeded = receiveRequested || groupLeaveActive || tipNeedsCapture ||
+                         originalIDNeedsCapture || notifyNeedsCapture;
     BOOL captureReady = YES;
-    if (!groupLeaveActive && !tipNeedsCapture && !originalIDNeedsCapture &&
-        !notifyNeedsCapture) {
-        NSError *uninstallError = nil;
-        if (!WCRMessageCaptureUninstall(&uninstallError)) {
-            if (error) *error = uninstallError;
-            captureReady = NO;
-        }
+    if (!captureNeeded) {
+        WCRMessageCaptureSetCaptureActive(NO);
     } else if (WCRMessageCaptureIsInstalled()) {
         captureReady = YES;
     } else if (!profile) {
@@ -979,6 +997,9 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
         captureReady = NO;
     } else {
         captureReady = WCRMessageCaptureInstall(profile, error);
+    }
+    if (captureNeeded) {
+        WCRMessageCaptureSetCaptureActive(captureReady ? YES : NO);
     }
 
     // 当前窗口置顶：270135 的 OnSelectedSession。原始 ID 和消息屏蔽都需要
@@ -1003,6 +1024,20 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
             }
         } else {
             os_log_info(WCRLog(), "session select hook installed");
+        }
+    }
+
+    if (receiveRequested) {
+        BOOL ready = WCRMessageCaptureIsInstalled();
+        if (!ready ||
+            !WCRAutoReceiveConfigure(profile, privatePackets, groupPackets,
+                                     transferRequested ? transferAccount : nil, error)) {
+            WCRAutoReceiveConfigure(nullptr, NO, NO, nil, nil);
+            if (!groupLeaveActive && !tipNeedsCapture && !originalIDNeedsCapture &&
+                !notifyNeedsCapture) {
+                WCRMessageCaptureSetCaptureActive(NO);
+            }
+            return NO;
         }
     }
 
@@ -1675,6 +1710,36 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
                                                         action:@selector(toggleCommentRepeat:)
                                                           menu:submenu];
 
+    NSMenu *packetMenu = [[NSMenu alloc] initWithTitle:@"自动领取红包"];
+    packetMenu.delegate = self;
+    packetMenu.autoenablesItems = NO;
+    self.redPacketPrivateItem = [self persistentMenuItemWithTitle:@"私聊红包"
+                                                           action:@selector(toggleAutoReceive:)
+                                                             menu:packetMenu];
+    self.redPacketGroupItem = [self persistentMenuItemWithTitle:@"群聊红包"
+                                                         action:@selector(toggleAutoReceive:)
+                                                           menu:packetMenu];
+    [packetMenu addItem:[NSMenuItem separatorItem]];
+    [packetMenu addItemWithTitle:@"后台处理新到私聊与群聊红包" action:nil keyEquivalent:@""].enabled = NO;
+    self.redPacketStatusItem = [packetMenu addItemWithTitle:@"" action:nil keyEquivalent:@""];
+    self.redPacketStatusItem.enabled = NO;
+    self.redPacketParentItem = [submenu addItemWithTitle:packetMenu.title action:nil keyEquivalent:@""];
+    self.redPacketParentItem.submenu = packetMenu;
+
+    NSMenu *transferMenu = [[NSMenu alloc] initWithTitle:@"自动接收转账"];
+    transferMenu.delegate = self;
+    transferMenu.autoenablesItems = NO;
+    self.transferItem = [self persistentMenuItemWithTitle:transferMenu.title
+                                                   action:@selector(toggleAutoReceive:)
+                                                     menu:transferMenu];
+    [transferMenu addItem:[NSMenuItem separatorItem]];
+    [transferMenu addItemWithTitle:@"后台接收当前账号的新私聊转账"
+                            action:nil keyEquivalent:@""].enabled = NO;
+    self.transferStatusItem = [transferMenu addItemWithTitle:@"" action:nil keyEquivalent:@""];
+    self.transferStatusItem.enabled = NO;
+    self.transferParentItem = [submenu addItemWithTitle:transferMenu.title action:nil keyEquivalent:@""];
+    self.transferParentItem.submenu = transferMenu;
+
     // 消息屏蔽：Mac 没有资料页注入点。用最近会话多选联系人和群，
     // 再按手机版的消息类型决定丢哪些。当前会话只是快捷入口。
     NSMenu *messageBlockMenu = [[NSMenu alloc] initWithTitle:@"启用消息屏蔽"];
@@ -2193,6 +2258,37 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     os_log_info(WCRLog(), "auto-update block changed enabled=%{public}d", enable ? 1 : 0);
 }
 
+- (void)toggleAutoReceive:(NSMenuItem *)sender {
+    BOOL transfer = sender == self.transferItem;
+    NSString *key = transfer ? kWCRTransferAccountKey :
+        sender == self.redPacketGroupItem ? kWCRRedPacketGroupKey : kWCRRedPacketPrivateKey;
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    id previous = [defaults objectForKey:key];
+    BOOL enable = transfer ? ![defaults dataForKey:key].length : ![defaults boolForKey:key];
+    const WCRPatchProfile *profile = WCRCurrentProcessProfile(nil);
+    if (enable && !(transfer ? WCRTransferReceiveSupportsProfile(profile)
+                             : WCRAutoReceiveSupportsProfile(profile))) return;
+    if (enable) {
+        id value = transfer ? (id)WCRTransferAccountToken() : @YES;
+        if (!value) {
+            [self showFailureTitle:@"暂时无法识别登录账号" error:[NSError errorWithDomain:@"WCRefineMac"
+                code:1 userInfo:@{NSLocalizedDescriptionKey: @"请先登录微信，待识别到本人账号后再开启。"}]];
+            return;
+        }
+        [defaults setObject:value forKey:key];
+    } else {
+        [defaults removeObjectForKey:key];
+    }
+    NSError *error = nil;
+    if (![self syncMessageCapture:&error] && enable) {
+        if (previous) [defaults setObject:previous forKey:key];
+        else [defaults removeObjectForKey:key];
+        [self syncMessageCapture:nil];
+        [self showFailureTitle:transfer ? @"无法开启自动接收转账" : @"无法开启自动领取红包" error:error];
+    }
+    [self refreshState];
+}
+
 - (void)toggleGroupLeave:(NSMenuItem *)sender {
     BOOL enable = !WCRMenuItemChecked(sender);
     [self setGroupLeaveEnabled:enable];
@@ -2468,6 +2564,27 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     self.commentRepeatItem.state = (supportsCommentRepeat && [self commentRepeatEnabled])
         ? NSControlStateValueOn : NSControlStateValueOff;
     self.commentRepeatItem.enabled = supportsCommentRepeat;
+
+    BOOL receiveSupported = WCRAutoReceiveSupportsProfile(statusProfile);
+    NSUserDefaults *receiveDefaults = [NSUserDefaults standardUserDefaults];
+    BOOL privatePackets = [receiveDefaults boolForKey:kWCRRedPacketPrivateKey];
+    BOOL groupPackets = [receiveDefaults boolForKey:kWCRRedPacketGroupKey];
+    self.redPacketPrivateItem.state = privatePackets ? NSControlStateValueOn : NSControlStateValueOff;
+    self.redPacketGroupItem.state = groupPackets ? NSControlStateValueOn : NSControlStateValueOff;
+    self.redPacketPrivateItem.enabled = receiveSupported || privatePackets;
+    self.redPacketGroupItem.enabled = receiveSupported || groupPackets;
+    self.redPacketParentItem.state = (privatePackets || groupPackets) ? NSControlStateValueOn : NSControlStateValueOff;
+    self.redPacketParentItem.enabled = receiveSupported || privatePackets || groupPackets;
+    self.redPacketStatusItem.title = !receiveSupported ? @"当前构建不支持自动领取"
+        : !(privatePackets || groupPackets) ? @"自动领取已关闭"
+        : WCRAutoReceiveStatus(NO);
+    BOOL transfers = [receiveDefaults dataForKey:kWCRTransferAccountKey].length != 0;
+    self.transferItem.state = transfers ? NSControlStateValueOn : NSControlStateValueOff;
+    self.transferParentItem.state = self.transferItem.state;
+    BOOL transferSupported = WCRTransferReceiveSupportsProfile(statusProfile);
+    self.transferItem.enabled = self.transferParentItem.enabled = transferSupported || transfers;
+    self.transferStatusItem.title = !transferSupported ? @"当前构建不支持自动收款"
+        : !transfers ? @"自动接收已关闭" : WCRAutoReceiveStatus(YES);
 
     BOOL supportsMessageBlock = [self currentProfileSupportsMessageBlock];
     BOOL messageBlockOn = [self messageBlockEnabled];
@@ -3796,6 +3913,7 @@ __attribute__((constructor)) static void WCRefineMacInitialize(void) {
             // 原始 ID 记录与退群监控都挂在消息捕获点上（分发器转发）；
             // hook 未安装时观察者不会被调用。
             WCRMessageCaptureSetObjectObserver(WCRMessageCaptureDispatch);
+            WCRMessageCaptureSetPostObjectObserver(WCRMessageCapturePostDispatch);
             if ([gMenuController originalIDEnabled] && [gMenuController floatingIDEnabled] &&
                 [gMenuController currentProfileSupportsOriginalID]) {
                 WCRFloatingIDSetEnabled(YES);
