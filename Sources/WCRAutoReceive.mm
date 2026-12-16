@@ -199,6 +199,7 @@ std::mutex gTransferAccountMutex;
 NSData *gTransferAccount;
 NSString *gPacketStatus;
 NSString *gTransferStatus;
+NSString *gInitFailure;
 NSMutableOrderedSet<NSString *> *gSeen;
 std::deque<std::shared_ptr<struct Attempt>> gPending;
 std::shared_ptr<struct Attempt> gCurrent;
@@ -430,7 +431,8 @@ bool FindWeChatImage(ImageInfo &image) {
         const size_t suffixLength = std::strlen(suffix);
         if (length < suffixLength ||
             std::strcmp(name + length - suffixLength, suffix) != 0) continue;
-        const auto *header = _dyld_get_image_header(index);
+        const auto *header =
+            reinterpret_cast<const mach_header_64 *>(_dyld_get_image_header(index));
         if (!header || header->magic != MH_MAGIC_64) continue;
         image.slide = static_cast<uintptr_t>(_dyld_get_image_vmaddr_slide(index));
         const uint8_t *cursor = reinterpret_cast<const uint8_t *>(header + 1);
@@ -1560,7 +1562,11 @@ BOOL WCRAutoReceiveConfigure(const WCRPatchProfile *profile, BOOL privatePackets
         StartAccountMonitor();
         return YES;
     }
-    if (!PrepareRuntime(profile->buildVersion, profile, error)) return NO;
+    if (!PrepareRuntime(profile->buildVersion, profile, error)) {
+        gInitFailure = error && *error ? [*error localizedDescription] : nil;
+        return NO;
+    }
+    gInitFailure = nil;
     gGeneration.fetch_add(1, std::memory_order_acq_rel);
     CancelCurrentPacket("自动处理配置已更新");
     CancelPendingTransfers();
@@ -1586,7 +1592,7 @@ BOOL WCRAutoReceiveConfigure(const WCRPatchProfile *profile, BOOL privatePackets
 
 NSString *WCRAutoReceiveStatus(BOOL transfer) {
     const NativeProfile *profile = ActiveNativeProfile();
-    if (!profile) return @"正在等待原生收款接口就绪";
+    if (!profile) return gInitFailure ?: @"正在等待原生收款接口就绪";
     if (!transfer) {
         if (!gPrivateChats.load() && !gGroupChats.load()) return @"自动领取已关闭";
         return gPacketStatus ?: @"等待后台新红包";
