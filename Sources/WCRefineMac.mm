@@ -1733,7 +1733,7 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
                                                    action:@selector(toggleAutoReceive:)
                                                      menu:transferMenu];
     [transferMenu addItem:[NSMenuItem separatorItem]];
-    [transferMenu addItemWithTitle:@"后台接收当前账号的新私聊转账"
+    [transferMenu addItemWithTitle:@"后台接收当前账号的新转账"
                             action:nil keyEquivalent:@""].enabled = NO;
     self.transferStatusItem = [transferMenu addItemWithTitle:@"" action:nil keyEquivalent:@""];
     self.transferStatusItem.enabled = NO;

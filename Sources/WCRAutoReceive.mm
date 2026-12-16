@@ -776,14 +776,15 @@ bool ParseRedPacketURL(NSString *urlString, std::string &sendID) {
 }
 
 BOOL ParseTransfer(NSXMLElement *packet, const MessageSnapshot &snapshot,
-                   NSString *account, NSString *session, Receipt &receipt) {
+                   NSString *account, NSString *session, NSString *payerName,
+                   Receipt &receipt) {
     if ([packet elementsForName:@"newaa"].count ||
         ![Field(packet, @"paysubtype") isEqualToString:@"1"]) return NO;
     NSXMLElement *receiver = SingleChild(packet, @"receiver_username");
     NSXMLElement *payer = SingleChild(packet, @"payer_username");
     if (!receiver || !payer ||
         ![Field(packet, @"receiver_username") isEqualToString:account] ||
-        ![Field(packet, @"payer_username") isEqualToString:session]) return NO;
+        ![Field(packet, @"payer_username") isEqualToString:payerName]) return NO;
     NSString *identifier = Field(packet, @"transferid");
     if (!Digits(identifier, 10, 64) || [identifier hasPrefix:@"0"]) return NO;
     NSXMLElement *invalid = SingleChild(packet, @"invalidtime");
@@ -805,7 +806,7 @@ BOOL ParseTransfer(NSXMLElement *packet, const MessageSnapshot &snapshot,
     receipt.kind = ReceiptKind::Transfer;
     receipt.account = [account UTF8String] ?: "";
     receipt.session = [session UTF8String] ?: "";
-    receipt.sender = receipt.session;
+    receipt.sender = [payerName UTF8String] ?: "";
     receipt.transferID = [identifier UTF8String] ?: "";
     receipt.invalidTime = static_cast<int32_t>(expiry.longLongValue);
     receipt.expiresAt = expiry.longLongValue;
@@ -834,38 +835,48 @@ BOOL ParseReceipt(const MessageSnapshot &snapshot, NSString *account,
         [content containsString:@"<!DOCTYPE"] || [content containsString:@"<!ENTITY"] ||
         [content containsString:@"<refermsg"]) return NO;
     NSRange prefix = [content rangeOfString:@":\n"];
+    NSRange firstAngle = [content rangeOfString:@"<"];
+    BOOL hasPrefix = prefix.location != NSNotFound && prefix.location < 128 &&
+        (firstAngle.location == NSNotFound || prefix.location < firstAngle.location);
     NSString *actualSender = group ? nil : session;
-    if (group) {
-        if (prefix.location != NSNotFound && prefix.location < 128 &&
-            ![content hasPrefix:@"<"]) {
-            actualSender = [content substringToIndex:prefix.location];
-            content = [content substringFromIndex:NSMaxRange(prefix)];
-            if ([messageSender length] && ![actualSender isEqualToString:messageSender]) {
-                return NO;
-            }
-        } else {
-            actualSender = messageSender;
+    if (hasPrefix) {
+        actualSender = Trim([content substringToIndex:prefix.location]);
+        content = [content substringFromIndex:NSMaxRange(prefix)];
+        if (!actualSender.length || [actualSender isEqualToString:account] ||
+            ([messageSender length] && ![actualSender isEqualToString:messageSender]) ||
+            (!group && ![actualSender isEqualToString:session])) {
+            return NO;
         }
-        if (!actualSender.length || [actualSender isEqualToString:account]) return NO;
+    } else if (group) {
+        actualSender = messageSender;
+    }
+    if (!actualSender.length || [actualSender isEqualToString:account]) {
+        return NO;
     }
     NSError *error = nil;
     NSXMLDocument *document = [[NSXMLDocument alloc] initWithXMLString:Trim(content)
         options:NSXMLNodeLoadExternalEntitiesNever error:&error];
     if (error || !document || document.DTD) return NO;
     NSXMLElement *root = document.rootElement;
-    NSXMLElement *fromElement = SingleChild(root, @"fromusername");
-    NSXMLElement *toElement = SingleChild(root, @"tousername");
-    if (![root.name isEqualToString:@"msg"] || !fromElement || !toElement ||
-        ![Field(root, @"tousername") isEqualToString:account]) return NO;
-    NSString *xmlSender = Field(root, @"fromusername");
-    if (!group) {
-        if (![xmlSender isEqualToString:session]) return NO;
-    } else if (![xmlSender isEqualToString:actualSender] &&
-               ![xmlSender isEqualToString:session]) {
+    if (![root.name isEqualToString:@"msg"]) return NO;
+    NSArray<NSXMLElement *> *fromElements = [root elementsForName:@"fromusername"];
+    NSArray<NSXMLElement *> *toElements = [root elementsForName:@"tousername"];
+    if (fromElements.count > 1 || toElements.count > 1) return NO;
+    if (toElements.count == 1 && ![Field(root, @"tousername") isEqualToString:account]) {
         return NO;
     }
+    if (fromElements.count == 1) {
+        NSString *xmlSender = Field(root, @"fromusername");
+        if (!xmlSender.length) return NO;
+        if (!group) {
+            if (![xmlSender isEqualToString:session]) return NO;
+        } else if (![xmlSender isEqualToString:actualSender] &&
+                   ![xmlSender isEqualToString:session]) {
+            return NO;
+        }
+    }
     NSUInteger count = 0;
-    if (!ValidateTree(document, 0, count)) return NO;
+    if (!ValidateTree(root, 0, count)) return NO;
     NSXMLElement *app = SingleChild(root, @"appmsg");
     NSXMLElement *packet = SingleChild(app, @"wcpayinfo");
     if (!app || !packet ||
@@ -879,14 +890,13 @@ BOOL ParseReceipt(const MessageSnapshot &snapshot, NSString *account,
     receipt.session = [session UTF8String] ?: "";
     receipt.serverID = snapshot.serverID;
     if ([inner isEqualToString:@"2000"]) {
-        if (group || (snapshot.wireType != 49 && snapshot.wireType != 2000 &&
-                      snapshot.wireType != 419430449) ||
-            ![actualSender isEqualToString:session] ||
-            !ParseTransfer(packet, snapshot, account, session, receipt)) {
+        if ((snapshot.wireType != 49 && snapshot.wireType != 2000 &&
+             snapshot.wireType != 419430449) ||
+            !ParseTransfer(packet, snapshot, account, session, actualSender, receipt)) {
             receipt.kind = ReceiptKind::Invalid;
             return NO;
         }
-        receipt.sender = [session UTF8String] ?: "";
+        receipt.sender = [actualSender UTF8String] ?: "";
         return YES;
     }
     if (![inner isEqualToString:@"2001"] ||
@@ -969,10 +979,11 @@ void SetTransferStatus(const char *status) {
 
 void RetireAttempt(const std::shared_ptr<Attempt> &attempt) {
     if (!attempt) return;
-    gRetiredAttempts.push_back(attempt);
+    std::shared_ptr<Attempt> held = attempt;
+    gRetiredAttempts.push_back(held);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC),
                    dispatch_get_main_queue(), ^{
-        auto found = std::find(gRetiredAttempts.begin(), gRetiredAttempts.end(), attempt);
+        auto found = std::find(gRetiredAttempts.begin(), gRetiredAttempts.end(), held);
         if (found != gRetiredAttempts.end()) gRetiredAttempts.erase(found);
     });
 }
@@ -994,7 +1005,7 @@ bool Eligible(const std::shared_ptr<Attempt> &attempt) {
         receipt.account != gConfiguredAccount ||
         !account.length || CurrentAccount() != receipt.account) return false;
     if (receipt.kind == ReceiptKind::Transfer) {
-        if (!gTransfers.load(std::memory_order_acquire) || receipt.group ||
+        if (!gTransfers.load(std::memory_order_acquire) ||
             !TransferBindingMatches(account)) return false;
         const int64_t now = static_cast<int64_t>(std::time(nullptr));
         if (now - static_cast<int64_t>(attempt->created) > kFreshSeconds ||
@@ -1030,11 +1041,12 @@ void FinishPacket(const std::shared_ptr<Attempt> &attempt, const char *status) {
 
 void SchedulePacketTimeout(const std::shared_ptr<Attempt> &attempt,
                            PacketStage expectedStage) {
+    std::shared_ptr<Attempt> held = attempt;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                  kRequestTimeoutSeconds * NSEC_PER_SEC),
                    dispatch_get_main_queue(), ^{
-        if (gCurrent == attempt && attempt->stage == expectedStage) {
-            FinishPacket(attempt, "请求超时，已跳过且不会重试");
+        if (gCurrent == held && held->stage == expectedStage) {
+            FinishPacket(held, "请求超时，已跳过且不会重试");
         }
     });
 }
@@ -1062,16 +1074,18 @@ void RequestPacket(const std::shared_ptr<Attempt> &attempt, bool opening,
         SuccessCallback success =
             [attempt, opening](const std::shared_ptr<void> &response) {
                 std::shared_ptr<void> held = response;
+                std::shared_ptr<Attempt> heldAttempt = attempt;
                 dispatch_async(dispatch_get_main_queue(), ^{
-                    HandlePacketReply(attempt, held, opening);
+                    HandlePacketReply(heldAttempt, held, opening);
                 });
             };
         ErrorCallback failure = [attempt, opening] {
+            std::shared_ptr<Attempt> heldAttempt = attempt;
             dispatch_async(dispatch_get_main_queue(), ^{
                 const PacketStage expected =
                     opening ? PacketStage::Opening : PacketStage::Receiving;
-                if (gCurrent == attempt && attempt->stage == expected) {
-                    FinishPacket(attempt, "微信返回错误，已跳过且不会重试");
+                if (gCurrent == heldAttempt && heldAttempt->stage == expected) {
+                    FinishPacket(heldAttempt, "微信返回错误，已跳过且不会重试");
                 }
             });
         };
@@ -1230,11 +1244,12 @@ void FinishTransfer(const std::shared_ptr<Attempt> &attempt, const char *status)
 }
 
 void ScheduleTransferTimeout(const std::shared_ptr<Attempt> &attempt) {
+    std::shared_ptr<Attempt> held = attempt;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_SEC),
                    dispatch_get_main_queue(), ^{
-        if (gTransferCurrent == attempt &&
-            attempt->transferStage == TransferStage::Running) {
-            FinishTransfer(attempt, "转账确认超时，请手动查看且不会重试");
+        if (gTransferCurrent == held &&
+            held->transferStage == TransferStage::Running) {
+            FinishTransfer(held, "转账确认超时，请手动查看且不会重试");
         }
     });
 }
@@ -1282,29 +1297,32 @@ void SubmitTransfer(const std::shared_ptr<Attempt> &attempt) {
         }
         SuccessCallback success = [attempt, profile](const std::shared_ptr<void> &response) {
             const bool confirmed = TransferResponseConfirmed(*profile, response);
+            std::shared_ptr<Attempt> heldAttempt = attempt;
             dispatch_async(dispatch_get_main_queue(), ^{
-                if (gTransferCurrent == attempt &&
-                    attempt->transferStage == TransferStage::Running) {
-                    FinishTransfer(attempt, confirmed
+                if (gTransferCurrent == heldAttempt &&
+                    heldAttempt->transferStage == TransferStage::Running) {
+                    FinishTransfer(heldAttempt, confirmed
                         ? "已确认收款转账，请以微信结果为准"
                         : "微信未确认收款，请手动查看且不会重试");
                 }
             });
         };
         ErrorCallback failure = [attempt] {
+            std::shared_ptr<Attempt> heldAttempt = attempt;
             dispatch_async(dispatch_get_main_queue(), ^{
-                if (gTransferCurrent == attempt &&
-                    attempt->transferStage == TransferStage::Running) {
-                    FinishTransfer(attempt, "转账确认失败，请手动查看且不会重试");
+                if (gTransferCurrent == heldAttempt &&
+                    heldAttempt->transferStage == TransferStage::Running) {
+                    FinishTransfer(heldAttempt, "转账确认失败，请手动查看且不会重试");
                 }
             });
         };
         CompleteCallback complete = [attempt] {
+            std::shared_ptr<Attempt> heldAttempt = attempt;
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC),
                            dispatch_get_main_queue(), ^{
-                if (gTransferCurrent == attempt &&
-                    attempt->transferStage == TransferStage::Running) {
-                    FinishTransfer(attempt, "转账任务已结束，请手动查看");
+                if (gTransferCurrent == heldAttempt &&
+                    heldAttempt->transferStage == TransferStage::Running) {
+                    FinishTransfer(heldAttempt, "转账任务已结束，请手动查看");
                 }
             });
         };
@@ -1438,8 +1456,7 @@ void HandleSnapshot(const std::shared_ptr<MessageSnapshot> &snapshot,
         }
         if (!parsed) return;
         if (receipt.kind == ReceiptKind::Transfer) {
-            if (!anyTransfer || receipt.group ||
-                !TransferBindingMatches(StringValue(account))) return;
+            if (!anyTransfer || !TransferBindingMatches(StringValue(account))) return;
         } else if (receipt.kind == ReceiptKind::RedPacket) {
             if (!display ||
                 (!receipt.group && !gPrivateChats.load(std::memory_order_acquire)) ||
@@ -1603,7 +1620,7 @@ NSString *WCRAutoReceiveStatus(BOOL transfer) {
     if (!TransferBindingMatches(account)) {
         return @"已绑定其他微信账号，已跳过转账";
     }
-    return gTransferStatus ?: @"等待后台新私聊转账";
+    return gTransferStatus ?: @"等待后台新转账";
 }
 
 void WCRAutoReceiveObserveFinalizedObject(const void *object, uint32_t mode) {
