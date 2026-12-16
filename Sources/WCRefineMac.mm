@@ -138,10 +138,8 @@ static NSString *WCRRecallNotifyTargetLabel(void) {
 @property(nonatomic, strong) NSMenuItem *redPacketParentItem;
 @property(nonatomic, strong) NSMenuItem *redPacketPrivateItem;
 @property(nonatomic, strong) NSMenuItem *redPacketGroupItem;
-@property(nonatomic, strong) NSMenuItem *redPacketStatusItem;
 @property(nonatomic, strong) NSMenuItem *transferParentItem;
 @property(nonatomic, strong) NSMenuItem *transferItem;
-@property(nonatomic, strong) NSMenuItem *transferStatusItem;
 @property(nonatomic, strong) NSMenuItem *messageBlockItem;
 @property(nonatomic, strong) NSMenuItem *messageBlockParentItem;
 @property(nonatomic, strong) NSMenuItem *messageBlockPickerItem;
@@ -1719,10 +1717,6 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     self.redPacketGroupItem = [self persistentMenuItemWithTitle:@"群聊红包"
                                                          action:@selector(toggleAutoReceive:)
                                                            menu:packetMenu];
-    [packetMenu addItem:[NSMenuItem separatorItem]];
-    [packetMenu addItemWithTitle:@"后台处理新到私聊与群聊红包" action:nil keyEquivalent:@""].enabled = NO;
-    self.redPacketStatusItem = [packetMenu addItemWithTitle:@"" action:nil keyEquivalent:@""];
-    self.redPacketStatusItem.enabled = NO;
     self.redPacketParentItem = [submenu addItemWithTitle:packetMenu.title action:nil keyEquivalent:@""];
     self.redPacketParentItem.submenu = packetMenu;
 
@@ -1732,11 +1726,6 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     self.transferItem = [self persistentMenuItemWithTitle:transferMenu.title
                                                    action:@selector(toggleAutoReceive:)
                                                      menu:transferMenu];
-    [transferMenu addItem:[NSMenuItem separatorItem]];
-    [transferMenu addItemWithTitle:@"后台接收当前账号的新转账"
-                            action:nil keyEquivalent:@""].enabled = NO;
-    self.transferStatusItem = [transferMenu addItemWithTitle:@"" action:nil keyEquivalent:@""];
-    self.transferStatusItem.enabled = NO;
     self.transferParentItem = [submenu addItemWithTitle:transferMenu.title action:nil keyEquivalent:@""];
     self.transferParentItem.submenu = transferMenu;
 
@@ -2575,16 +2564,11 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     self.redPacketGroupItem.enabled = receiveSupported || groupPackets;
     self.redPacketParentItem.state = (privatePackets || groupPackets) ? NSControlStateValueOn : NSControlStateValueOff;
     self.redPacketParentItem.enabled = receiveSupported || privatePackets || groupPackets;
-    self.redPacketStatusItem.title = !receiveSupported ? @"当前构建不支持自动领取"
-        : !(privatePackets || groupPackets) ? @"自动领取已关闭"
-        : WCRAutoReceiveStatus(NO);
     BOOL transfers = [receiveDefaults dataForKey:kWCRTransferAccountKey].length != 0;
     self.transferItem.state = transfers ? NSControlStateValueOn : NSControlStateValueOff;
     self.transferParentItem.state = self.transferItem.state;
     BOOL transferSupported = WCRTransferReceiveSupportsProfile(statusProfile);
     self.transferItem.enabled = self.transferParentItem.enabled = transferSupported || transfers;
-    self.transferStatusItem.title = !transferSupported ? @"当前构建不支持自动收款"
-        : !transfers ? @"自动接收已关闭" : WCRAutoReceiveStatus(YES);
 
     BOOL supportsMessageBlock = [self currentProfileSupportsMessageBlock];
     BOOL messageBlockOn = [self messageBlockEnabled];

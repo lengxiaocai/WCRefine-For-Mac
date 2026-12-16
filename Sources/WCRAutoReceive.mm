@@ -782,9 +782,12 @@ BOOL ParseTransfer(NSXMLElement *packet, const MessageSnapshot &snapshot,
         ![Field(packet, @"paysubtype") isEqualToString:@"1"]) return NO;
     NSXMLElement *receiver = SingleChild(packet, @"receiver_username");
     NSXMLElement *payer = SingleChild(packet, @"payer_username");
+    NSString *receiverName = Field(packet, @"receiver_username");
+    NSString *payerField = Field(packet, @"payer_username");
     if (!receiver || !payer ||
-        ![Field(packet, @"receiver_username") isEqualToString:account] ||
-        ![Field(packet, @"payer_username") isEqualToString:payerName]) return NO;
+        ![receiverName isEqualToString:account] ||
+        !payerName.length ||
+        (payerField.length && ![payerField isEqualToString:payerName])) return NO;
     NSString *identifier = Field(packet, @"transferid");
     if (!Digits(identifier, 10, 64) || [identifier hasPrefix:@"0"]) return NO;
     NSXMLElement *invalid = SingleChild(packet, @"invalidtime");
