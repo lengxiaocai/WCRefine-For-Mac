@@ -80,6 +80,21 @@ static os_log_t WCRLog(void) {
 static WCRMenuController *gMenuController = nil;
 static void WCRRefreshMenu(void);
 
+static void WCRMigrateLegacyTransferPreferences(void) {
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    if ([defaults objectForKey:kWCRTransferAccountKey] == nil) return;
+    NSData *legacy = [defaults dataForKey:kWCRTransferAccountKey];
+    if (legacy.length) {
+        if ([defaults objectForKey:kWCRTransferPrivateAccountKey] == nil) {
+            [defaults setObject:legacy forKey:kWCRTransferPrivateAccountKey];
+        }
+        if ([defaults objectForKey:kWCRTransferGroupAccountKey] == nil) {
+            [defaults setObject:legacy forKey:kWCRTransferGroupAccountKey];
+        }
+    }
+    [defaults removeObjectForKey:kWCRTransferAccountKey];
+}
+
 /// 消息捕获点观察者分发：捕获模块只留一个观察者槽位，原始 ID 记录、
 /// 退群监控和撤回通知都在这里转发。必须同步返回，不能把对象留到别的线程。
 static void WCRMessageCaptureDispatch(const void *object) {
@@ -139,7 +154,8 @@ static NSString *WCRRecallNotifyTargetLabel(void) {
 @property(nonatomic, strong) NSMenuItem *redPacketPrivateItem;
 @property(nonatomic, strong) NSMenuItem *redPacketGroupItem;
 @property(nonatomic, strong) NSMenuItem *transferParentItem;
-@property(nonatomic, strong) NSMenuItem *transferItem;
+@property(nonatomic, strong) NSMenuItem *transferPrivateItem;
+@property(nonatomic, strong) NSMenuItem *transferGroupItem;
 @property(nonatomic, strong) NSMenuItem *messageBlockItem;
 @property(nonatomic, strong) NSMenuItem *messageBlockParentItem;
 @property(nonatomic, strong) NSMenuItem *messageBlockPickerItem;
@@ -930,6 +946,7 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
 /// 同一个 messageFinalizer Hook（WCRMessageCapture 独占安装，各消费方经
 /// 观察者分发器取数据），任一开启就需要它，全部关闭才卸载。
 - (BOOL)syncMessageCapture:(NSError **)error {
+    WCRMigrateLegacyTransferPreferences();
     BOOL groupLeaveRequested = [self groupLeaveEnabled];
     BOOL groupLeaveActive = NO;
     NSError *profileError = nil;
@@ -939,11 +956,13 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     BOOL privatePackets = [defaults boolForKey:kWCRRedPacketPrivateKey];
     BOOL groupPackets = [defaults boolForKey:kWCRRedPacketGroupKey];
-    NSData *transferAccount = [defaults dataForKey:kWCRTransferAccountKey];
-    BOOL transferRequested = transferAccount.length && WCRTransferReceiveSupportsProfile(profile);
+    NSData *privateTransferAccount = [defaults dataForKey:kWCRTransferPrivateAccountKey];
+    NSData *groupTransferAccount = [defaults dataForKey:kWCRTransferGroupAccountKey];
+    BOOL transferRequested = (privateTransferAccount.length || groupTransferAccount.length) &&
+                             WCRTransferReceiveSupportsProfile(profile);
     BOOL receiveRequested = (privatePackets || groupPackets || transferRequested) &&
                             WCRAutoReceiveSupportsProfile(profile);
-    if (!receiveRequested) WCRAutoReceiveConfigure(nullptr, NO, NO, nil, nil);
+    if (!receiveRequested) WCRAutoReceiveConfigure(nullptr, NO, NO, nil, nil, nil);
 
     if (groupLeaveRequested) {
         if (WCRGroupLeaveMonitorInstall(profile, &leaveError)) {
@@ -1029,8 +1048,9 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
         BOOL ready = WCRMessageCaptureIsInstalled();
         if (!ready ||
             !WCRAutoReceiveConfigure(profile, privatePackets, groupPackets,
-                                     transferRequested ? transferAccount : nil, error)) {
-            WCRAutoReceiveConfigure(nullptr, NO, NO, nil, nil);
+                                     transferRequested ? privateTransferAccount : nil,
+                                     transferRequested ? groupTransferAccount : nil, error)) {
+            WCRAutoReceiveConfigure(nullptr, NO, NO, nil, nil, nil);
             if (!groupLeaveActive && !tipNeedsCapture && !originalIDNeedsCapture &&
                 !notifyNeedsCapture) {
                 WCRMessageCaptureSetCaptureActive(NO);
@@ -1723,9 +1743,12 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     NSMenu *transferMenu = [[NSMenu alloc] initWithTitle:@"自动接收转账"];
     transferMenu.delegate = self;
     transferMenu.autoenablesItems = NO;
-    self.transferItem = [self persistentMenuItemWithTitle:transferMenu.title
-                                                   action:@selector(toggleAutoReceive:)
-                                                     menu:transferMenu];
+    self.transferPrivateItem = [self persistentMenuItemWithTitle:@"私聊转账"
+                                                         action:@selector(toggleAutoReceive:)
+                                                           menu:transferMenu];
+    self.transferGroupItem = [self persistentMenuItemWithTitle:@"群聊转账"
+                                                       action:@selector(toggleAutoReceive:)
+                                                         menu:transferMenu];
     self.transferParentItem = [submenu addItemWithTitle:transferMenu.title action:nil keyEquivalent:@""];
     self.transferParentItem.submenu = transferMenu;
 
@@ -2248,9 +2271,15 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
 }
 
 - (void)toggleAutoReceive:(NSMenuItem *)sender {
-    BOOL transfer = sender == self.transferItem;
-    NSString *key = transfer ? kWCRTransferAccountKey :
-        sender == self.redPacketGroupItem ? kWCRRedPacketGroupKey : kWCRRedPacketPrivateKey;
+    WCRMigrateLegacyTransferPreferences();
+    BOOL transfer = sender == self.transferPrivateItem || sender == self.transferGroupItem;
+    NSString *key = nil;
+    if (transfer) {
+        key = sender == self.transferGroupItem
+            ? kWCRTransferGroupAccountKey : kWCRTransferPrivateAccountKey;
+    } else {
+        key = sender == self.redPacketGroupItem ? kWCRRedPacketGroupKey : kWCRRedPacketPrivateKey;
+    }
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     id previous = [defaults objectForKey:key];
     BOOL enable = transfer ? ![defaults dataForKey:key].length : ![defaults boolForKey:key];
@@ -2273,7 +2302,10 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
         if (previous) [defaults setObject:previous forKey:key];
         else [defaults removeObjectForKey:key];
         [self syncMessageCapture:nil];
-        [self showFailureTitle:transfer ? @"无法开启自动接收转账" : @"无法开启自动领取红包" error:error];
+        NSString *title = transfer
+            ? (sender == self.transferGroupItem ? @"无法开启群聊转账" : @"无法开启私聊转账")
+            : @"无法开启自动领取红包";
+        [self showFailureTitle:title error:error];
     }
     [self refreshState];
 }
@@ -2370,6 +2402,7 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
 }
 
 - (void)refreshState {
+    WCRMigrateLegacyTransferPreferences();
     WCRUseIndependentMenuChecks(self.antiRevokeParentItem.menu);
     BOOL enabled = [self antiRevokeEnabled];
     BOOL tipEnabled = [self recallTipEnabled];
@@ -2564,11 +2597,17 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     self.redPacketGroupItem.enabled = receiveSupported || groupPackets;
     self.redPacketParentItem.state = (privatePackets || groupPackets) ? NSControlStateValueOn : NSControlStateValueOff;
     self.redPacketParentItem.enabled = receiveSupported || privatePackets || groupPackets;
-    BOOL transfers = [receiveDefaults dataForKey:kWCRTransferAccountKey].length != 0;
-    self.transferItem.state = transfers ? NSControlStateValueOn : NSControlStateValueOff;
-    self.transferParentItem.state = self.transferItem.state;
+    BOOL privateTransfers = [receiveDefaults dataForKey:kWCRTransferPrivateAccountKey].length != 0;
+    BOOL groupTransfers = [receiveDefaults dataForKey:kWCRTransferGroupAccountKey].length != 0;
+    self.transferPrivateItem.state = privateTransfers ? NSControlStateValueOn : NSControlStateValueOff;
+    self.transferGroupItem.state = groupTransfers ? NSControlStateValueOn : NSControlStateValueOff;
     BOOL transferSupported = WCRTransferReceiveSupportsProfile(statusProfile);
-    self.transferItem.enabled = self.transferParentItem.enabled = transferSupported || transfers;
+    self.transferPrivateItem.enabled = transferSupported || privateTransfers;
+    self.transferGroupItem.enabled = transferSupported || groupTransfers;
+    self.transferParentItem.state = (privateTransfers || groupTransfers)
+        ? NSControlStateValueOn : NSControlStateValueOff;
+    self.transferParentItem.enabled =
+        transferSupported || privateTransfers || groupTransfers;
 
     BOOL supportsMessageBlock = [self currentProfileSupportsMessageBlock];
     BOOL messageBlockOn = [self messageBlockEnabled];

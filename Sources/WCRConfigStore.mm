@@ -42,7 +42,9 @@ void WCRConfigStoreBumpRevision(void) {
 
 static BOOL LocalOnlyPreference(NSString *key) {
     return [key isEqualToString:kWCRRedPacketPrivateKey] || [key isEqualToString:kWCRRedPacketGroupKey] ||
-           [key isEqualToString:kWCRTransferAccountKey];
+           [key isEqualToString:kWCRTransferAccountKey] ||
+           [key isEqualToString:kWCRTransferPrivateAccountKey] ||
+           [key isEqualToString:kWCRTransferGroupAccountKey];
 }
 
 static NSDictionary *Preferences(void) {
