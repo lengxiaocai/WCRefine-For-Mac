@@ -34,7 +34,9 @@ APP_SOCIAL_ICONS := Resources/GitHubTemplate.png Resources/TelegramTemplate.png
 APP_SIGNATURE := $(BUILD_DIR)/.WCRefine-for-Mac.signed
 VERSION := $(shell /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist 2>/dev/null)
 DIST_NAME := WCRefine-For-Mac-$(VERSION)
-DIST_ARCH := $(if $(and $(filter arm64,$(ARCHS)),$(filter x86_64,$(ARCHS))),universal,$(if $(filter x86_64,$(ARCHS)),x86_64,arm64))
+# Keep the historical arm64 asset name for universal builds so existing
+# Apple Silicon update feeds continue to find the release archive.
+DIST_ARCH := $(if $(filter arm64,$(ARCHS)),arm64,x86_64)
 DIST_APP := dist/$(DIST_NAME)-macos-$(DIST_ARCH).zip
 DIST_SOURCE := dist/$(DIST_NAME)-source.tar.gz
 
