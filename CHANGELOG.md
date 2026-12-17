@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.11 - 2026-12-18
+
+- 兼容最新版微信 [4.2.1.100（270692）](https://dldir1v6.qq.com/weixin/Universal/Mac/WeChatMac_4.2.1.dmg)
+
 ## 1.0.10 - 2026-12-18
 
 - 兼容最新版微信 [4.2.1.99（270691）](https://dldir1v6.qq.com/weixin/Universal/Mac/WeChatMac_4.2.1.dmg)

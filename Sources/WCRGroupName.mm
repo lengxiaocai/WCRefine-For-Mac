@@ -212,6 +212,29 @@ bool Matches270691(uintptr_t slide) {
            MatchesWords(slide, 0x680B688, kRelease, 3);
 }
 
+// 270692（4.2.1.100）：展示名 0x26277fc，根对象 0x3d35cd8，联系人 0x20f25ec。
+// 根指针在 0x8d8b8c0，TLS 槽在 0x8d58130（__thread_vars，__tlv_bootstrap），
+// __release_weak 在 0x680ad80。联系人函数内部同样直接解引用线程上下文，需先检查。
+bool Matches270692(uintptr_t slide) {
+    static const uint32_t kShowName[] = {
+        0xB002FDA8, 0xF9417908, 0xF9400108, 0xF81C83A8,
+        0x4F05E540, 0x3D8002C0, 0x9102C3E8, 0x97FFC78C,
+    };
+    static const uint32_t kRoot[] = {
+        0xD100C3FF, 0xA9014FF4, 0xA9027BFD, 0x910083FD,
+        0xAA0803F3, 0xD00282A8, 0xF9446100, 0xF9400008,
+    };
+    static const uint32_t kContact[] = {
+        0xD101C3FF, 0xA9054FF4, 0xA9067BFD, 0x910183FD,
+        0xAA0003F4, 0xAA0803F3, 0x90033BA8, 0x91202108,
+    };
+    static const uint32_t kRelease[] = {0xD00116D0, 0xF943C210, 0xD61F0200};
+    return MatchesWords(slide, 0x2627824, kShowName, 8) &&
+           MatchesWords(slide, 0x3D35CD8, kRoot, 8) &&
+           MatchesWords(slide, 0x20F25EC, kContact, 8) &&
+           MatchesWords(slide, 0x680AD80, kRelease, 3);
+}
+
 const GroupNameSites *SitesFor(uintptr_t slide) {
     static const GroupNameSites k270390 = {
         0x28689C4, 0x4033790, 0x2150570, 0x6ABD2B4, 0x9D596E8, 0x9B42630,
@@ -226,10 +249,14 @@ const GroupNameSites *SitesFor(uintptr_t slide) {
     static const GroupNameSites k270691 = {
         0x262747C, 0x3D35958, 0x20F226C, 0x680B688, 0x8D8F8C0, 0x8D5C130,
     };
+    static const GroupNameSites k270692 = {
+        0x26277FC, 0x3D35CD8, 0x20F25EC, 0x680AD80, 0x8D8B8C0, 0x8D58130,
+    };
     if (Matches270390(slide)) return &k270390;
     if (Matches270604(slide)) return &k270604;
     if (Matches270690(slide)) return &k270690;
     if (Matches270691(slide)) return &k270691;
+    if (Matches270692(slide)) return &k270692;
     return nullptr;
 }
 
@@ -245,8 +272,8 @@ NSString *GroupLabelLive(NSString *sessionID) {
     auto getTls = reinterpret_cast<void **(*)(void *)>(tlsGetter);
     void **tls = getTls(reinterpret_cast<void *>(slide + sites->tlsSlot));
     if (!tls || !*tls) return nil;
-    if (sites->tlsSlot == 0x8D5C130) {
-        // 270691：TLS 里是 {对象指针, 引用计数指针}，登录同步阶段可能还没填上。
+    if (sites->tlsSlot == 0x8D5C130 || sites->tlsSlot == 0x8D58130) {
+        // 270691 / 270692：TLS 里是 {对象指针, 引用计数指针}，登录同步阶段可能还没填上。
         // getContact 内部直接解引用，这里先确认两项都不为空再调用。
         void **block = reinterpret_cast<void **>(*tls);
         if (!block[0] || !block[1]) return nil;
