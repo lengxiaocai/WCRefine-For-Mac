@@ -688,8 +688,7 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
 
 - (BOOL)emoticonSaveEnabled {
     id stored = [[NSUserDefaults standardUserDefaults] objectForKey:kWCRDefaultsKeyEmoticonSaveEnabled];
-    if (stored) return [stored boolValue];
-    return [self currentProfileSupportsMessageRepeat];
+    return stored ? [stored boolValue] : YES;
 }
 
 - (BOOL)menuIconFillEnabled {
@@ -2352,23 +2351,15 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     self.recallNotifyTargetItem.title = [NSString stringWithFormat:@"接收会话：%@",
         WCRRecallNotifyTargetLabel()];
     NSString *targetSession = WCRRecallNotifyTargetSession();
-    NSString *forwardDescription = WCRRecallNotifySupportsOriginalForward(notifyProfile)
-        ? @"文字直发；其他类型调用微信官方转发。"
-        : @"文字直发；原消息格式转发仅支持 270135。";
     self.recallNotifyTargetItem.toolTip = targetSession.length
-        ? [NSString stringWithFormat:@"接收会话：%@\n%@", targetSession, forwardDescription]
-        : [NSString stringWithFormat:@"接收会话：自己\n%@", forwardDescription];
+        ? [NSString stringWithFormat:@"接收会话：%@\n文字直发；其他支持的类型调用微信官方转发。", targetSession]
+        : @"接收会话：自己\n文字直发；其他支持的类型调用微信官方转发。";
     self.recallNotifyTargetItem.enabled = YES;
     self.recallNotifySessionItem.state = WCRRecallNotifySessionEnabled() ? NSControlStateValueOn : NSControlStateValueOff;
     self.recallNotifyForwardItem.state = WCRRecallNotifyForwardSelfEnabled() ? NSControlStateValueOn : NSControlStateValueOff;
     self.recallNotifySelfItem.enabled = notifyAvailable;
     self.recallNotifySessionItem.enabled = notifyAvailable;
-    BOOL originalForwardAvailable = WCRRecallNotifySupportsOriginalForward(notifyProfile);
-    BOOL originalForwardOn = WCRRecallNotifyForwardSelfEnabled();
-    self.recallNotifyForwardItem.enabled = originalForwardAvailable || originalForwardOn;
-    self.recallNotifyForwardItem.toolTip = originalForwardAvailable
-        ? @"撤回前的原消息格式转发给自己。"
-        : @"原消息格式转发暂只支持微信 4.1.15.55（270135）；文字通知仍可正常发送。";
+    self.recallNotifyForwardItem.enabled = notifyAvailable;
     self.recallNotifyTemplateItem.enabled = notifyAvailable;
     self.recallNotifyContactsItem.state = WCRContactNameNotifyEnabled()
         ? NSControlStateValueOn : NSControlStateValueOff;
@@ -2417,7 +2408,7 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     BOOL emoticonSaveOn = [self emoticonSaveEnabled];
     self.emoticonSaveItem.state = (supportsMessageRepeat && emoticonSaveOn)
         ? NSControlStateValueOn : NSControlStateValueOff;
-    self.emoticonSaveItem.enabled = supportsMessageRepeat;
+    self.emoticonSaveItem.enabled = supportsMessageRepeat || emoticonSaveOn;
     self.emoticonSaveItem.toolTip = @"右键聊天中的表情包，点击「保存本地」即可导出原图或动图";
 
     BOOL menuIconFillOn = [self menuIconFillEnabled];
@@ -2781,12 +2772,9 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     NSAlert *alert = [[NSAlert alloc] init];
     alert.alertStyle = NSAlertStyleInformational;
     alert.messageText = @"选择接收会话";
-    NSString *forwardDescription = WCRRecallNotifySupportsOriginalForward(
-        WCRCurrentProcessProfile(nil))
-        ? @"文字撤回直接发文字通知；其他支持的类型调用微信官方转发到该会话。"
-        : @"文字撤回直接发文字通知；原消息格式转发仅支持微信 4.1.15.55（270135）。";
-    alert.informativeText = [NSString stringWithFormat:
-        @"输入 wxid 或数字@chatroom。留空恢复“通知给自己”。\n%@", forwardDescription];
+    alert.informativeText =
+        @"输入 wxid 或数字@chatroom。留空恢复“通知给自己”。\n"
+        @"文字撤回直接发送文字通知；其他支持的类型调用微信官方转发到该会话。";
     [alert addButtonWithTitle:@"保存"];
     [alert addButtonWithTitle:@"取消"];
 
@@ -2861,17 +2849,13 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     NSAlert *alert = [[NSAlert alloc] init];
     alert.alertStyle = NSAlertStyleInformational;
     alert.messageText = @"自定义通知格式";
-    NSString *forwardDescription = WCRRecallNotifySupportsOriginalForward(
-        WCRCurrentProcessProfile(nil))
-        ? @"图片、语音等支持类型改为微信官方转发。"
-        : @"其它构建只发送文字通知；原消息格式转发仅支持微信 4.1.15.55（270135）。";
-    alert.informativeText = [NSString stringWithFormat:
+    alert.informativeText =
         @"这条通知和灰色撤回提示是两套文案。\n"
         @"可用变量：{name} 撤回人　{time} 撤回时间　{content} 完整内容\n"
         @"{wxid} 对方 wxid　{session} 会话 ID　{group} 群名\n"
         @"内容为空时，含 {content} 的整行会被去掉。读不到群名时，含 {group} 的整行也会去掉。内容不会截成 20 字。\n"
         @"需要同时打开「显示撤回提示」。文字通知要等开关打开后，有一条文字消息经过收口，才能发出。\n"
-        @"“通知给自己”收到文字撤回时直接发这条文字；%@", forwardDescription];
+        @"“通知给自己”收到文字撤回时直接发这条文字；图片、语音等支持类型改为微信官方转发。";
     [alert addButtonWithTitle:@"保存"];
     [alert addButtonWithTitle:@"恢复默认"];
     [alert addButtonWithTitle:@"取消"];

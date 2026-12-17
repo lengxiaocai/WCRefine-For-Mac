@@ -63,6 +63,8 @@ constexpr uint64_t kTextGetterOffset = 0x20ac498;
 constexpr uint64_t kInfoDestroyOffset = 0x1ed978;
 constexpr uint64_t kShareCopyOffset = 0xf0f1f4;
 constexpr uint64_t kShareReleaseOffset = 0x12968c;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunused-const-variable"
 constexpr uint64_t kDynCastOffset = 0x72ace44;
 constexpr uint64_t kSubmitOffset = 0x1b5b250;
 constexpr uint64_t kDescriptorSlotOffset = 0x9ea4670;
@@ -71,7 +73,6 @@ constexpr uint64_t kTriggeredOffset = 0x6b38030;
 constexpr uint64_t kTypeInfoAOffset = 0x9e822f8;
 constexpr uint64_t kTypeInfoBOffset = 0x9e82378;
 constexpr uint64_t kViewVptrOffset = 0x9d24bf8;
-
 constexpr uint32_t kBuilderPrologue[4] = {0x6db923e9, 0xa9016ffc, 0xa90267fa, 0xa9035ff8};
 constexpr uint32_t kAddItemPrologue[4] = {0xd10183ff, 0xa90167fa, 0xa9025ff8, 0xa90357f6};
 constexpr uint32_t kInsertActionPrologue[4] = {0xd10203ff, 0xa90367fa, 0xa9045ff8, 0xa90557f6};
@@ -120,6 +121,7 @@ constexpr uint32_t kFreePrologue270690[4] = {0x900116d0, 0xf9400610, 0xd61f0200,
 constexpr uint32_t kQStringFreePrologue270690[4] = {0xb0013ca8, 0x91060108, 0xeb08001f, 0x54000040};
 constexpr uint32_t kEmojiTypeGetterPrologue270690[4] = {0x900282a8, 0xf9443100, 0xd65f03c0, 0xd100c3ff};
 constexpr uint32_t kDynCastPrologue270690[4] = {0xf00116b0, 0xf9440610, 0xd61f0200, 0xf00116b0};
+#pragma clang diagnostic pop
 
 // 评论列表虚表有 kViewVptrOffset 和 kViewVptrAltOffset 两个兄弟类型。行和列表
 // 之间还有内容容器，要沿父链向上找。评论行有 A/B 两套布局，字段偏移见下方
@@ -150,7 +152,9 @@ constexpr size_t kModelTextOffset = 0x40;
 constexpr uint64_t kWeChatImageSize = 0xa672010;
 constexpr size_t kInfoBytes = 0x48;
 constexpr size_t kSlotBytes = 0x18;
+#if defined(__arm64__)
 constexpr size_t kTrampolineBytes = 32;
+#endif
 constexpr int kMaxParentWalk = 16;
 constexpr int kMaxMenuActions = 64;
 constexpr uint64_t kViewVptrAltOffset = 0x9d205f0;
@@ -434,7 +438,9 @@ static X86BuilderFn gOriginalCommentBuilder = nullptr;
 #endif
 
 static uint8_t *gBuilderEntry = nullptr;
+#if defined(__arm64__)
 static uint8_t gSavedPrologue[16];
+#endif
 static void *gMalloc = nullptr;
 static void *gFree = nullptr;
 static void *gQStringFree = nullptr;

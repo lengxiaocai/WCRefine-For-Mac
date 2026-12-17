@@ -23,9 +23,9 @@ Mac微信增强工具，**基于微信 4.1.15.55（构建 270135）、4.2.0.15�
 - **4.2.1（270604）**：防撤回、撤回灰字、撤回文字通知、消息屏蔽、退群监控、退群文字通知、原始 ID、语音转发菜单、复读、多选突破上限、禁用消息折叠、圆角头像、当前会话置顶、朋友圈评论复读（可见文字）。评论里的表情还没接上。把原消息原样转发出去仍只在 270135。
 - **4.2.1.98（270690）**：防撤回、撤回灰字、撤回文字通知、消息屏蔽、退群监控、退群文字通知、原始 ID、原始 ID 搜索、语音转发菜单、复读、表情保存本地、消息解密、补全菜单图标、多选突破上限、转发突破上限、自动勾选合并、禁用消息折叠、圆角头像、当前会话置顶、朋友圈评论复读（可见文字）、公众号搜索防闪退、语音搜索防闪退、群名识别。评论里的表情还没接上。把原消息原样转发出去仍只在 270135。
 
-Intel（x86_64）目前仅登记 4.2.0.80（270416）；其余已登记构建仍为 Apple Silicon（arm64）专用。
+Intel（x86_64）目前仅登记 4.2.0.80（270416）；Apple Silicon（arm64）登记 270135、270351、270353、270387、270390、270604、270690。微信 4.2.1.99（270691）尚未登记，请勿在该构建使用增强副本。
 
-官方下载：[微信 Mac 4.2.1](https://dldir1v6.qq.com/weixin/Universal/Mac/WeChatMac_4.2.1.dmg)
+官方下载：[微信 Mac 4.2.1.98（270690）精确版本](https://dldir1v6.qq.com/weixin/Universal/Mac/xWeChatMac_universal_4.2.1.98_270690.dmg)。通用下载地址可能已更新至 270691，请先用 `build/wcrefine-check --app /Applications/WeChat.app` 检查构建号。
 
 安装前可只读检查：
 
@@ -93,7 +93,7 @@ make dist
 - `build/WCRefineMac.dylib`
 - `build/wcrefine-check`
 
-`make dist` 生成源码归档和通用（arm64 + x86_64）安装包，并输出 SHA-256 校验文件。
+`make dist` 生成源码归档和通用（arm64 + x86_64）安装包，并输出 SHA-256 校验文件。为兼容既有 Apple Silicon 更新源，通用包文件名仍为 `macos-arm64.zip`；内容含 arm64 与 x86_64。需要只构建本机架构时使用 `make ARCHS=arm64 all`，Intel 使用 `make ARCHS=x86_64 all`。
 
 ## 如何使用
 
@@ -125,11 +125,11 @@ Installer/launch.sh ~/Applications/WCRefine-WeChat-2.app
 
 1. 校验微信 bundle、arm64/x86_64 架构和可用版本配置。
 2. 用 `ditto` 复制副本并写入本地 dylib 加载命令。
-3. 保留原版 entitlements，并按自己的权限重签辅助组件。
+3. 保留沙盒与所需运行权限；由于使用 ad-hoc 签名，移除绑定原开发团队的 application/team 标识和 keychain access group，再重签主程序与辅助组件。
 4. 对副本做 ad-hoc 签名和完整性校验。
 5. 多开时改写 bundle id 和显示名。
 
-视频和朋友圈依赖 `XPlayer`、`WeChatAppEx`、`WeChatHelper` 继承微信沙盒。
+视频和朋友圈依赖 `XPlayer`、`WeChatAppEx`、`WeChatHelper` 继承微信沙盒。重签名后不再继承微信的开发团队身份和 keychain access group；Intel 270416 上已验证启动、登录和后台功能，Apple Silicon 上需由维护者完成登录及辅助进程实机回归后再发布。
 
 不要只替换 dylib 后手工重签主 App；请使用安装器重新生成副本。
 

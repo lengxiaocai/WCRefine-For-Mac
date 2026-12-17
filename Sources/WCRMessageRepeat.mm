@@ -59,12 +59,14 @@ constexpr uint64_t kMenuItemCopyOffset = 0xcf5264;
 constexpr uint64_t kMenuItemMoveOffset = 0xcf558c;
 constexpr uint64_t kMenuItemDestroyOffset = 0x1fa03c;
 constexpr uint64_t kMessageDataVtableOffset = 0x9eb6620;
+#if defined(__arm64__)
 constexpr uint32_t kForwardPrologue[4] = {0xd10643ff, 0xa9136ffc, 0xa91467fa, 0xa9155ff8};
 // 270604 的转发栈帧是 0x1a0，保存的寄存器从 [sp,#0x140] 起。
 // 入口 +0x48 是 ldrb w8, [x21,#0x47]，读的是转发目标里的企微收件人。
 constexpr uint32_t kForwardPrologue270604[4] = {0xd10683ff, 0xa9146ffc, 0xa91567fa, 0xa9165ff8};
 constexpr uint32_t kForwardTargetProbe270604 = 0x39411ea8;
 constexpr uint64_t kForwardTargetProbeOffset270604 = 0x48;
+#endif
 
 #if defined(__x86_64__)
 constexpr uint32_t kBuildMenuPrologue270416[4] = {
@@ -323,9 +325,11 @@ static const RepeatSites kRepeatSites[] = {
 
 static const RepeatSites *gSites = nullptr;
 
+#if defined(__arm64__)
 static bool Is421Build(const char *build) {
     return build && (strcmp(build, "270604") == 0 || strcmp(build, "270690") == 0);
 }
+#endif
 
 static const RepeatSites *RepeatSitesFor(const char *build) {
     if (!build) return nullptr;
@@ -361,7 +365,9 @@ constexpr size_t kMenuHolderActionOffset = 0x18;
 #endif
 constexpr size_t kActionBytes = 0x20;
 constexpr size_t kVtableBytes = 0x80;
+#if defined(__arm64__)
 constexpr size_t kTrampolineBytes = 32;
+#endif
 constexpr size_t kMenuStyleBytes = 0x100;
 constexpr int kMaxMenuItems = 64;
 
@@ -540,10 +546,12 @@ static bool VerifyEntry(uintptr_t slide, uint64_t offset, const uint32_t expecte
     return true;
 }
 
+#if defined(__arm64__)
 static const uint32_t *ForwardPrologue(void) {
     if (gSites && Is421Build(gSites->build)) return kForwardPrologue270604;
     return kForwardPrologue;
 }
+#endif
 
 #if defined(__x86_64__)
 static bool VerifyX86StackFrame(uintptr_t slide, uint64_t offset, uint32_t frameSize,
