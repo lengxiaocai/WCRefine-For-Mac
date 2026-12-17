@@ -464,6 +464,33 @@ BOOL WCRInstallEnhancedCopyWithOptions(NSURL *sourceApp,
                 @[@"-f", destinationPath], &operationError)) {
             WCRReport(progress, @"LaunchServices 登记未完成（首次启动后自动补上），不影响使用。");
         }
+
+        // 管理 App 与源码命令行构建都将其他应用扩展宿主放在 dylib 同目录。
+        // 安装或登记失败时只提示，不阻断增强版微信本身的使用。
+        NSURL *sourceShare = [[[NSURL fileURLWithPath:dylibPath] URLByDeletingLastPathComponent]
+            URLByAppendingPathComponent:@"WCRefineShare.app" isDirectory:YES];
+        if ([fileManager fileExistsAtPath:sourceShare.path]) {
+            NSURL *supportURL = [[fileManager URLsForDirectory:NSApplicationSupportDirectory
+                                                    inDomains:NSUserDomainMask].firstObject
+                URLByAppendingPathComponent:@"WCRefine" isDirectory:YES];
+            NSURL *installedShare = [supportURL URLByAppendingPathComponent:@"WCRefineShare.app"
+                                                                isDirectory:YES];
+            WCRReport(progress, @"安装其他应用扩展…");
+            NSError *shareError = nil;
+            if (!WCRRunProcess(@"/usr/bin/codesign",
+                               @[@"--verify", @"--deep", @"--strict", sourceShare.path],
+                               &shareError) ||
+                ![fileManager createDirectoryAtURL:supportURL withIntermediateDirectories:YES
+                                       attributes:nil error:&shareError] ||
+                !WCRCopyItem(sourceShare, installedShare, &shareError) ||
+                !WCRRunProcess(@"/System/Library/Frameworks/CoreServices.framework/Frameworks/"
+                               @"LaunchServices.framework/Support/lsregister",
+                               @[@"-f", installedShare.path], &shareError)) {
+                WCRReport(progress, [NSString stringWithFormat:
+                    @"其他应用扩展安装未完成（%@），不影响微信主功能。",
+                    shareError.localizedDescription ?: @"未知错误"]);
+            }
+        }
         WCRReport(progress, [NSString stringWithFormat:@"完成: %@", destinationPath]);
     } @catch (NSError *caught) {
         operationError = caught;

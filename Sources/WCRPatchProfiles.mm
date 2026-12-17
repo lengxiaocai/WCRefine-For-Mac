@@ -588,6 +588,123 @@ const WCRPatchProfile kProfiles[] = {
         .sqliteColumnBytesAddress = 0x4ffd3e4,
         .sqliteColumnBytesPrologue = {0xB4000480, 0xA9BE4FF4, 0xA9017BFD, 0x910043FD},
     },
+    {
+        .shortVersion = "4.2.1",
+        .buildVersion = "270691",
+        .displayVersion = "4.2.1.99",
+        .dylibSHA256 = "b999a22672acb4dd8125a19c6e77671474d50acfb261a13a4fe27df38c551988",
+        // 解析器 0x4253bd8 仍是 revokemsg 分支。0x4253d90 的 CBZ W0,+0xCC
+        // 跳过后面会改写正文的块，改成 B +0xCC。相对 270690 整体 +0x5680。
+        .patchAddress = 0x4253d90,
+        .expectedBytes = {0x60, 0x06, 0x00, 0x34},
+        .replacementBytes = {0x33, 0x00, 0x00, 0x14},
+        .revokeParserAddress = 0x4253bd8,
+        .revokePrologue = {0xA9BC5FF8, 0xA90157F6, 0xA9024FF4, 0xA9037BFD},
+        .revokeNewMsgIdOffset = 0x1C8,
+        .revokeReplaceMsgOffset = 0x1D0,
+        // 灰字仍从 +0x1D0 复制到 +0x218、+0x230。字段偏移与 270690 相同。
+        .messageFinalizerAddress = 0x420043c,
+        .messageFinalizerContinuation = 0x420044c,
+        .messageFinalizerPrologue = {0x39490008, 0x2A280028, 0x36000368, 0xA9BE4FF4},
+        .messageServerIDOffset = 0xE0,
+        .messageTypeOffset = 0x0C,
+        .messageContentOffset = 0x118,
+        .messagePushOffset = 0x148,
+        .messageCreateTimeSecOffset = 0xFC,
+        .messageCreateTimeMsOffset = 0xE8,
+        .revokeDisplayCopyOffsetA = 0x218,
+        .revokeDisplayCopyOffsetB = 0x230,
+        .voiceMenuGateAddress = 0x426bcd0,
+        .voiceMenuGatePrologue = {0xD10103FF, 0xA9024FF4, 0xA9037BFD, 0x9100C3FD},
+        .repeatMenuBuilderAddress = 0xc6ace4,
+        .repeatMenuBuilderPrologue = {0xA9BA6FFC, 0xA90167FA, 0xA9025FF8, 0xA90357F6},
+        // 绘制函数 0x1d64e00。形状模式在 +0x1e4，半径在 +0x1e8/+0x1ec。
+        // 三张头像虚表在 WCRAvatarRound 的 270691 表中，+0x1f0 均指向这里。
+        .avatarShapeAddress = 0x1d64e00,
+        .avatarShapePrologue = {0xD104C3FF, 0x6D0C2BEB, 0x6D0D23E9, 0xA90E67FA},
+        .avatarModeOffset = 0x1E4,
+        .avatarRadiusXOffset = 0x1E8,
+        .avatarRadiusYOffset = 0x1EC,
+        // ChatMasterView::OnSelectedSession 的发射桩。地址与 270690 相同，
+        // 唯一调用点 0x956420。第 4 条已换成新的 ADRP，不放进这 3 条。
+        .sessionSelectAddress = 0x11fff0,
+        .sessionSelectPrologue = {0xD100C3FF, 0xA9027BFD, 0x910083FD},
+        .messageFilterAddress = 0x2a04678,
+        .messageFilterPrologue = {0xD10783FF, 0xA91A6FFC, 0xA91B57F6, 0xA91C4FF4},
+        .messagePrepareAddress = 0x41ff1dc,
+        .messagePreparePrologue = {0xD10683FF, 0xA9146FFC, 0xA91567FA, 0xA9165FF8},
+        // 0x680b748 是 libc++ string::operator=(const string&) 的懒绑定桩。
+        .messageStringAssignAddress = 0x680b748,
+        .commentMenuBuilderAddress = 0x19d3a40,
+        .commentMenuBuilderPrologue = {0xA9BA6FFC, 0xA90167FA, 0xA9025FF8, 0xA90357F6},
+        .multiSelectControllerAddress = 0x76eddc,
+        .multiSelectControllerWindow = {0x52800C88, 0xB9003A68, 0xF9400A60, 0x94010F7A},
+        .multiSelectTipAddress = 0x76e844,
+        .multiSelectTipWindow = {0x52800C88, 0xB9021008, 0x52800021, 0x945BB83E},
+        .multiSelectForwardGateAddress = 0x3efbe10,
+        .multiSelectForwardGateWindow = {
+            0xA9402269, 0xCB090108, 0xF119051F, 0x54000063,
+            0x52800048, 0x14000006, 0xAA1303E0, 0x52A80001},
+        .multiSelectTooltipAddress = 0x76e9a8,
+        .multiSelectTooltipWindow = {0xB9421268, 0xF90003E8, 0x910043E8, 0x97E38893},
+        .multiSelectCountGateAddress = 0x770fec,
+        .multiSelectCountGateWindow = {0xB9403A68, 0x6B08001F, 0x5400070A, 0xF9401260},
+        .multiSelectRangeGateAddress = 0x7711a8,
+        .multiSelectRangeGateWindow = {0xB9403A68, 0x0B140014, 0x6B08029F, 0x54000F4D},
+        .multiSelectOverflowGateAddress = 0x77139c,
+        .multiSelectOverflowGateWindow = {0xB9403A68, 0x6B08029F, 0x1A9FD7E0, 0xF9405FF3},
+        .multiSelectReachGateAddress = 0x86d988,
+        .multiSelectReachGateWindow = {
+            0xAA0003F3, 0xF9400008, 0xF9406508, 0xD63F0100, 0x7101901F, 0x5400040B},
+        // 转发弹窗主入口与子选择页：mov w9,#9 后仍紧跟 csinc w9,w9,wzr,eq。
+        // 改成 mov w9,#0 后多选写 0，单选仍写 1。相对 270690 为 +0x42c0。
+        .forwardLimitPrimaryAddress = 0x16bb070,
+        .forwardLimitPrimaryWindow = {0x52800129, 0x1A9F0529, 0xB901F3E9, 0x390AA3E8},
+        .forwardLimitSecondaryAddress = 0x1685684,
+        .forwardLimitSecondaryWindow = {0x52800129, 0x1A9F0529, 0xB90223E9, 0x390B63F8},
+        .autoMergeVisibilityAddress = 0x75aac4,
+        .autoMergeVisibilityWindow = {0x71000ABF, 0x1A9FD7E1, 0xF9411E60, 0x394CD014},
+        .autoMergeDefaultCheckedAddress = 0x75abfc,
+        .autoMergeDefaultCheckedWindow = {0x52800008, 0x12000101, 0xAA1303E0, 0xA9437BFD},
+        .autoMergeSendGateAddress = 0x7d909c,
+        .autoMergeSendGateWindow = {0x71000A9F, 0x1A80D3E8, 0x36001088, 0x94D56E8F},
+        .voiceAutoTextSetStateAddress = 0x69cd80,
+        .voiceAutoTextSetStateWindow = {
+            0xD10143FF, 0xA90257F6, 0xA9034FF4, 0xA9047BFD, 0x910103FD,
+            0xAA0303F4, 0xAA0203F5, 0xAA0103F6, 0xAA0003F3, 0xD2800001,
+            0x9580B4DD},
+        .voiceAutoTextOnClickAddress = 0x6a34f0,
+        .voiceAutoTextOnClickWindow = {
+            0xD10483FF, 0xA90F57F6, 0xA9104FF4, 0xA9117BFD, 0x910443FD,
+            0xAA0003F3, 0xB003F9E8, 0xF9417908},
+        .messageFoldGateAddress = 0x4e53a4,
+        .messageFoldGateWindow = {
+            0x7100217F, 0xDA9FA3F5, 0x5400060B, 0x5280000B, 0xD2800015, 0xD280000C},
+        // 消息复制 0x4268730 写入的 MessageData 虚表。
+        .messageDataVtableAddress = 0x898c408,
+        .contactFtsSearchAddress = 0x25ce9c0,
+        .contactFtsSearchPrologue = {0xA9BA6FFC, 0xA90167FA, 0xA9025FF8, 0xA90357F6},
+        .contactFtsItemCtorAddress = 0x4180220,
+        .contactFtsItemCtorPrologue = {0xA9BD57F6, 0xA9014FF4, 0xA9027BFD, 0x910083FD},
+        .wcdbGetHandleAddress = 0x4c37b0c,
+        .wcdbGetHandlePrologue = {0xD101C3FF, 0xA9054FF4, 0xA9067BFD, 0x910183FD},
+        .wcdbGetInnerHandleAddress = 0x4c3a62c,
+        .wcdbGetInnerHandlePrologue = {0xD10203FF, 0xA9064FF4, 0xA9077BFD, 0x9101C3FD},
+        .wcdbHandleDtorAddress = 0x4c3a51c,
+        .wcdbHandleDtorPrologue = {0xD100C3FF, 0xA9014FF4, 0xA9027BFD, 0x910083FD},
+        .sqlitePrepareV2Address = 0x4fd62a4,
+        .sqlitePrepareV2Prologue = {0xAA0403E6, 0xAA0303E5, 0x52801003, 0xD2800004},
+        .sqliteStepAddress = 0x5002d58,
+        .sqliteStepPrologue = {0xA9BA6FFC, 0xA90167FA, 0xA9025FF8, 0xA90357F6},
+        .sqliteFinalizeAddress = 0x5002580,
+        .sqliteFinalizePrologue = {0xA9BE4FF4, 0xA9017BFD, 0x910043FD, 0xB40002C0},
+        .sqliteColumnInt64Address = 0x500360c,
+        .sqliteColumnInt64Prologue = {0xB4000460, 0xA9BE4FF4, 0xA9017BFD, 0x910043FD},
+        .sqliteColumnTextAddress = 0x50036a4,
+        .sqliteColumnTextPrologue = {0xB4000480, 0xA9BE4FF4, 0xA9017BFD, 0x910043FD},
+        .sqliteColumnBytesAddress = 0x5003424,
+        .sqliteColumnBytesPrologue = {0xB4000480, 0xA9BE4FF4, 0xA9017BFD, 0x910043FD},
+    },
 };
 
 NSString *WCRErrorString(NSString *message) {
@@ -1129,7 +1246,8 @@ BOOL WCRInstallBrandSearchDumpGuard(NSError **error) {
     if (!profile) return NO;
     const bool is270604 = strcmp(profile->buildVersion, "270604") == 0;
     const bool is270690 = strcmp(profile->buildVersion, "270690") == 0;
-    if (!is270604 && !is270690) return YES;
+    const bool is270691 = strcmp(profile->buildVersion, "270691") == 0;
+    if (!is270604 && !is270690 && !is270691) return YES;
 
     uintptr_t slide = 0;
     if (!WCRFindLoadedWeChatDylib(&slide)) {
@@ -1138,6 +1256,7 @@ BOOL WCRInstallBrandSearchDumpGuard(NSError **error) {
     }
 
     // 270604 在 0x2ff868（bl 0xae100），270690 在 0x3058e8（bl 0xb1c00），
+    // 270691 在 0x305a28（bl 仍由末尾立即数绑死）。
     // 28 字节在各自切片里只出现一次，末尾 bl 的立即数绑死位置。
     //   add x0, sp, #0x48
     //   mov x8, x19
@@ -1172,10 +1291,22 @@ BOOL WCRInstallBrandSearchDumpGuard(NSError **error) {
         0x03, 0x00, 0x80, 0x52, 0x24, 0x00, 0x80, 0x52,
         0xc0, 0xb0, 0xf6, 0x97,
     };
+    static const uint8_t original270691[28] = {
+        0xe0, 0x23, 0x01, 0x91, 0xe8, 0x03, 0x13, 0xaa,
+        0x01, 0x00, 0x80, 0x12, 0x02, 0x04, 0x80, 0x52,
+        0x03, 0x00, 0x80, 0x52, 0x04, 0x00, 0x80, 0x52,
+        0x70, 0xb0, 0xf6, 0x97,
+    };
+    static const uint8_t applied270691[28] = {
+        0xe0, 0x23, 0x01, 0x91, 0xe8, 0x03, 0x13, 0xaa,
+        0x01, 0x00, 0x80, 0x12, 0x02, 0x04, 0x80, 0x52,
+        0x03, 0x00, 0x80, 0x52, 0x24, 0x00, 0x80, 0x52,
+        0x70, 0xb0, 0xf6, 0x97,
+    };
     static const uint8_t replacement[4] = {0x24, 0x00, 0x80, 0x52};
-    const uint64_t siteOffset = is270690 ? 0x3058e8 : 0x2ff868;
-    const uint8_t *original = is270690 ? original270690 : original270604;
-    const uint8_t *applied = is270690 ? applied270690 : applied270604;
+    const uint64_t siteOffset = is270691 ? 0x305a28 : (is270690 ? 0x3058e8 : 0x2ff868);
+    const uint8_t *original = is270691 ? original270691 : (is270690 ? original270690 : original270604);
+    const uint8_t *applied = is270691 ? applied270691 : (is270690 ? applied270690 : applied270604);
     uint8_t *site = reinterpret_cast<uint8_t *>(slide + siteOffset);
     uint8_t current[28];
     memcpy(current, site, sizeof(current));
@@ -1193,7 +1324,9 @@ BOOL WCRInstallBrandSearchDumpGuard(NSError **error) {
 BOOL WCRInstallVoiceTextViewNullGuard(NSError **error) {
     const WCRPatchProfile *profile = WCRProfileForMainBundle(error);
     if (!profile) return NO;
-    if (strcmp(profile->buildVersion, "270690") != 0) return YES;
+    const bool is270690 = strcmp(profile->buildVersion, "270690") == 0;
+    const bool is270691 = strcmp(profile->buildVersion, "270691") == 0;
+    if (!is270690 && !is270691) return YES;
 
     uintptr_t slide = 0;
     if (!WCRFindLoadedWeChatDylib(&slide)) {
@@ -1203,18 +1336,18 @@ BOOL WCRInstallVoiceTextViewNullGuard(NSError **error) {
 
     // 搜索聊天记录时 ChatVoiceItemView 的转写子视图可能还没建，
     // +0x4b8 / +0x4c0 / +0x538 / +0x540 都是空。
-    // onVoiceTextUpdated，文件偏移 0x4fe5d8，这 24 字节只出现一次：
+    // onVoiceTextUpdated：270690 在 0x4fe5d8，270691 在 0x4fe718。这 24 字节只出现一次：
     //   ldr x0, [x19, #0x4c0]
     //   cbz x0, #0x4fe5e8       ; 空则掉进下面两行
     //   mov w1, #1
     //   bl  ...
     //   ldr x0, [x19, #0x538]
     //   ldr x8, [x0]            ; x0 为空即闪退
-    // 把 cbz 改跳 0x4fe620，做 QString 引用计数清理后返回。
-    // onVoiceTranscribing，文件偏移 0x4fe3bc，这 24 字节只出现一次。
+    // 把 cbz 改成同一条相对跳转（270690 落到 0x4fe620）。270691 函数内间距没变，编码仍是 B4000220。
+    // onVoiceTranscribing：270690 在 0x4fe3bc，270691 在 0x4fe4fc。这 24 字节只出现一次。
     // 开头是 ldr x0, [x0, #0x4c0]; cbz x0, #0x4fe3cc。
     // 空指针仍继续读 +0x4b8 / +0x538 / +0x540。
-    // 把 cbz 改跳 0x4fe418（mov x0, x19; 收尾; b QWidget::update）。
+    // 把 cbz 改成同一条相对跳转（270690 落到 0x4fe418）。270691 间距没变，编码仍是 B40002C0。
     static const uint8_t originalUpdated[24] = {
         0x60, 0x62, 0x42, 0xf9, 0x60, 0x00, 0x00, 0xb4,
         0x21, 0x00, 0x80, 0x52, 0xe1, 0x38, 0x6f, 0x95,
@@ -1235,6 +1368,26 @@ BOOL WCRInstallVoiceTextViewNullGuard(NSError **error) {
         0x41, 0x00, 0x80, 0x52, 0x68, 0x39, 0x6f, 0x95,
         0x28, 0x00, 0x80, 0x52, 0x68, 0xc6, 0x14, 0x39,
     };
+    static const uint8_t originalUpdated270691[24] = {
+        0x60, 0x62, 0x42, 0xf9, 0x60, 0x00, 0x00, 0xb4,
+        0x21, 0x00, 0x80, 0x52, 0x91, 0x50, 0x6f, 0x95,
+        0x60, 0x9e, 0x42, 0xf9, 0x08, 0x00, 0x40, 0xf9,
+    };
+    static const uint8_t appliedUpdated270691[24] = {
+        0x60, 0x62, 0x42, 0xf9, 0x20, 0x02, 0x00, 0xb4,
+        0x21, 0x00, 0x80, 0x52, 0x91, 0x50, 0x6f, 0x95,
+        0x60, 0x9e, 0x42, 0xf9, 0x08, 0x00, 0x40, 0xf9,
+    };
+    static const uint8_t originalTranscribing270691[24] = {
+        0x00, 0x60, 0x42, 0xf9, 0x60, 0x00, 0x00, 0xb4,
+        0x41, 0x00, 0x80, 0x52, 0x18, 0x51, 0x6f, 0x95,
+        0x28, 0x00, 0x80, 0x52, 0x68, 0xc6, 0x14, 0x39,
+    };
+    static const uint8_t appliedTranscribing270691[24] = {
+        0x00, 0x60, 0x42, 0xf9, 0xc0, 0x02, 0x00, 0xb4,
+        0x41, 0x00, 0x80, 0x52, 0x18, 0x51, 0x6f, 0x95,
+        0x28, 0x00, 0x80, 0x52, 0x68, 0xc6, 0x14, 0x39,
+    };
     static const uint8_t replacementUpdated[4] = {0x20, 0x02, 0x00, 0xb4};
     static const uint8_t replacementTranscribing[4] = {0xc0, 0x02, 0x00, 0xb4};
     struct Site {
@@ -1245,13 +1398,24 @@ BOOL WCRInstallVoiceTextViewNullGuard(NSError **error) {
         const uint8_t *replacement;
         size_t replacementLength;
     };
-    const Site sites[] = {
+    const Site sites270690[] = {
         {0x4fe5d8, "语音转文字更新回调", originalUpdated, appliedUpdated,
          replacementUpdated, sizeof(replacementUpdated)},
         {0x4fe3bc, "语音转写中回调", originalTranscribing, appliedTranscribing,
          replacementTranscribing, sizeof(replacementTranscribing)},
     };
-    for (const Site &site : sites) {
+    const Site sites270691[] = {
+        {0x4fe718, "语音转文字更新回调", originalUpdated270691, appliedUpdated270691,
+         replacementUpdated, sizeof(replacementUpdated)},
+        {0x4fe4fc, "语音转写中回调", originalTranscribing270691, appliedTranscribing270691,
+         replacementTranscribing, sizeof(replacementTranscribing)},
+    };
+    const Site *sites = is270691 ? sites270691 : sites270690;
+    const size_t siteCount = is270691
+        ? (sizeof(sites270691) / sizeof(sites270691[0]))
+        : (sizeof(sites270690) / sizeof(sites270690[0]));
+    for (size_t index = 0; index < siteCount; ++index) {
+        const Site &site = sites[index];
         uint8_t *address = reinterpret_cast<uint8_t *>(slide + site.offset);
         uint8_t current[24];
         memcpy(current, address, sizeof(current));
@@ -1259,7 +1423,7 @@ BOOL WCRInstallVoiceTextViewNullGuard(NSError **error) {
         if (memcmp(current, site.original, sizeof(current)) != 0) {
             if (error) {
                 *error = WCRError([NSString stringWithFormat:
-                    @"%s的指令和 270690 不一致，没有写入", site.name]);
+                    @"%s的指令和 %s 不一致，没有写入", site.name, profile->buildVersion]);
             }
             return NO;
         }

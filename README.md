@@ -1,6 +1,6 @@
 # WCRefine for Mac
 
-Mac微信增强工具，**基于微信 4.1.15.55（构建 270135）、4.2.0.15（构建 270351）、4.2.0.17（构建 270353）、4.2.0.51（构建 270387）、4.2.0.54（构建 270390）、4.2.1（构建 270604）和 4.2.1.98（构建 270690）制作**。
+Mac微信增强工具，**基于微信 4.1.15.55（构建 270135）、4.2.0.15（构建 270351）、4.2.0.17（构建 270353）、4.2.0.51（构建 270387）、4.2.0.54（构建 270390）、4.2.1（构建 270604）、4.2.1.98（构建 270690）和 4.2.1.99（构建 270691）制作**。
 
 安装器复制一份微信并载入本地动态库，原版 App 不被改写。
 
@@ -21,6 +21,7 @@ Mac微信增强工具，**基于微信 4.1.15.55（构建 270135）、4.2.0.15�
 - **4.2.0.54（270390）**：防撤回、撤回灰字、撤回文字通知、消息屏蔽、退群监控、退群文字通知、原始 ID、语音转发菜单、复读、朋友圈评论复读、多选突破 100 条、禁用消息折叠、圆角头像、当前会话置顶。把原消息原样转发出去仍只在 270135。
 - **4.2.1（270604）**：防撤回、撤回灰字、撤回文字通知、消息屏蔽、退群监控、退群文字通知、原始 ID、语音转发菜单、复读、多选突破上限、禁用消息折叠、圆角头像、当前会话置顶、朋友圈评论复读（可见文字）。评论里的表情还没接上。把原消息原样转发出去仍只在 270135。
 - **4.2.1.98（270690）**：防撤回、撤回灰字、撤回文字通知、消息屏蔽、退群监控、退群文字通知、原始 ID、原始 ID 搜索、语音转发菜单、复读、表情保存本地、消息解密、补全菜单图标、多选突破上限、转发突破上限、自动勾选合并、禁用消息折叠、圆角头像、当前会话置顶、朋友圈评论复读（可见文字）、公众号搜索防闪退、语音搜索防闪退、群名识别。评论里的表情还没接上。把原消息原样转发出去仍只在 270135。
+- **4.2.1.99（270691）**：防撤回、撤回灰字、撤回文字通知、消息屏蔽、退群监控、退群文字通知、原始 ID、原始 ID 搜索、语音转发菜单、复读、表情保存本地、消息解密、补全菜单图标、多选突破上限、转发突破上限、自动勾选合并、禁用消息折叠、圆角头像、当前会话置顶、朋友圈评论复读（可见文字）、公众号搜索防闪退、语音搜索防闪退、群名识别。评论里的表情还没接上。把原消息原样转发出去仍只在 270135。
 
 官方下载：[微信 Mac 4.2.1](https://dldir1v6.qq.com/weixin/Universal/Mac/WeChatMac_4.2.1.dmg)
 
@@ -42,12 +43,12 @@ build/wcrefine-check --app /Applications/WeChat.app
 - **表情保存本地**：右键聊天中的表情包，点击「保存本地」即可导出原图或动图（默认开启）。
 - **消息解密**：支持解密 WCRefine 手机版的普通加密文字、图片、视频与文件，可在聊天右键直接解密预览，也支持在菜单栏解密本地文件或剪贴板文字。
 - **补全菜单图标**：为聊天右键菜单中缺失图标的原生条目（复制、多选、提醒、另存为、在访达中显示等）补齐微信内置图标，可独立开关。
-- **多选突破 100 条**：WCRefine 菜单里打开「多选突破上限」后，聊天多选和转发不再停在 100 条。支持 4.2.0.15（270351）、4.2.0.54（270390）、4.2.1（270604）和 4.2.1.98（270690），默认关闭。已经打开的多选要退出后重进。
-- **转发突破上限**：WCRefine 菜单里打开「转发突破上限」后，转发弹窗选择会话不设上限，不再停在 9 个聊天。支持 4.1.15.55（270135）、4.2.0.15（270351）和 4.2.1.98（270690），默认关闭。已经打开的转发窗口关闭重开后生效。
-- **自动勾选合并**：WCRefine 菜单里打开「自动勾选合并」后，发送 2 张及以上图片或视频时自动显示并默认勾选「发送后合并展示照片」（仍可手动取消）。支持 4.2.1.98（270690），默认关闭。
-- **原始 ID 搜索**：WCRefine 菜单里打开「原始 ID 搜索」后，搜索框支持直接输入好友 `wxid` 或群 ID（至少 4 个字符）搜索联系人与群聊，不影响原微信号搜索。支持 4.2.1.98（270690），默认关闭。
-- **禁用消息折叠**：WCRefine 菜单里打开「禁用消息折叠」后，长消息显示全文，不再收成开头几个字和「…更多」。支持 4.2.0.54（270390）、4.2.1（270604）和 4.2.1.98（270690），默认关闭。已经打开的会话要重新进入。
-- **朋友圈评论复读**：在朋友圈评论上右键，菜单最顶部会多出「复读」。点击后用微信自己的评论发送，把这条评论的正文再发到同一条朋友圈；评论里的表情图片会一起带上。支持 4.2.0.15（270351）和 4.2.0.54（270390）。4.2.1（270604）和 4.2.1.98（270690）可以复读可见文字，评论里的表情还没接上。默认关闭。
+- **多选突破 100 条**：WCRefine 菜单里打开「多选突破上限」后，聊天多选和转发不再停在 100 条。支持 4.2.0.15（270351）、4.2.0.54（270390）、4.2.1（270604）、4.2.1.98（270690）和 4.2.1.99（270691），默认关闭。已经打开的多选要退出后重进。
+- **转发突破上限**：WCRefine 菜单里打开「转发突破上限」后，转发弹窗选择会话不设上限，不再停在 9 个聊天。支持 4.1.15.55（270135）、4.2.0.15（270351）、4.2.1.98（270690）和 4.2.1.99（270691），默认关闭。已经打开的转发窗口关闭重开后生效。
+- **自动勾选合并**：WCRefine 菜单里打开「自动勾选合并」后，发送 2 张及以上图片或视频时自动显示并默认勾选「发送后合并展示照片」（仍可手动取消）。支持 4.2.1.98（270690）和 4.2.1.99（270691），默认关闭。
+- **原始 ID 搜索**：WCRefine 菜单里打开「原始 ID 搜索」后，搜索框支持直接输入好友 `wxid` 或群 ID（至少 4 个字符）搜索联系人与群聊，不影响原微信号搜索。支持 4.2.1.98（270690）和 4.2.1.99（270691），默认关闭。
+- **禁用消息折叠**：WCRefine 菜单里打开「禁用消息折叠」后，长消息显示全文，不再收成开头几个字和「…更多」。支持 4.2.0.54（270390）、4.2.1（270604）、4.2.1.98（270690）和 4.2.1.99（270691），默认关闭。已经打开的会话要重新进入。
+- **朋友圈评论复读**：在朋友圈评论上右键，菜单最顶部会多出「复读」。点击后用微信自己的评论发送，把这条评论的正文再发到同一条朋友圈；评论里的表情图片会一起带上。支持 4.2.0.15（270351）和 4.2.0.54（270390）。4.2.1（270604）、4.2.1.98（270690）和 4.2.1.99（270691）可以复读可见文字，评论里的表情还没接上。默认关闭。
 - **圆角头像**：头像圆角从直角到纯圆可调。
 - **退群监控**：有人退出或被移出时，聊天里出现灰字；可选发送文字通知。
 - **禁用截图检测**：普通截图可以截到微信主窗口，防止使用 AI 接管时获取不到窗口信息。
@@ -130,10 +131,39 @@ Installer/launch.sh ~/Applications/WCRefine-WeChat-2.app
 
 不要只替换 dylib 后手工重签主 App；请使用安装器重新生成副本。
 
+### 截图权限异常排查
+
+由于增强版主副本采用本地 ad-hoc 签名且与原版微信共用 `com.tencent.xinWeChat`，重装或更新版本后 macOS 的屏幕录制权限（TCC）可能仍绑定旧签名，导致「系统设置里已勾选但仍提示无权限」。可在终端执行以下命令重置后重启微信重新授权：
+
+```bash
+tccutil reset ScreenCapture com.tencent.xinWeChat
+```
+
+若使用多开副本，将 `com.tencent.xinWeChat` 替换为对应多开副本的 bundle id（如 `com.tencent.xinWeChat.WCRefineMulti2`）。
+
 ## 社区与更新
 
 - GitHub：<https://github.com/plumblossom26/WCRefine-For-Mac>
 - Telegram 频道：<https://t.me/WCRefine>
+
+## 贡献者
+
+感谢每一位通过提交 PR、反馈 Issue、参与测试或提出改进方案帮助 WCRefine for Mac 变得更好的朋友！无论是代码提交、问题反馈还是复现排查，都是项目的重要贡献（图例：`🚧` 维护、`💻` 代码 / PR、`🐛` 问题反馈、`📓` 测试与复现）。
+
+<!-- ALL-CONTRIBUTORS-LIST:START -->
+<table>
+  <tbody>
+    <tr>
+      <td align="center" valign="top" width="16.66%"><a href="https://github.com/plumblossom26"><img src="https://avatars.githubusercontent.com/u/107661514?v=4&s=100" width="80px;" alt="plumblossom26"/><br /><sub><b>梅花十三</b></sub></a><br /><a href="https://github.com/plumblossom26/WCRefine-For-Mac/commits?author=plumblossom26" title="维护">🚧</a> <a href="https://github.com/plumblossom26/WCRefine-For-Mac/commits?author=plumblossom26" title="代码">💻</a></td>
+      <td align="center" valign="top" width="16.66%"><a href="https://github.com/MyLullaby"><img src="https://avatars.githubusercontent.com/u/16485609?v=4&s=100" width="80px;" alt="MyLullaby"/><br /><sub><b>Lullaby</b></sub></a><br /><a href="https://github.com/MyLullaby/WCRefine-For-Mac/tree/fix/share-packaging" title="Share 扩展打包修复">💻</a> <a href="https://github.com/MyLullaby/WCRefine-For-Mac/tree/fix/share-packaging" title="问题发现">🐛</a></td>
+      <td align="center" valign="top" width="16.66%"><a href="https://github.com/Q8918297"><img src="https://avatars.githubusercontent.com/u/99681378?v=4&s=100" width="80px;" alt="Q8918297"/><br /><sub><b>平凡</b></sub></a><br /><a href="https://github.com/plumblossom26/WCRefine-For-Mac/pull/3" title="Intel 适配 PR">💻</a></td>
+      <td align="center" valign="top" width="16.66%"><a href="https://github.com/gexiaosen"><img src="https://avatars.githubusercontent.com/u/38339412?v=4&s=100" width="80px;" alt="gexiaosen"/><br /><sub><b>Eason</b></sub></a><br /><a href="https://github.com/plumblossom26/WCRefine-For-Mac/issues/2" title="问题反馈">🐛</a></td>
+      <td align="center" valign="top" width="16.66%"><a href="https://github.com/youngslim"><img src="https://avatars.githubusercontent.com/u/37982578?v=4&s=100" width="80px;" alt="youngslim"/><br /><sub><b>youngslim</b></sub></a><br /><a href="https://github.com/plumblossom26/WCRefine-For-Mac/issues/1" title="问题反馈">🐛</a> <a href="https://github.com/plumblossom26/WCRefine-For-Mac/issues/2" title="测试与排查">📓</a></td>
+      <td align="center" valign="top" width="16.66%"><a href="https://github.com/Mio0o0o0o"><img src="https://avatars.githubusercontent.com/u/207887963?v=4&s=100" width="80px;" alt="Mio0o0o0o"/><br /><sub><b>Soso</b></sub></a><br /><a href="https://github.com/plumblossom26/WCRefine-For-Mac/issues/2" title="复现反馈">📓</a></td>
+    </tr>
+  </tbody>
+</table>
+<!-- ALL-CONTRIBUTORS-LIST:END -->
 
 ## 许可与边界
 

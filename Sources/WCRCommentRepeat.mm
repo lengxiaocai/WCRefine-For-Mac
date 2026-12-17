@@ -118,6 +118,12 @@ constexpr uint32_t kFreePrologue270690[4] = {0x900116d0, 0xf9400610, 0xd61f0200,
 constexpr uint32_t kQStringFreePrologue270690[4] = {0xb0013ca8, 0x91060108, 0xeb08001f, 0x54000040};
 constexpr uint32_t kEmojiTypeGetterPrologue270690[4] = {0x900282a8, 0xf9443100, 0xd65f03c0, 0xd100c3ff};
 constexpr uint32_t kDynCastPrologue270690[4] = {0xf00116b0, 0xf9440610, 0xd61f0200, 0xf00116b0};
+// 270691（4.2.1.99）的 ADRP 页和 270690 不同，不能沿用上面 5 组。
+constexpr uint32_t kMallocPrologue270691[4] = {0xd00116f0, 0xf9401a10, 0xd61f0200, 0xd00116f0};
+constexpr uint32_t kFreePrologue270691[4] = {0xd00116f0, 0xf9400610, 0xd61f0200, 0xd00116f0};
+constexpr uint32_t kQStringFreePrologue270691[4] = {0xf0013cc8, 0x91070108, 0xeb08001f, 0x54000040};
+constexpr uint32_t kEmojiTypeGetterPrologue270691[4] = {0xf00282c8, 0xf9446100, 0xd65f03c0, 0xd100c3ff};
+constexpr uint32_t kDynCastPrologue270691[4] = {0xb00116f0, 0xf9440610, 0xd61f0200, 0xb00116f0};
 
 // 评论列表虚表有 kViewVptrOffset 和 kViewVptrAltOffset 两个兄弟类型。行和列表
 // 之间还有内容容器，要沿父链向上找。评论行有 A/B 两套布局，字段偏移见下方
@@ -262,6 +268,23 @@ static const CommentSites kCommentSites[] = {
         0x8a9cdb0, 0x60a6518, 0x87f85d0, 0x87f8640, 0x868b8d8,
         0x8686218, 0, 0x8686ec8, 0, 0x85d4000,
     },
+    {
+        // 270691（4.2.1.99）：菜单构建 0x19d3a40（由 0x1860a44 / 0x1868344 调用）。
+        // 主列表虚表 0x86978e8、备用列表 0x8692ed8，+0x258 都对 +0x268 做同一对 dynamic_cast。
+        // 文字虚表 0x8692228 的 +0x1f8 是 0x1e396e0。描述符槽 0x882a2a0 的值是 0x8d89240。
+        // 字段偏移沿用 270690，没有逐项重走。表情虚表仍是 0。
+        // infoDestroy 0x1e3f30：先释放 +0x30 的 shared_ptr 向量，再按 0x38
+        // 步长销毁 +0x18 的评论记录向量（每条释放 +0x18 与 +0 两个字符串），
+        // 最后释放 +0 的正文长字符串。序言与 270690 一致。
+        "270691",
+        0x19d3a40, 0x1d531f0, 0x60dce48, 0x66d2050, 0x66ce10c,
+        0x65ea82c, 0x680ab90, 0x680ab54, 0x659392c, 0x2146f4,
+        0x1604c, 0x18004, 0x18170, 0x1854e98,
+        0x3d34ae4, 0, 0x1e396e0, 0x1e3f30,
+        0xe0aaac, 0x9b420, 0x680b754, 0x197ce38, 0x882a2a0,
+        0x8aa9280, 0x60ac518, 0x8804960, 0x88049d0, 0x86978e8,
+        0x8692228, 0, 0x8692ed8, 0, 0x85e0000,
+    },
 };
 
 // 270604 的表情对象不在文字控件上，点击时只复读可见文字和模型正文。
@@ -294,12 +317,21 @@ static const CommentFields kCommentFields[] = {
      true, false, false, 0, 0, 0, false},
     {"270690", 0x268, 0x3a8, 0x3b0, 0x200, 0x230, 0x1f8, 0x200,
      true, false, false, 0, 0, 0, false},
+    // 与 270690 同一 ABI 小版本。控制器、文本向量和 A/B 行偏移没有在 270691 上重走。
+    {"270691", 0x268, 0x3a8, 0x3b0, 0x200, 0x230, 0x1f8, 0x200,
+     true, false, false, 0, 0, 0, false},
 };
 
 static const uint32_t *PrologueFor(const char *build, const uint32_t *baseline,
                                    const uint32_t *override270390,
                                    const uint32_t *override270604 = nullptr,
-                                   const uint32_t *override270690 = nullptr) {
+                                   const uint32_t *override270690 = nullptr,
+                                   const uint32_t *override270691 = nullptr) {
+    if (build && strcmp(build, "270691") == 0) {
+        if (override270691) return override270691;
+        if (override270604) return override270604;
+        return baseline;
+    }
     if (build && strcmp(build, "270690") == 0) {
         if (override270690) return override270690;
         if (override270604) return override270604;
@@ -1277,15 +1309,18 @@ BOOL WCRCommentRepeatInstall(const WCRPatchProfile *profile, NSError **error) {
         !VerifyEntry(slide, gSites->makeTitle, kMakeTitlePrologue, @"评论菜单标题", error) ||
         !VerifyEntry(slide, gSites->malloc,
                      PrologueFor(build, kMallocPrologue, kMallocPrologue270390,
-                                 kMallocPrologue270604, kMallocPrologue270690),
+                                 kMallocPrologue270604, kMallocPrologue270690,
+                                 kMallocPrologue270691),
                      @"评论菜单分配", error) ||
         !VerifyEntry(slide, gSites->free,
                      PrologueFor(build, kFreePrologue, kFreePrologue270390,
-                                 kFreePrologue270604, kFreePrologue270690),
+                                 kFreePrologue270604, kFreePrologue270690,
+                                 kFreePrologue270691),
                      @"评论菜单释放", error) ||
         !VerifyEntry(slide, gSites->qstringFree,
                      PrologueFor(build, kQStringFreePrologue, kQStringFreePrologue270390,
-                                 kQStringFreePrologue270604, kQStringFreePrologue270690),
+                                 kQStringFreePrologue270604, kQStringFreePrologue270690,
+                                 kQStringFreePrologue270691),
                      @"评论菜单标题释放", error) ||
         !VerifyEntry(slide, gSites->stringFromQ, kStringFromQPrologue, @"评论文字转换", error) ||
         !VerifyEntry(slide, gSites->stringCopy, kStringCopyPrologue, @"评论文字复制", error) ||
@@ -1296,7 +1331,8 @@ BOOL WCRCommentRepeatInstall(const WCRPatchProfile *profile, NSError **error) {
                      @"表情记录写入", error) ||
         !VerifyEntry(slide, gSites->emojiTypeGetter,
                      PrologueFor(build, kEmojiTypeGetterPrologue, kEmojiTypeGetterPrologue270390,
-                                 kEmojiTypeGetterPrologue270604, kEmojiTypeGetterPrologue270690),
+                                 kEmojiTypeGetterPrologue270604, kEmojiTypeGetterPrologue270690,
+                                 kEmojiTypeGetterPrologue270691),
                      @"表情类型", error) ||
         (gSites->textQString != 0 &&
          !VerifyEntry(slide, gSites->textQString, kTextQStringPrologue, @"评论文字读取", error)) ||
@@ -1310,7 +1346,8 @@ BOOL WCRCommentRepeatInstall(const WCRPatchProfile *profile, NSError **error) {
         !VerifyEntry(slide, gSites->shareRelease, kShareReleasePrologue, @"评论动态释放", error) ||
         !VerifyEntry(slide, gSites->dynCast,
                      PrologueFor(build, kDynCastPrologue, kDynCastPrologue270390,
-                                 kDynCastPrologue270604, kDynCastPrologue270690),
+                                 kDynCastPrologue270604, kDynCastPrologue270690,
+                                 kDynCastPrologue270691),
                      @"评论控制器转换", error) ||
         !VerifyEntry(slide, gSites->submit, kSubmitPrologue, @"评论发送入口", error)) {
         return NO;

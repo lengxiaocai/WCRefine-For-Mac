@@ -144,6 +144,19 @@ static const NotifySites kNotifySites[] = {
         0x8d83860,
         0,
     },
+    {
+        // 270691（4.2.1.99）：复制 0x4268730、析构 0x4269b88、收件人 0x164c2c8、
+        // 转发 0x16be068 与复读同批入口。转发服务是 0x3d34ae4 读到的 0x8d8f8c0。
+        // 尾部字符串槽位与 270690 相同。转换函数仍不调用。
+        "270691",
+        0x4268730,
+        0x4269b88,
+        0x164c2c8,
+        0x16be068,
+        0x898c408,
+        0x8d8f8c0,
+        0,
+    },
 };
 
 static const NotifySites *gSites = nullptr;
@@ -198,7 +211,8 @@ constexpr uint32_t kCopyPrologue270604[4] = {0xa9be4ff4, 0xa9017bfd, 0x910043fd,
 constexpr uint32_t kConvertPrologue[4] = {0xd101c3ff, 0xa9035ff8, 0xa90457f6, 0xa9054ff4};
 
 bool Is421Build(const char *build) {
-    return build && (strcmp(build, "270604") == 0 || strcmp(build, "270690") == 0);
+    return build && (strcmp(build, "270604") == 0 || strcmp(build, "270690") == 0 ||
+                     strcmp(build, "270691") == 0);
 }
 
 bool WideRecipient(const char *build) {
@@ -538,7 +552,8 @@ NSString *RenderNotice(NSString *templateString, NSString *name, NSString *timeT
 
 bool MakeTextShell(uint8_t *bytes) {
     try {
-        const bool is270690 = gSites && strcmp(gSites->build, "270690") == 0;
+        const bool is270690 = gSites && (strcmp(gSites->build, "270690") == 0 ||
+                                         strcmp(gSites->build, "270691") == 0);
         const size_t *offsets = is270690 ? kStringOffsets270690 : kStringOffsets;
         const size_t count = is270690
             ? (sizeof(kStringOffsets270690) / sizeof(kStringOffsets270690[0]))
@@ -1141,7 +1156,8 @@ BOOL WCRRecallNotifySupportsProfile(const WCRPatchProfile *profile) {
         strcmp(profile->buildVersion, "270387") != 0 &&
         strcmp(profile->buildVersion, "270390") != 0 &&
         strcmp(profile->buildVersion, "270604") != 0 &&
-        strcmp(profile->buildVersion, "270690") != 0) return NO;
+        strcmp(profile->buildVersion, "270690") != 0 &&
+        strcmp(profile->buildVersion, "270691") != 0) return NO;
     return profile->messageFinalizerAddress != 0 &&
            NotifySitesFor(profile->buildVersion) != nullptr;
 }

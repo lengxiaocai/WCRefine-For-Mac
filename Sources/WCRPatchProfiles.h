@@ -254,9 +254,10 @@ BOOL WCRHostBundleIdentifierAllowed(NSString *bundleIdentifier, BOOL selfTest);
 /// x22 为空时改跳 0x73127c 的普通文本。字节对不上就不写。其它构建直接返回 YES。
 BOOL WCRInstallNullProfileGuard(NSError **error);
 
-/// 270604：公众号搜索的上报在 0x2ff880 调用 nlohmann::json::dump，
+/// 270604：公众号搜索的上报在 0x2ff880 调用 nlohmann::json::dump
+/// （补丁窗口 0x2ff868）。270690 的窗口在 0x3058e8，270691 在 0x305a28。
 /// w4=0 是 error_handler::strict。log_buffer 里的历史词若含非法 UTF-8，
-/// dump 在 0xafdf8 抛 type_error.316，调用方没有 catch，进程 abort。
+/// dump 抛 type_error，调用方没有 catch，进程 abort。
 /// 这 28 字节只出现一次。把 mov w4,#0 改成 mov w4,#1（replace），
 /// 非法字节换成 U+FFFD。字节对不上就不写。其它构建直接返回 YES。
 BOOL WCRInstallBrandSearchDumpGuard(NSError **error);
@@ -264,6 +265,7 @@ BOOL WCRInstallBrandSearchDumpGuard(NSError **error);
 /// 270690：搜索聊天记录里的语音条，转写视图还没建出来时
 /// onVoiceTextUpdated（0x4fe5d8）和 onVoiceTranscribing（0x4fe3bc）
 /// 的 cbz 在 +0x4c0 为空时仍跳进去读 +0x538，空指针闪退。
+/// 270691 同一对回调在 0x4fe718 和 0x4fe4fc，cbz 的跳转目标没变。
 /// 两处各 24 字节只出现一次。把 cbz 改跳到清理并返回。
 /// 字节对不上就不写。其它构建直接返回 YES。
 BOOL WCRInstallVoiceTextViewNullGuard(NSError **error);
