@@ -2,8 +2,18 @@
 
 **Mac 微信优化增强工具** · 复制一份微信载入本地动态库，原版 App 不被改写
 
-![macOS 12+](https://img.shields.io/badge/macOS-12%2B-000000?style=flat-square\&logo=apple\&logoColor=white) ![arm64 / x86\_64](https://img.shields.io/badge/arch-arm64%20%7C%20x86__64-555555?style=flat-square)
-![License MIT](https://img.shields.io/badge/license-MIT-07C160?style=flat-square) ![GitHub stars](https://img.shields.io/github/stars/plumblossom26/WCRefine-For-Mac?style=flat-square\&color=07C160)
+![WCRefine for Mac 功能示意](Resources/WCRefine-hero.png)
+
+![macOS 12+](https://img.shields.io/badge/macOS-12%2B-000000?style=flat-square\&logo=apple\&logoColor=white)
+
+
+
+![arm64 / x86\_64](https://img.shields.io/badge/arch-arm64%20%7C%20x86__64-555555?style=flat-square)
+
+![License MIT](https://img.shields.io/badge/license-MIT-07C160?style=flat-square)
+
+![GitHub stars](https://img.shields.io/github/stars/plumblossom26/WCRefine-For-Mac?style=flat-square\&color=07C160)
+
 ![Telegram](https://img.shields.io/badge/Telegram-@WCRefine-26A5E4?style=flat-square\&logo=telegram\&logoColor=white)
 
 > **非官方项目**：WCRefine 与腾讯、微信、Apple 均无隶属、授权或背书关系。「WeChat」「微信」「Mac」等名称仅用于说明兼容对象。本项目不包含、不分发微信安装包，也不提供绕过账号限制或解密聊天数据的能力。
@@ -179,26 +189,13 @@ tccutil reset ScreenCapture com.tencent.xinWeChat
 
 - GitHub：<https://github.com/plumblossom26/WCRefine-For-Mac>
 - Telegram 频道：<https://t.me/WCRefine>
-- 微信公众号：WCRefine  
+- 微信公众号：WCRefine
 
 ## 贡献者
 
 感谢每一位通过提交 PR、反馈 Issue、参与测试或提出建议帮助 WCRefine for Mac 变得更好的朋友！
 
-<table>
-  <tbody>
-    <tr>
-      <td align="center" valign="top" width="33.33%" style="text-align:center;"><a href="https://github.com/plumblossom26"><img src="https://avatars.githubusercontent.com/u/107661514?v=4&s=100" width="40" height="40" alt="plumblossom26" /><br /><b>梅花十三</b></a><br /><sub><a href="https://github.com/plumblossom26/WCRefine-For-Mac/commits?author=plumblossom26" title="维护">维护</a> · <a href="https://github.com/plumblossom26/WCRefine-For-Mac/commits?author=plumblossom26" title="代码">代码</a></sub></td>
-      <td align="center" valign="top" width="33.33%" style="text-align:center;"><a href="https://github.com/Q8918297"><img src="https://avatars.githubusercontent.com/u/99681378?v=4&s=100" width="40" height="40" alt="Q8918297" /><br /><b>平凡</b></a><br /><sub><a href="https://github.com/plumblossom26/WCRefine-For-Mac/pull/3" title="Intel 适配 PR">代码 / PR</a></sub></td>
-      <td align="center" valign="top" width="33.33%" style="text-align:center;"><a href="https://github.com/MyLullaby"><img src="https://avatars.githubusercontent.com/u/16485609?v=4&s=100" width="40" height="40" alt="MyLullaby" /><br /><b>Lullaby</b></a><br /><sub><a href="https://github.com/MyLullaby/WCRefine-For-Mac/tree/fix/share-packaging" title="Share 扩展打包修复">代码 / PR</a> · <a href="https://github.com/MyLullaby/WCRefine-For-Mac/tree/fix/share-packaging" title="问题发现">问题反馈</a></sub></td>
-    </tr>
-    <tr>
-      <td align="center" valign="top" width="33.33%" style="text-align:center;"><a href="https://github.com/gexiaosen"><img src="https://avatars.githubusercontent.com/u/38339412?v=4&s=100" width="40" height="40" alt="gexiaosen" /><br /><b>Eason</b></a><br /><sub><a href="https://github.com/plumblossom26/WCRefine-For-Mac/issues/2" title="问题反馈">问题反馈</a></sub></td>
-      <td align="center" valign="top" width="33.33%" style="text-align:center;"><a href="https://github.com/youngslim"><img src="https://avatars.githubusercontent.com/u/37982578?v=4&s=100" width="40" height="40" alt="youngslim" /><br /><b>youngslim</b></a><br /><sub><a href="https://github.com/plumblossom26/WCRefine-For-Mac/issues/1" title="问题反馈">问题反馈</a> · <a href="https://github.com/plumblossom26/WCRefine-For-Mac/issues/2" title="测试与排查">测试与复现</a></sub></td>
-      <td align="center" valign="top" width="33.33%" style="text-align:center;"><a href="https://github.com/Mio0o0o0o"><img src="https://avatars.githubusercontent.com/u/207887963?v=4&s=100" width="40" height="40" alt="Mio0o0o0o" /><br /><b>Soso</b></a><br /><sub><a href="https://github.com/plumblossom26/WCRefine-For-Mac/issues/2" title="复现反馈">测试与复现</a></sub></td>
-    </tr>
-  </tbody>
-</table>
+<table><tr><td style="vertical-align:top"><img src="https://avatars.githubusercontent.com/u/107661514?v=4&amp;s=100" alt="plumblossom26" data-type="Image"><p style="text-align:center"><strong>梅花十三</strong></p><p style="text-align:center"><a href="https://github.com/plumblossom26/WCRefine-For-Mac/commits?author=plumblossom26">维护</a> · <a href="https://github.com/plumblossom26/WCRefine-For-Mac/commits?author=plumblossom26">代码</a></p></td><td style="vertical-align:top"><img src="https://avatars.githubusercontent.com/u/99681378?v=4&amp;s=100" alt="Q8918297" data-type="Image"><p style="text-align:center"><strong>平凡</strong></p><p style="text-align:center"><a href="https://github.com/plumblossom26/WCRefine-For-Mac/pull/3">代码 / PR</a></p></td><td style="vertical-align:top"><img src="https://avatars.githubusercontent.com/u/16485609?v=4&amp;s=100" alt="MyLullaby" data-type="Image"><p style="text-align:center"><strong>Lullaby</strong></p><p style="text-align:center"><a href="https://github.com/MyLullaby/WCRefine-For-Mac/tree/fix/share-packaging">代码 / PR</a> · <a href="https://github.com/MyLullaby/WCRefine-For-Mac/tree/fix/share-packaging">问题反馈</a></p></td></tr><tr><td style="vertical-align:top"><img src="https://avatars.githubusercontent.com/u/38339412?v=4&amp;s=100" alt="gexiaosen" data-type="Image"><p style="text-align:center"><strong>Eason</strong></p><p style="text-align:center"><a href="https://github.com/plumblossom26/WCRefine-For-Mac/issues/2">问题反馈</a></p></td><td style="vertical-align:top"><img src="https://avatars.githubusercontent.com/u/37982578?v=4&amp;s=100" alt="youngslim" data-type="Image"><p style="text-align:center"><strong>youngslim</strong></p><p style="text-align:center"><a href="https://github.com/plumblossom26/WCRefine-For-Mac/issues/1">问题反馈</a> · <a href="https://github.com/plumblossom26/WCRefine-For-Mac/issues/2">测试与复现</a></p></td><td style="vertical-align:top"><img src="https://avatars.githubusercontent.com/u/207887963?v=4&amp;s=100" alt="Mio0o0o0o" data-type="Image"><p style="text-align:center"><strong>Soso</strong></p><p style="text-align:center"><a href="https://github.com/plumblossom26/WCRefine-For-Mac/issues/2">测试与复现</a></p></td></tr></table>
 
 ## 许可与边界
 
