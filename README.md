@@ -152,13 +152,21 @@ Installer/launch.sh ~/Applications/WCRefine-WeChat-2.app
 
 ### 截图权限异常排查
 
-由于增强版主副本采用本地 ad-hoc 签名且与原版微信共用 `com.tencent.xinWeChat`，重装或更新版本后 macOS 的屏幕录制权限（TCC）可能仍绑定旧签名，导致「系统设置里已勾选但仍提示无权限」。可在终端执行以下命令重置后重启微信重新授权：
+先区分两种不同的「截图权限」，处理方式不同：
+
+1. **截图发黑 / AI 或截图工具抓不到微信窗口**：这是微信自身的防截图（`NSWindowSharingNone`），与 macOS 授权无关。保持 WCRefine 菜单里「禁用截图检测」开启即可（默认开启），无需动系统设置。
+2. **系统弹窗提示无屏幕录制权限**：这才是 macOS 的 TCC 屏幕录制权限。增强版主副本用本地 ad-hoc 签名且与原版共用 `com.tencent.xinWeChat`，**每次覆盖安装 / 升级都会重新签名**，TCC 仍绑定旧签名的授权，于是出现「系统设置里已勾选但仍提示无权限」「删掉 App 重新添加才行，升级后又失效」的现象。单靠在系统设置里取消再勾选通常无效。
+
+彻底解决要在**覆盖安装 / 升级之后**重置该 bundle id 的屏幕录制授权，再重新授权：
 
 ```bash
+# 主副本
 tccutil reset ScreenCapture com.tencent.xinWeChat
+# 多开副本：换成对应 bundle id，例如
+# tccutil reset ScreenCapture com.tencent.xinWeChat.WCRefineMulti2
 ```
 
-若使用多开副本，将 `com.tencent.xinWeChat` 替换为对应多开副本的 bundle id（如 `com.tencent.xinWeChat.WCRefineMulti2`）。
+然后**完全退出微信再重新打开**，首次启动会重新弹出授权请求，在系统设置里勾选即可。注意 `tccutil reset` 会清掉该 App 已有的屏幕录制授权，所以重置后必须重新勾选一次。若重置后弹窗不再出现，到「系统设置 → 隐私与安全性 → 屏幕录制」手动删除对应条目，重启微信后再重新添加。
 
 ## 社区与更新
 

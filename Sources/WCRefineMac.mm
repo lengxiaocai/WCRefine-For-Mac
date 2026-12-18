@@ -3758,6 +3758,10 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
 @end
 
 static IMP gOriginalSetMainMenu = NULL;
+// 主菜单 addItem 通知合并/防重入状态（均在主队列串行访问）。
+// 见 WCRInstallMenuGuard 里 NSMenuDidAddItemNotification 的说明。
+static NSUInteger gMenuReorderGeneration = 0;
+static BOOL gMenuReordering = NO;
 
 static void WCRMainMenuSet(id self, SEL _cmd, NSMenu *menu) {
     // 在交给 AppKit 切换主菜单前同步挂好缓存的 WCRefine 菜单项，
@@ -3785,19 +3789,32 @@ static void WCRInstallMenuGuard(void) {
         if (!method) return;
         gOriginalSetMainMenu = method_setImplementation(method, (IMP)WCRMainMenuSet);
         // Qt 会在 setMainMenu 之后继续往主菜单里追加自己的菜单项，后加的项会把
-        // WCRefine 顶到前面。只要主菜单新增了条目，就在下一轮 runloop 把
-        // WCRefine 挪回最末（「帮助」之后）。
+        // WCRefine 顶到前面。原来的做法：每收到一次 addItem 通知就 dispatch 一次
+        // removeItem/addItem 把 WCRefine 挪回末尾。但 addItem 自己也会发这个通知，
+        // 于是形成「通知 -> 增删 -> 再通知」的连锁；Qt 重建菜单时一次加好几项，
+        // 同一菜单项被反复移除/插入，在菜单栏上表现为闪烁和跳动（issue #2）。
+        // 现在做两件事收敛抖动（不加延迟，避免位置短暂错位）：
+        //   1) 重入保护：挪动过程中由 addItem 触发的通知直接忽略，切断连锁；
+        //   2) 代次合并：同一批同步追加产生的多次通知只保留最后一代执行一次，
+        //      避免为每个新增项各排一次位。
         [[NSNotificationCenter defaultCenter]
             addObserverForName:NSMenuDidAddItemNotification
                         object:nil
                          queue:[NSOperationQueue mainQueue]
                     usingBlock:^(NSNotification *note) {
+            if (gMenuReordering) return;
             NSMenu *mainMenu = [NSApp mainMenu];
             if (!gMenuController || !mainMenu || note.object != mainMenu) return;
+            NSUInteger generation = ++gMenuReorderGeneration;
             dispatch_async(dispatch_get_main_queue(), ^{
+                // 有更新的代次入队，本代不再排位，交给最后一代统一处理。
+                if (generation != gMenuReorderGeneration) return;
                 NSMenu *current = [NSApp mainMenu];
                 if (!current || !gMenuController) return;
-                if ([gMenuController moveTopItemToEndOfMainMenu:current]) {
+                gMenuReordering = YES;
+                BOOL moved = [gMenuController moveTopItemToEndOfMainMenu:current];
+                gMenuReordering = NO;
+                if (moved) {
                     [gMenuController refreshState];
                 }
             });
