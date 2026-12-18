@@ -136,7 +136,10 @@ dist: all
 		test "$$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$$tmp/WCRefine-for-Mac.app/Contents/Info.plist")" = "WCRefine.icns" && \
 		for binary in $(BUNDLE_BINARIES); do \
 			path="$$tmp/WCRefine-for-Mac.app/$$binary"; \
-			test -x "$$path" && lipo "$$path" -verify_arch $(BUILD_ARCHS) || exit 1; \
+			test -x "$$path" || exit 1; \
+			for arch in $(BUILD_ARCHS); do \
+				lipo "$$path" -verify_arch "$$arch" || exit 1; \
+			done; \
 		done && codesign --verify --deep --strict "$$tmp/WCRefine-for-Mac.app"
 	cd dist && shasum -a 256 "$(notdir $(DIST_SOURCE))" "$(notdir $(DIST_APP))" \
 		> "$(DIST_NAME)-sha256.txt"
