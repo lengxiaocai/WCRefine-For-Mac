@@ -6,7 +6,7 @@
 - 新增支持自动领取红包、自动接收转账。
 - 兼容 Intel Mac（x86_64）。（#6）
 
-[点击下载官方最新版正式版](https://github.com/plumblossom26/WCRefine-For-Mac/releases)
+[点击下载官方最新版正式版](https://github.com/plumblossom26/WCRefine-For-Mac/releases/latest)
 
 ### 修复
 - 修复菜单栏 WCRefine 菜单闪烁、跳动：合并主菜单新增条目的通知并加防重入，避免重建菜单时反复移除、插入菜单项。（#2）
