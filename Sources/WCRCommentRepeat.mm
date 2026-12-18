@@ -1751,6 +1751,7 @@ BOOL WCRCommentRepeatUninstall(NSError **error) {
 #if defined(__x86_64__)
     NSError *hookError = nil;
     if (!WCRX86HookUninstall(&gBuilderHook, &hookError)) {
+        gEnabled.store(true);
         if (error) *error = hookError;
         return NO;
     }
@@ -1763,6 +1764,7 @@ BOOL WCRCommentRepeatUninstall(NSError **error) {
     NSError *patchError = nil;
     if (gBuilderEntry &&
         !WCRPatchCodeBytes(gBuilderEntry, gSavedPrologue, sizeof(gSavedPrologue), &patchError)) {
+        gEnabled.store(true);
         if (error) *error = patchError;
         return NO;
     }

@@ -2107,6 +2107,13 @@ static BOOL UninstallMenuHookIfIdle(NSError **error) {
     return YES;
 }
 
+static BOOL DisableMenuFeature(std::atomic_bool &enabled, NSError **error) {
+    const bool previous = enabled.exchange(false);
+    if (UninstallMenuHookIfIdle(error)) return YES;
+    enabled.store(previous);
+    return NO;
+}
+
 BOOL WCRMessageRepeatInstall(const WCRPatchProfile *profile, NSError **error) {
     if (!EnsureMenuHookInstalled(profile, error)) return NO;
     gEnabled.store(true);
@@ -2114,8 +2121,7 @@ BOOL WCRMessageRepeatInstall(const WCRPatchProfile *profile, NSError **error) {
 }
 
 BOOL WCRMessageRepeatUninstall(NSError **error) {
-    gEnabled.store(false);
-    return UninstallMenuHookIfIdle(error);
+    return DisableMenuFeature(gEnabled, error);
 }
 
 BOOL WCRMessageRepeatIsInstalled(void) {
@@ -2129,8 +2135,7 @@ BOOL WCRMessageRepeatInstallDecrypt(const WCRPatchProfile *profile, NSError **er
 }
 
 BOOL WCRMessageRepeatUninstallDecrypt(NSError **error) {
-    gDecryptEnabled.store(false);
-    return UninstallMenuHookIfIdle(error);
+    return DisableMenuFeature(gDecryptEnabled, error);
 }
 
 BOOL WCRMessageRepeatIsDecryptInstalled(void) {
@@ -2144,8 +2149,7 @@ BOOL WCRMessageRepeatInstallEmoticonSave(const WCRPatchProfile *profile, NSError
 }
 
 BOOL WCRMessageRepeatUninstallEmoticonSave(NSError **error) {
-    gEmoticonSaveEnabled.store(false);
-    return UninstallMenuHookIfIdle(error);
+    return DisableMenuFeature(gEmoticonSaveEnabled, error);
 }
 
 BOOL WCRMessageRepeatIsEmoticonSaveInstalled(void) {
@@ -2159,8 +2163,7 @@ BOOL WCRMessageRepeatInstallMenuIconFill(const WCRPatchProfile *profile, NSError
 }
 
 BOOL WCRMessageRepeatUninstallMenuIconFill(NSError **error) {
-    gMenuIconFillEnabled.store(false);
-    return UninstallMenuHookIfIdle(error);
+    return DisableMenuFeature(gMenuIconFillEnabled, error);
 }
 
 BOOL WCRMessageRepeatIsMenuIconFillInstalled(void) {

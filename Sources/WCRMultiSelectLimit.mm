@@ -212,9 +212,9 @@ BOOL WCRMultiSelectLimitInstall(const WCRPatchProfile *profile, NSError **error)
 
 BOOL WCRMultiSelectLimitUninstall(NSError **error) {
 #if defined(__x86_64__)
+    gInstalled.store(false);
     if (!WCRX86RestorePatches(gSavedX86, gSavedX86Count, error)) return NO;
     gSavedX86Count = 0;
-    gInstalled.store(false);
     return YES;
 #else
     if (!gInstalled.load()) return YES;

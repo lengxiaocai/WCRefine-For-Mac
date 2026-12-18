@@ -21,6 +21,29 @@ static void WCRReport(WCRInstallProgressBlock progress, NSString *message) {
     if (progress) progress(message);
 }
 
+static BOOL WCRCheckPluginArchitectures(NSURL *app, NSURL *plugin, NSError **error) {
+    NSURL *executable = [app URLByAppendingPathComponent:@"Contents/MacOS/WeChat"];
+    NSArray<NSNumber *> *required = CFBridgingRelease(
+        CFBundleCopyExecutableArchitecturesForURL((__bridge CFURLRef)executable));
+    NSArray<NSNumber *> *available = CFBridgingRelease(
+        CFBundleCopyExecutableArchitecturesForURL((__bridge CFURLRef)plugin));
+    if (![required containsObject:@(WCRHostCPUType())] || !available.count) {
+        if (error) *error = WCRInstallError(@"无法确认微信主程序和插件支持当前 Mac 架构");
+        return NO;
+    }
+    for (NSNumber *cpu in @[@(kCFBundleExecutableArchitectureARM64),
+                            @(kCFBundleExecutableArchitectureX86_64)]) {
+        if ([required containsObject:cpu] && ![available containsObject:cpu]) {
+            NSString *name = cpu.unsignedIntValue == kCFBundleExecutableArchitectureARM64
+                ? @"arm64" : @"x86_64";
+            if (error) *error = WCRInstallError([NSString stringWithFormat:
+                @"微信需要 %@ 架构，插件缺少该架构。请使用通用版插件。", name]);
+            return NO;
+        }
+    }
+    return YES;
+}
+
 static BOOL WCRRunProcess(NSString *launchPath,
                           NSArray<NSString *> *arguments,
                           NSError **error) {
@@ -273,6 +296,9 @@ BOOL WCRInstallEnhancedCopyWithOptions(NSURL *sourceApp,
         }
     }
 
+    NSURL *plugin = [NSURL fileURLWithPath:dylibPath];
+    if (!WCRCheckPluginArchitectures(sourceApp, plugin, error)) return NO;
+
     NSURL *parent = destinationApp.URLByDeletingLastPathComponent;
     if (![fileManager createDirectoryAtURL:parent
                withIntermediateDirectories:YES
@@ -308,7 +334,8 @@ BOOL WCRInstallEnhancedCopyWithOptions(NSURL *sourceApp,
         NSURL *resourcesURL = [NSURL fileURLWithPath:resourcesPath isDirectory:YES];
         NSURL *installedDylib = [resourcesURL URLByAppendingPathComponent:@"WCRefineMac.dylib"];
         WCRReport(progress, @"写入 WCRefine 插件…");
-        if (!WCRCopyItem([NSURL fileURLWithPath:dylibPath], installedDylib, &operationError)) {
+        if (!WCRCopyItem(plugin, installedDylib, &operationError) ||
+            !WCRCheckPluginArchitectures(temporaryApp, installedDylib, &operationError)) {
             @throw operationError;
         }
 
