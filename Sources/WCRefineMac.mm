@@ -91,6 +91,22 @@ static void WCRMigrateReceiptPreferences(void) {
             [defaults removeObjectForKey:key];
         }
     }
+    // 旧版共用的自动回复文本迁移到红包/转账两个独立键。
+    NSString *legacyReplyKey = @"WCRefineMacAutoReceiveReplyText";
+    NSString *legacyReply = [defaults stringForKey:legacyReplyKey];
+    if (legacyReply.length) {
+        if ([defaults objectForKey:kWCRAutoReceivePacketReplyKey] == nil) {
+            [defaults setObject:legacyReply forKey:kWCRAutoReceivePacketReplyKey];
+        }
+        if ([defaults objectForKey:kWCRAutoReceiveTransferReplyKey] == nil) {
+            [defaults setObject:legacyReply forKey:kWCRAutoReceiveTransferReplyKey];
+        }
+        [defaults removeObjectForKey:legacyReplyKey];
+    }
+    // 手动绑定账号已移除，清掉遗留值。
+    if ([defaults objectForKey:@"WCRefineMacAutoReceiveManualAccount"]) {
+        [defaults removeObjectForKey:@"WCRefineMacAutoReceiveManualAccount"];
+    }
     if ([defaults objectForKey:kWCRTransferAccountKey] == nil) return;
     NSData *legacy = [defaults dataForKey:kWCRTransferAccountKey];
     if (legacy.length == 32) {
@@ -161,6 +177,12 @@ static NSString *WCRRecallNotifyTargetLabel(void) {
 @property(nonatomic, strong) NSMenuItem *transferParentItem;
 @property(nonatomic, strong) NSMenuItem *transferPrivateItem;
 @property(nonatomic, strong) NSMenuItem *transferGroupItem;
+@property(nonatomic, strong) NSMenuItem *autoReceivePacketDelayItem;
+@property(nonatomic, strong) NSMenuItem *autoReceiveTransferDelayItem;
+@property(nonatomic, strong) NSMenuItem *autoReceivePacketReplyItem;
+@property(nonatomic, strong) NSMenuItem *autoReceiveTransferReplyItem;
+@property(nonatomic, strong) NSMenu *automationMenu;
+@property(nonatomic, strong) NSMenuItem *automationParentItem;
 @property(nonatomic, strong) NSMenuItem *messageBlockItem;
 @property(nonatomic, strong) NSMenuItem *messageBlockParentItem;
 @property(nonatomic, strong) NSMenuItem *messageBlockPickerItem;
@@ -970,7 +992,17 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
                              WCRTransferReceiveSupportsProfile(profile);
     BOOL receiveRequested = (privatePacketAccount.length || groupPacketAccount.length || transferRequested) &&
                             WCRAutoReceiveSupportsProfile(profile);
-    if (!receiveRequested) WCRAutoReceiveConfigure(nullptr, nil, nil, nil, nil, nil);
+    if (!receiveRequested) {
+        WCRAutoReceiveDebugLog([NSString stringWithFormat:
+            @"sync off profile=%p build=%s supports=%d transferSupports=%d pktPriv=%lu pktGroup=%lu trPriv=%lu trGroup=%lu installed=%d",
+            profile, profile && profile->buildVersion ? profile->buildVersion : "(nil)",
+            WCRAutoReceiveSupportsProfile(profile) ? 1 : 0,
+            WCRTransferReceiveSupportsProfile(profile) ? 1 : 0,
+            (unsigned long)privatePacketAccount.length, (unsigned long)groupPacketAccount.length,
+            (unsigned long)privateTransferAccount.length, (unsigned long)groupTransferAccount.length,
+            WCRMessageCaptureIsInstalled() ? 1 : 0]);
+        WCRAutoReceiveConfigure(nullptr, nil, nil, nil, nil, nil);
+    }
 
     if (groupLeaveRequested) {
         if (WCRGroupLeaveMonitorInstall(profile, &leaveError)) {
@@ -1024,7 +1056,13 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
             if (error) *error = profileError;
             captureReady = NO;
         } else {
-            captureReady = WCRMessageCaptureInstall(profile, error);
+            NSError *installError = nil;
+            captureReady = WCRMessageCaptureInstall(profile, &installError);
+            if (!captureReady) {
+                WCRAutoReceiveDebugLog([NSString stringWithFormat:
+                    @"capture install failed: %@", installError.localizedDescription ?: @"(null)"]);
+            }
+            if (error && !captureReady && installError) *error = installError;
         }
     }
     WCRMessageCaptureSetPreCaptureActive(captureNeeded && captureReady);
@@ -1056,11 +1094,17 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
 
     if (receiveRequested) {
         BOOL ready = WCRMessageCaptureIsInstalled();
+        NSError *configureError = nil;
         if (!ready ||
             !WCRAutoReceiveConfigure(profile, privatePacketAccount, groupPacketAccount,
                                      transferRequested ? privateTransferAccount : nil,
-                                     transferRequested ? groupTransferAccount : nil, error)) {
+                                     transferRequested ? groupTransferAccount : nil,
+                                     &configureError)) {
+            WCRAutoReceiveDebugLog([NSString stringWithFormat:
+                @"sync configure failed ready=%d error=%@", ready ? 1 : 0,
+                configureError.localizedDescription ?: @"(null)"]);
             WCRAutoReceiveConfigure(nullptr, nil, nil, nil, nil, nil);
+            if (error && configureError) *error = configureError;
             return NO;
         }
     }
@@ -1683,6 +1727,18 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
                                                        action:@selector(toggleVoiceForward:)
                                                          menu:submenu];
 
+    // 自动功能集中入口：语音自动转文、自动勾选合并、自动领取红包、自动接收转账。
+    NSMenu *automationMenu = [[NSMenu alloc] initWithTitle:@"自动功能相关"];
+    automationMenu.delegate = self;
+    automationMenu.autoenablesItems = NO;
+    self.automationMenu = automationMenu;
+    NSMenuItem *automationParent = [[NSMenuItem alloc] initWithTitle:@"自动功能相关"
+                                                              action:nil
+                                                       keyEquivalent:@""];
+    self.automationParentItem = automationParent;
+    automationParent.submenu = automationMenu;
+    [submenu addItem:automationParent];
+
     // 父行标题和三个子开关都不同，点父行只展开。子开关各自动作，避免被收成互斥组。
     NSMenu *voiceAutoTextMenu = [[NSMenu alloc] initWithTitle:@"语音自动转文"];
     voiceAutoTextMenu.delegate = self;
@@ -1706,7 +1762,7 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
                                                            keyEquivalent:@""];
     self.voiceAutoTextParentItem = voiceAutoTextParent;
     voiceAutoTextParent.submenu = voiceAutoTextMenu;
-    [submenu addItem:voiceAutoTextParent];
+    [automationMenu addItem:voiceAutoTextParent];
 
     self.messageRepeatItem = [self persistentMenuItemWithTitle:@"启用消息复读"
                                                         action:@selector(toggleMessageRepeat:)
@@ -1750,7 +1806,7 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
                                                          menu:submenu];
     self.autoMergeItem = [self persistentMenuItemWithTitle:@"自动勾选合并"
                                                     action:@selector(toggleAutoMerge:)
-                                                      menu:submenu];
+                                                      menu:automationMenu];
     self.idSearchItem = [self persistentMenuItemWithTitle:@"原始 ID 搜索"
                                                    action:@selector(toggleIDSearch:)
                                                      menu:submenu];
@@ -1770,7 +1826,21 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     self.redPacketGroupItem = [self persistentMenuItemWithTitle:@"群聊红包"
                                                          action:@selector(toggleAutoReceive:)
                                                            menu:packetMenu];
-    self.redPacketParentItem = [submenu addItemWithTitle:packetMenu.title action:nil keyEquivalent:@""];
+    [packetMenu addItem:[NSMenuItem separatorItem]];
+    self.autoReceivePacketDelayItem = [[NSMenuItem alloc] initWithTitle:@"领取延迟…"
+                                                                action:@selector(promptAutoReceiveDelay:)
+                                                         keyEquivalent:@""];
+    self.autoReceivePacketDelayItem.target = self;
+    [packetMenu addItem:self.autoReceivePacketDelayItem];
+    self.autoReceivePacketReplyItem = [[NSMenuItem alloc] initWithTitle:@"领取后自动回复…"
+                                                                action:@selector(promptAutoReceiveReply:)
+                                                         keyEquivalent:@""];
+    self.autoReceivePacketReplyItem.target = self;
+    self.autoReceivePacketReplyItem.representedObject = @NO;
+    [packetMenu addItem:self.autoReceivePacketReplyItem];
+    self.redPacketParentItem = [automationMenu addItemWithTitle:packetMenu.title
+                                                          action:nil
+                                                   keyEquivalent:@""];
     self.redPacketParentItem.submenu = packetMenu;
 
     NSMenu *transferMenu = [[NSMenu alloc] initWithTitle:@"自动接收转账"];
@@ -1782,7 +1852,21 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     self.transferGroupItem = [self persistentMenuItemWithTitle:@"群聊转账"
                                                        action:@selector(toggleAutoReceive:)
                                                          menu:transferMenu];
-    self.transferParentItem = [submenu addItemWithTitle:transferMenu.title action:nil keyEquivalent:@""];
+    [transferMenu addItem:[NSMenuItem separatorItem]];
+    self.autoReceiveTransferDelayItem = [[NSMenuItem alloc] initWithTitle:@"领取延迟…"
+                                                                  action:@selector(promptAutoReceiveDelay:)
+                                                           keyEquivalent:@""];
+    self.autoReceiveTransferDelayItem.target = self;
+    [transferMenu addItem:self.autoReceiveTransferDelayItem];
+    self.autoReceiveTransferReplyItem = [[NSMenuItem alloc] initWithTitle:@"领取后自动回复…"
+                                                                  action:@selector(promptAutoReceiveReply:)
+                                                           keyEquivalent:@""];
+    self.autoReceiveTransferReplyItem.target = self;
+    self.autoReceiveTransferReplyItem.representedObject = @YES;
+    [transferMenu addItem:self.autoReceiveTransferReplyItem];
+    self.transferParentItem = [automationMenu addItemWithTitle:transferMenu.title
+                                                         action:nil
+                                                  keyEquivalent:@""];
     self.transferParentItem.submenu = transferMenu;
 
     // 消息屏蔽：Mac 没有资料页注入点。用最近会话多选联系人和群，
@@ -2305,27 +2389,22 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     os_log_info(WCRLog(), "auto-update block changed enabled=%{public}d", enable ? 1 : 0);
 }
 
-- (void)toggleAutoReceive:(NSMenuItem *)sender {
-    WCRMigrateReceiptPreferences();
-    BOOL transfer = sender == self.transferPrivateItem || sender == self.transferGroupItem;
-    NSString *key = nil;
-    if (transfer) {
-        key = sender == self.transferGroupItem
-            ? kWCRTransferGroupAccountKey : kWCRTransferPrivateAccountKey;
-    } else {
-        key = sender == self.redPacketGroupItem ? kWCRRedPacketGroupKey : kWCRRedPacketPrivateKey;
-    }
+- (void)applyAutoReceiveToggleForSender:(NSMenuItem *)sender
+                                    key:(NSString *)key
+                                 enable:(BOOL)enable
+                               transfer:(BOOL)transfer
+                               previous:(id)previous {
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-    id previous = [defaults objectForKey:key];
-    BOOL enable = !WCRAutoReceiveEnabledForKey(key);
-    const WCRPatchProfile *profile = WCRCurrentProcessProfile(nil);
-    if (enable && !(transfer ? WCRTransferReceiveSupportsProfile(profile)
-                             : WCRAutoReceiveSupportsProfile(profile))) return;
     if (enable) {
-        NSData *value = WCRAutoReceiveAccountToken();
+        NSError *accountError = nil;
+        NSData *value = WCRAutoReceiveAccountTokenWithError(&accountError);
         if (!value) {
-            [self showFailureTitle:@"暂时无法识别登录账号" error:[NSError errorWithDomain:@"WCRefineMac"
-                code:1 userInfo:@{NSLocalizedDescriptionKey: @"请先登录微信，待识别到本人账号后再开启。"}]];
+            [self showFailureTitle:@"无法识别登录账号"
+                             error:accountError ?: [NSError errorWithDomain:@"com.wcrefine.mac.autoreceive"
+                                                                       code:1
+                                                                   userInfo:@{NSLocalizedDescriptionKey :
+                                                                       @"暂时无法从微信读取当前登录账号，请确认微信已登录后再试。"}]];
+            [self refreshState];
             return;
         }
         [defaults setObject:value forKey:key];
@@ -2342,6 +2421,86 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
             : @"无法开启自动领取红包";
         [self showFailureTitle:title error:error];
     }
+    [self refreshState];
+}
+
+- (void)toggleAutoReceive:(NSMenuItem *)sender {
+    WCRMigrateReceiptPreferences();
+    BOOL transfer = sender == self.transferPrivateItem || sender == self.transferGroupItem;
+    NSString *key = nil;
+    if (transfer) {
+        key = sender == self.transferGroupItem
+            ? kWCRTransferGroupAccountKey : kWCRTransferPrivateAccountKey;
+    } else {
+        key = sender == self.redPacketGroupItem ? kWCRRedPacketGroupKey : kWCRRedPacketPrivateKey;
+    }
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    id previous = [defaults objectForKey:key];
+    BOOL enable = !WCRAutoReceiveEnabledForKey(key);
+    const WCRPatchProfile *profile = WCRCurrentProcessProfile(nil);
+    if (enable && !(transfer ? WCRTransferReceiveSupportsProfile(profile)
+                             : WCRAutoReceiveSupportsProfile(profile))) return;
+    if (enable && !WCRAutoReceiveAccountToken()) {
+        // 开关项点击时菜单仍在跟踪，直接弹提示会被菜单压住。
+        // 先收起整个菜单，下一轮主队列再弹失败提示并保持关闭。
+        NSMenu *root = sender.menu;
+        while (root.supermenu) root = root.supermenu;
+        [root cancelTracking];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self applyAutoReceiveToggleForSender:sender key:key enable:YES
+                                        transfer:transfer previous:previous];
+        });
+        return;
+    }
+    [self applyAutoReceiveToggleForSender:sender key:key enable:enable
+                                transfer:transfer previous:previous];
+}
+
+- (void)promptAutoReceiveDelay:(id)sender {
+    (void)sender;
+    NSAlert *alert = [[NSAlert alloc] init];
+    alert.alertStyle = NSAlertStyleInformational;
+    alert.messageText = @"领取延迟";
+    alert.informativeText = @"收到红包或转账后等待多少毫秒再领取。范围 0–10000 毫秒，默认 300。";
+    [alert addButtonWithTitle:@"保存"];
+    [alert addButtonWithTitle:@"取消"];
+    NSTextField *field = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 160, 24)];
+    field.stringValue = [NSString stringWithFormat:@"%lld",
+        (long long)WCRAutoReceiveDelayMilliseconds()];
+    alert.accessoryView = field;
+    if ([alert runModal] != NSAlertFirstButtonReturn) return;
+    NSInteger milliseconds = field.stringValue.integerValue;
+    if (milliseconds < 0 || milliseconds > 10000) {
+        NSAlert *invalid = [[NSAlert alloc] init];
+        invalid.alertStyle = NSAlertStyleWarning;
+        invalid.messageText = @"延迟无效";
+        invalid.informativeText = @"请输入 0 到 10000 之间的整数毫秒。";
+        [invalid runModal];
+        return;
+    }
+    WCRAutoReceiveSetDelayMilliseconds(milliseconds);
+    WCRConfigStoreBumpRevision();
+    [self refreshState];
+}
+
+- (void)promptAutoReceiveReply:(NSMenuItem *)sender {
+    BOOL transfer = [sender.representedObject isKindOfClass:[NSNumber class]] &&
+                    [sender.representedObject boolValue];
+    NSAlert *alert = [[NSAlert alloc] init];
+    alert.alertStyle = NSAlertStyleInformational;
+    alert.messageText = transfer ? @"转账领取后自动回复" : @"红包领取后自动回复";
+    alert.informativeText = [NSString stringWithFormat:
+        @"%@领取成功后在来源会话发送这句话；留空关闭%@自动回复。",
+        transfer ? @"转账" : @"红包", transfer ? @"转账" : @"红包"];
+    [alert addButtonWithTitle:@"保存"];
+    [alert addButtonWithTitle:@"取消"];
+    NSTextField *field = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 360, 24)];
+    field.placeholderString = @"例如：收到，谢谢！";
+    field.stringValue = WCRAutoReceiveReplyText(transfer) ?: @"";
+    alert.accessoryView = field;
+    if ([alert runModal] != NSAlertFirstButtonReturn) return;
+    WCRAutoReceiveSetReplyText(field.stringValue, transfer);
+    WCRConfigStoreBumpRevision();
     [self refreshState];
 }
 
@@ -2643,6 +2802,33 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     self.transferParentItem.state = (privateTransfers || groupTransfers)
         ? NSControlStateValueOn : NSControlStateValueOff;
     self.transferParentItem.enabled = transferSupported;
+
+    // 自动功能总入口：任一子功能开启就点亮。
+    BOOL anyAutomationOn = voiceAutoPrivateOn || voiceAutoGroupOn || autoMergeOn ||
+        privatePackets || groupPackets || privateTransfers || groupTransfers;
+    self.automationParentItem.state = anyAutomationOn
+        ? NSControlStateValueOn : NSControlStateValueOff;
+    self.automationParentItem.toolTip = @"语音自动转文、自动勾选合并、自动领取红包、自动接收转账";
+    NSString *packetStatus = WCRAutoReceiveStatusText(NO);
+    NSString *transferStatus = WCRAutoReceiveStatusText(YES);
+    self.redPacketPrivateItem.toolTip = packetStatus.length
+        ? packetStatus : @"收到私聊红包后自动领取";
+    self.redPacketGroupItem.toolTip = packetStatus.length
+        ? packetStatus : @"收到群聊红包后自动领取";
+    self.transferPrivateItem.toolTip = transferStatus.length
+        ? transferStatus : @"收到私聊转账后自动收款";
+    self.transferGroupItem.toolTip = transferStatus.length
+        ? transferStatus : @"收到群聊转账后自动收款";
+    NSString *delayTip = [NSString stringWithFormat:@"当前延迟 %lld 毫秒",
+        (long long)WCRAutoReceiveDelayMilliseconds()];
+    self.autoReceivePacketDelayItem.toolTip = delayTip;
+    self.autoReceiveTransferDelayItem.toolTip = delayTip;
+    NSString *packetReply = WCRAutoReceiveReplyText(NO);
+    self.autoReceivePacketReplyItem.toolTip = packetReply.length
+        ? [@"红包自动回复：" stringByAppendingString:packetReply] : @"未启用红包自动回复";
+    NSString *transferReply = WCRAutoReceiveReplyText(YES);
+    self.autoReceiveTransferReplyItem.toolTip = transferReply.length
+        ? [@"转账自动回复：" stringByAppendingString:transferReply] : @"未启用转账自动回复";
 
     BOOL supportsMessageBlock = [self currentProfileSupportsMessageBlock];
     BOOL messageBlockOn = [self messageBlockEnabled];

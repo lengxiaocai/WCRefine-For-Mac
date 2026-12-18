@@ -80,6 +80,11 @@ void WCRRecallNotifySetLeaveMonitorActive(BOOL active);
 void WCRRecallNotifySendLeaveText(NSString * _Nullable body,
                                   NSString * _Nullable groupID);
 
+/// 通用文字发送：把 body 作为一条文字消息发到 session。
+/// 供自动领取红包/转账后的自动回复复用；不依赖撤回通知总开关。
+BOOL WCRRecallNotifySendTextToSession(NSString * _Nullable session,
+                                      NSString * _Nullable body);
+
 /// 单测入口。不读用户默认值，也不调用微信发送函数。
 NSString *WCRRecallNotifyRenderForTesting(NSString * _Nullable templateString,
                                           NSString * _Nullable name,

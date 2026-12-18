@@ -2,6 +2,7 @@
 #import "WCRLibcppString.h"
 #import "WCRMessageBlock.h"
 #import "WCRMessageCapture.h"
+#import "WCRRecallNotify.h"
 
 #import <CommonCrypto/CommonDigest.h>
 #import <Foundation/Foundation.h>
@@ -12,17 +13,22 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstdarg>
 #include <cstddef>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <deque>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <string>
+#include <sys/time.h>
 #include <type_traits>
 
 NSString *const kWCRRedPacketPrivateKey = @"WCRefineMacAutoRedPacketPrivateAccount";
@@ -30,8 +36,19 @@ NSString *const kWCRRedPacketGroupKey = @"WCRefineMacAutoRedPacketGroupAccount";
 NSString *const kWCRTransferAccountKey = @"WCRefineMacAutoTransferAccount";
 NSString *const kWCRTransferPrivateAccountKey = @"WCRefineMacAutoTransferPrivateAccount";
 NSString *const kWCRTransferGroupAccountKey = @"WCRefineMacAutoTransferGroupAccount";
+NSString *const kWCRAutoReceiveDelayKey = @"WCRefineMacAutoReceiveDelayMs";
+NSString *const kWCRAutoReceivePacketReplyKey = @"WCRefineMacAutoReceiveRedPacketReplyText";
+NSString *const kWCRAutoReceiveTransferReplyKey = @"WCRefineMacAutoReceiveTransferReplyText";
+/// 旧版共用的自动回复键，仅用于一次性迁移。
+static NSString *const kWCRAutoReceiveLegacyReplyKey = @"WCRefineMacAutoReceiveReplyText";
+/// 旧版手动绑定账号键，已废弃，启动时清掉。
+static NSString *const kWCRAutoReceiveLegacyManualAccountKey = @"WCRefineMacAutoReceiveManualAccount";
 
 namespace {
+
+constexpr int64_t kDefaultDelayMilliseconds = 300;
+constexpr int64_t kMaximumDelayMilliseconds = 10000;
+constexpr size_t kMaxReplyBytes = 200;
 
 constexpr uint32_t kDisplayBytes = 0x350;
 constexpr size_t kMaxXMLBytes = 64 * 1024;
@@ -161,7 +178,7 @@ constexpr NativeProfile kNativeProfiles[] = {
     },
     {
         "270692",
-        0x3d34e64, 0x3c71f50, 0x86c98b8, 0x48c8bc,
+        0x3d34e64, 0x3c71f50, 0x86c98c0, 0x48c8bc,
         0x3b190fc, 0x3b19104, 0x5a7e08,
         0x420471c, 0x4269f08,
         0x86db460, 0x8946bb0, 0x8946c30,
@@ -444,6 +461,29 @@ NSError *ReceiveError(NSString *message) {
                            userInfo:@{NSLocalizedDescriptionKey: message ?: @"自动收款错误"}];
 }
 
+/// 诊断日志：写入应用临时目录（沙箱内）的 wcrefine-autoreceive.log，方便排查自动收款链路。
+void AutoLog(const char *format, ...) {
+    static std::mutex mutex;
+    static NSString *path = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        path = [NSTemporaryDirectory() stringByAppendingPathComponent:@"wcrefine-autoreceive.log"];
+    });
+    std::lock_guard<std::mutex> lock(mutex);
+    FILE *file = fopen(path.UTF8String, "a");
+    if (!file) return;
+    struct timeval now = {};
+    gettimeofday(&now, nullptr);
+    fprintf(file, "[%lld.%03d] ", static_cast<long long>(now.tv_sec),
+            static_cast<int>(now.tv_usec / 1000));
+    va_list args;
+    va_start(args, format);
+    vfprintf(file, format, args);
+    va_end(args);
+    fputc('\n', file);
+    fclose(file);
+}
+
 NSString *StringValue(const std::string &value) {
     return [[NSString alloc] initWithBytes:value.data() length:value.size()
                                    encoding:NSUTF8StringEncoding] ?: @"";
@@ -638,18 +678,113 @@ void *AppContext() {
     return function ? function() : nullptr;
 }
 
-std::string CurrentAccount() {
+bool LooksLikeAccountID(const std::string &value) {
+    if (value.size() < 5 || value.size() > 64) return false;
+    for (unsigned char character : value) {
+        if (!std::isalnum(character) && character != '_' && character != '-') return false;
+    }
+    return true;
+}
+
+/// 扫描上下文内存时用更严格的规则，避免把 "zh_CN"、"x86_64" 之类的
+/// 普通字段误当成账号：只认 wxid_ 前缀，或同时含字母和数字的较长串。
+bool LooksLikeScannedAccount(const std::string &value) {
+    if (!LooksLikeAccountID(value)) return false;
+    if (value.rfind("wxid_", 0) == 0) return true;
+    if (value.size() < 8) return false;
+    bool hasLetter = false;
+    bool hasDigit = false;
+    for (unsigned char character : value) {
+        if (std::isalpha(character)) hasLetter = true;
+        if (std::isdigit(character)) hasDigit = true;
+    }
+    return hasLetter && hasDigit;
+}
+
+/// 270692 上 appContext 虚表 +0x28 的实现发生过变化：它不再稳定返回账号
+/// 字符串。除了虚表 getter，再只读扫描一次上下文对象里的 std::string 槽位，
+/// 找出 wxid/微信号形态的字段。扫描全程只做 vm_read，不调用未知方法。
+std::string AccountFromContextFields() {
     void *context = AppContext();
-    uintptr_t function = MethodAt(context, 0x28);
-    if (!function) return {};
-    const std::string *account =
-        reinterpret_cast<const std::string *(*)(void *)>(function)(context);
+    if (!context) return {};
+    uint8_t bytes[0x400] = {};
+    if (!ReadBytes(context, bytes, sizeof(bytes))) return {};
+    for (size_t offset = 0; offset + sizeof(std::string) <= sizeof(bytes); offset += 8) {
+        std::string candidate;
+        if (!ReadLibcppString(bytes + offset, 64, candidate)) continue;
+        if (LooksLikeScannedAccount(candidate)) return candidate;
+    }
+    return {};
+}
+
+/// 270692 起 appContext 不再直接暴露当前账号（ctx+0x68 为空）。退回到微信
+/// 数据目录：xwechat_files 下当前登录账号的目录刚被写入，取最近修改的那个
+/// `<wxid>_<4位后缀>` 目录，去掉后缀就是账号。
+std::string AccountFromDisk() {
+    static std::mutex cacheMutex;
+    static time_t cachedAt = 0;
+    static std::string cachedValue;
+    {
+        std::lock_guard<std::mutex> lock(cacheMutex);
+        if (cachedAt && std::time(nullptr) - cachedAt <= 2) return cachedValue;
+    }
     std::string result;
-    if (!account || !ReadLibcppString(reinterpret_cast<const uint8_t *>(account),
-                                      256, result)) {
-        return {};
+    @autoreleasepool {
+        NSString *home = NSHomeDirectory();
+        if (home.length) {
+            NSString *root = [[home stringByAppendingPathComponent:@"Documents"]
+                stringByAppendingPathComponent:@"xwechat_files"];
+            NSFileManager *manager = [NSFileManager defaultManager];
+            NSArray<NSString *> *entries = [manager contentsOfDirectoryAtPath:root error:nil];
+            NSDate *bestDate = nil;
+            for (NSString *name in entries) {
+                if (![name isKindOfClass:NSString.class] || !name.length) continue;
+                NSRange underscore = [name rangeOfString:@"_" options:NSBackwardsSearch];
+                if (underscore.location == NSNotFound || underscore.location < 5) continue;
+                NSString *candidate = [name substringToIndex:underscore.location];
+                const std::string value = candidate.UTF8String ?: "";
+                if (!LooksLikeScannedAccount(value)) continue;
+                NSDictionary *attributes = [manager attributesOfItemAtPath:
+                    [root stringByAppendingPathComponent:name] error:nil];
+                NSDate *modified = attributes[NSFileModificationDate];
+                if (!modified) continue;
+                if (!bestDate || [modified compare:bestDate] == NSOrderedDescending) {
+                    bestDate = modified;
+                    result = value;
+                }
+            }
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(cacheMutex);
+        cachedAt = std::time(nullptr);
+        cachedValue = result;
     }
     return result;
+}
+
+std::string CurrentAccount() {
+    void *context = AppContext();
+    if (context) {
+        uintptr_t function = MethodAt(context, 0x28);
+        if (function) {
+            @try {
+                const std::string *account =
+                    reinterpret_cast<const std::string *(*)(void *)>(function)(context);
+                std::string result;
+                if (account && ReadLibcppString(reinterpret_cast<const uint8_t *>(account),
+                                                256, result) &&
+                    LooksLikeScannedAccount(result)) {
+                    return result;
+                }
+            } @catch (id) {
+            }
+        }
+    }
+    // 270692 起 appContext 不再暴露当前账号，回退到微信数据目录里最近活跃的账号目录。
+    std::string fromDisk = AccountFromDisk();
+    if (!fromDisk.empty()) return fromDisk;
+    return AccountFromContextFields();
 }
 
 std::shared_ptr<void> CurrentService() {
@@ -709,31 +844,38 @@ bool Fresh(uint32_t created) {
     return created > 0 && created <= now + 2 && now - created <= kFreshSeconds;
 }
 
-bool CopySnapshot(const void *object, MessageSnapshot &out) {
+bool CopySnapshot(const void *object, MessageSnapshot &out,
+                  const char **failure = nullptr) {
+    const auto fail = [&](const char *reason) {
+        if (failure) *failure = reason;
+        return false;
+    };
     const NativeProfile *profile = ActiveNativeProfile();
     const WCRPatchProfile *patch = gPatchProfile.load(std::memory_order_acquire);
     uintptr_t slide = ActiveSlide();
-    if (!profile || !patch || !object) return false;
+    if (!profile || !patch || !object) return fail("context");
     uintptr_t vtable = 0;
-    if (!ReadValue(object, vtable) || vtable != slide + profile->messageVtable) return false;
+    if (!ReadValue(object, vtable) || vtable != slide + profile->messageVtable) {
+        return fail("vtable");
+    }
     const auto *base = reinterpret_cast<const uint8_t *>(object);
     out.generation = gGeneration.load(std::memory_order_acquire);
     out.privatePacketEpoch = gPrivatePackets.epoch.load(std::memory_order_acquire);
     out.groupPacketEpoch = gGroupPackets.epoch.load(std::memory_order_acquire);
     out.privateTransferEpoch = gPrivateTransfers.epoch.load(std::memory_order_acquire);
     out.groupTransferEpoch = gGroupTransfers.epoch.load(std::memory_order_acquire);
-    if (!ReadValue(base + patch->messageTypeOffset, out.wireType)) return false;
+    if (!ReadValue(base + patch->messageTypeOffset, out.wireType)) return fail("type");
     if (!ReadValue(base + patch->messageServerIDOffset, out.serverID) ||
         !ReadValue(base + patch->messageCreateTimeSecOffset, out.created) ||
         !out.serverID || !out.created) {
-        return false;
+        return fail("ids/time");
     }
     if (out.wireType != 49 && out.wireType != 2000 && out.wireType != 2001 &&
         out.wireType != 419430449 && out.wireType != 436207665 &&
         out.wireType != 469762097) {
-        return false;
+        return fail("wire");
     }
-    if (!Fresh(out.created)) return false;
+    if (!Fresh(out.created)) return fail("stale");
     if (!patch->messageCreateTimeMsOffset ||
         !ReadValue(base + patch->messageCreateTimeMsOffset, out.createdMs) ||
         out.createdMs / 1000 != out.created) {
@@ -743,11 +885,14 @@ bool CopySnapshot(const void *object, MessageSnapshot &out) {
         !ReadLibcppString(base + 0x30, 256, out.to) ||
         !ReadLibcppString(base + 0x48, 256, out.sender) ||
         !ReadLibcppString(base + patch->messageContentOffset, kMaxXMLBytes, out.content)) {
-        return false;
+        return fail("strings");
     }
     out.session = out.from;
-    return !out.session.empty() && !out.to.empty() && !out.content.empty() &&
-        out.content.find('\0') == std::string::npos;
+    if (out.session.empty()) return fail("empty-from");
+    if (out.to.empty()) return fail("empty-to");
+    if (out.content.empty()) return fail("empty-content");
+    if (out.content.find('\0') != std::string::npos) return fail("nul-content");
+    return true;
 }
 
 NSString *Trim(id value) {
@@ -1059,6 +1204,70 @@ void SetTransferStatus(const char *status) {
     gTransferStatus = status ? StringValue(status) : nil;
 }
 
+int64_t ConfiguredDelayMilliseconds(void) {
+    NSNumber *value = [[NSUserDefaults standardUserDefaults]
+        objectForKey:kWCRAutoReceiveDelayKey];
+    int64_t milliseconds = value ? value.longLongValue : kDefaultDelayMilliseconds;
+    if (milliseconds < 0) milliseconds = 0;
+    if (milliseconds > kMaximumDelayMilliseconds) milliseconds = kMaximumDelayMilliseconds;
+    return milliseconds;
+}
+
+/// 把旧版共用的回复文本迁移到红包/转账两个独立键，然后删除旧键。
+void MigrateReplyPreferences(void) {
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    NSString *legacy = [defaults stringForKey:kWCRAutoReceiveLegacyReplyKey];
+    if (legacy.length) {
+        if ([defaults objectForKey:kWCRAutoReceivePacketReplyKey] == nil) {
+            [defaults setObject:legacy forKey:kWCRAutoReceivePacketReplyKey];
+        }
+        if ([defaults objectForKey:kWCRAutoReceiveTransferReplyKey] == nil) {
+            [defaults setObject:legacy forKey:kWCRAutoReceiveTransferReplyKey];
+        }
+        [defaults removeObjectForKey:kWCRAutoReceiveLegacyReplyKey];
+    }
+    if ([defaults objectForKey:kWCRAutoReceiveLegacyManualAccountKey]) {
+        [defaults removeObjectForKey:kWCRAutoReceiveLegacyManualAccountKey];
+    }
+}
+
+NSString *ReplyDefaultsKey(BOOL transfer) {
+    return transfer ? kWCRAutoReceiveTransferReplyKey : kWCRAutoReceivePacketReplyKey;
+}
+
+NSString *ConfiguredReplyText(BOOL transfer) {
+    NSString *value = [[NSUserDefaults standardUserDefaults] stringForKey:ReplyDefaultsKey(transfer)];
+    if (value == nil) {
+        // 未显式设置时兼容旧键（迁移前或刚升级）。
+        value = [[NSUserDefaults standardUserDefaults] stringForKey:kWCRAutoReceiveLegacyReplyKey];
+    }
+    return value.length > kMaxReplyBytes ? [value substringToIndex:kMaxReplyBytes] : value;
+}
+
+/// 领取成功后在来源会话里发一条文字。自动回复文本为空时不做任何事。
+void SendAutoReply(const Receipt &receipt) {
+    const bool transfer = receipt.kind == ReceiptKind::Transfer;
+    NSString *body = ConfiguredReplyText(transfer);
+    if (!body.length) {
+        AutoLog("reply skipped kind=%s reason=empty", transfer ? "transfer" : "packet");
+        return;
+    }
+    NSString *session = StringValue(receipt.session);
+    if (!session.length) {
+        AutoLog("reply skipped kind=%s reason=no-session", transfer ? "transfer" : "packet");
+        return;
+    }
+    AutoLog("reply queued kind=%s session=%s len=%lu", transfer ? "transfer" : "packet",
+            session.UTF8String, static_cast<unsigned long>(body.length));
+    // 微信发送函数必须在主线程，且只发到来源会话，不群发。
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @autoreleasepool {
+            BOOL sent = WCRRecallNotifySendTextToSession(session, body);
+            AutoLog("reply result kind=%s sent=%d", transfer ? "transfer" : "packet", sent ? 1 : 0);
+        }
+    });
+}
+
 void RetireAttempt(const std::shared_ptr<Attempt> &attempt) {
     if (!attempt) return;
     attempt->receipt.amountCents = 0;
@@ -1134,11 +1343,20 @@ bool Eligible(const std::shared_ptr<Attempt> &attempt) {
         return false;
     }
     const Receipt &receipt = attempt->receipt;
-    const std::string account = CurrentAccount();
-    return EnforceConfiguredAccount(account) && account == receipt.account &&
-           GateFor(receipt).accepts(attempt->epoch, attempt->createdMs) &&
-           Fresh(attempt->created) && (!receipt.expiresAt || std::time(nullptr) < receipt.expiresAt) &&
-           !Blocked(receipt);
+    // 以消息里的接收方与绑定账号哈希为准，不依赖 CurrentAccount 的瞬时结果。
+    const bool bound = gBoundAccountToken &&
+        ConstantTimeEqual(gBoundAccountToken, AccountToken(StringValue(receipt.account)));
+    const bool gate = GateFor(receipt).accepts(attempt->epoch, attempt->createdMs);
+    const bool fresh = Fresh(attempt->created);
+    const bool notExpired = !receipt.expiresAt || std::time(nullptr) < receipt.expiresAt;
+    const bool blocked = Blocked(receipt);
+    if (!bound || !gate || !fresh || !notExpired || blocked) {
+        AutoLog("eligible reject kind=%s bound=%d gate=%d fresh=%d notExpired=%d blocked=%d",
+                receipt.kind == ReceiptKind::Transfer ? "transfer" : "packet",
+                bound ? 1 : 0, gate ? 1 : 0, fresh ? 1 : 0, notExpired ? 1 : 0, blocked ? 1 : 0);
+        return false;
+    }
+    return true;
 }
 
 void CancelCurrentPacket(const char *status);
@@ -1146,6 +1364,7 @@ void WCRAutoReceivePump(void);
 
 void FinishPacket(std::shared_ptr<Attempt> attempt, const char *status) {
     if (!attempt || attempt->stage == PacketStage::Done) return;
+    AutoLog("packet finish status=%s", status ? status : "(null)");
     attempt->stage = PacketStage::Done;
     attempt->subscription = {};
     RetireAttempt(attempt);
@@ -1224,6 +1443,7 @@ void RequestPacket(const std::shared_ptr<Attempt> &attempt, bool opening,
             return;
         }
         attempt->subscription = subscribe(&task, &success, &failure, &complete, &location);
+        AutoLog("packet request subscribed opening=%d", opening ? 1 : 0);
         SchedulePacketTimeout(attempt, opening ? PacketStage::Opening : PacketStage::Receiving);
     } catch (...) {
         FinishPacket(attempt, "原生红包调用失败，已跳过");
@@ -1269,6 +1489,8 @@ void WCRAutoReceivePump(void) {
     auto attempt = gPackets.pending.front();
     gPackets.pending.pop_front();
     gPackets.current = attempt;
+    AutoLog("packet pump start session=%s sendID=%s", attempt->receipt.session.c_str(),
+            attempt->receipt.sendID.c_str());
     SetPacketStatus("正在后台请求新红包");
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                  kFirstRequestDelayMilliseconds * NSEC_PER_MSEC),
@@ -1336,7 +1558,10 @@ void HandlePacketReply(const std::shared_ptr<Attempt> &attempt,
         }
         if (opening) {
             const bool received = retcode == 0 && receiveStatus == 2;
+            AutoLog("packet open reply retcode=%d receiveStatus=%d received=%d",
+                    retcode, receiveStatus, received ? 1 : 0);
             FinishPacket(attempt, received ? "已领取红包" : "微信未确认领取，已跳过");
+            if (received) SendAutoReply(attempt->receipt);
             return;
         }
         std::string timing;
@@ -1344,6 +1569,8 @@ void HandlePacketReply(const std::shared_ptr<Attempt> &attempt,
             (hbStatus == 2 || hbStatus == 3) && (hbType == 0 || hbType == 1 || hbType == 3) &&
             ReadResponseString(result, 0x130, 4096, timing) && !timing.empty();
         if (!valid || !Eligible(attempt)) {
+            AutoLog("packet receive reply invalid retcode=%d isSender=%u receiveStatus=%d hbStatus=%d hbType=%d timingLen=%zu",
+                    retcode, isSender, receiveStatus, hbStatus, hbType, timing.size());
             FinishPacket(attempt, "红包当前不可领取，已跳过");
             return;
         }
@@ -1373,6 +1600,7 @@ void PumpTransfer(bool group);
 
 void FinishTransfer(std::shared_ptr<Attempt> attempt, const char *status) {
     if (!attempt || attempt->transferStage == TransferStage::Done) return;
+    AutoLog("transfer finish status=%s", status ? status : "(null)");
     const bool group = attempt->receipt.group;
     auto &queue = Transfers(group);
     const bool currentGeneration =
@@ -1458,6 +1686,7 @@ void SubmitTransfer(std::shared_ptr<Attempt> attempt) {
         }
         SuccessCallback success = [attempt, profile](const std::shared_ptr<void> &response) {
             const bool confirmed = TransferResponseConfirmed(*profile, response);
+            AutoLog("transfer reply confirmed=%d", confirmed ? 1 : 0);
             std::shared_ptr<Attempt> heldAttempt = attempt;
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (Transfers(heldAttempt->receipt.group).current == heldAttempt &&
@@ -1465,6 +1694,7 @@ void SubmitTransfer(std::shared_ptr<Attempt> attempt) {
                     FinishTransfer(heldAttempt, confirmed
                         ? "已确认收款转账，请以微信结果为准"
                         : "微信未确认收款，请手动查看且不会重试");
+                    if (confirmed) SendAutoReply(heldAttempt->receipt);
                 }
             });
         };
@@ -1514,6 +1744,8 @@ void PumpTransfer(bool group) {
     auto attempt = queue.pending.front();
     queue.pending.pop_front();
     queue.current = attempt;
+    AutoLog("transfer pump start group=%d session=%s transferID=%s", group ? 1 : 0,
+            attempt->receipt.session.c_str(), attempt->receipt.transferID.c_str());
     SetTransferStatus("正在后台提交转账确认");
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                  kFirstRequestDelayMilliseconds * NSEC_PER_MSEC),
@@ -1539,7 +1771,11 @@ void ClearAutoReceivePreferences(void) {
 }
 
 bool EnforceConfiguredAccount(const std::string &account) {
-    if (account.empty() || !gBoundAccountToken) return false;
+    if (!gBoundAccountToken) return false;
+    // 识别不到账号时不能据此清空用户已保存的配置：保留绑定并继续运行，
+    // 由消息里的接收方与绑定值做校验。这修复了「无法识别登录账号」后
+    // 开关被强制清空、红包和转账永远不生效的问题。
+    if (account.empty()) return true;
     if (ConstantTimeEqual(gBoundAccountToken, AccountToken(StringValue(account)))) return true;
     ClearAutoReceivePreferences();
     WCRAutoReceiveConfigure(nullptr, nil, nil, nil, nil, nil);
@@ -1547,7 +1783,16 @@ bool EnforceConfiguredAccount(const std::string &account) {
 }
 
 void CheckAccountBinding(void) {
-    if (gBoundAccountToken) EnforceConfiguredAccount(CurrentAccount());
+    if (gBoundAccountToken) {
+        const std::string account = CurrentAccount();
+        if (!account.empty() &&
+            !ConstantTimeEqual(gBoundAccountToken, AccountToken(StringValue(account)))) {
+            // 只记录，不清空偏好：账号识别偶发读不到或读到别的字段时，
+            // 不能把用户已经打开的开关抹掉。真正处理消息时按消息接收方
+            // 与绑定哈希校验，换号后旧绑定自然匹配不上。
+            AutoLog("monitor account mismatch detected=%s (kept prefs)", account.c_str());
+        }
+    }
     PruneSeen();
 }
 
@@ -1575,13 +1820,28 @@ void HandleSnapshot(const std::shared_ptr<MessageSnapshot> &snapshot,
     @autoreleasepool {
         if (!snapshot || snapshot->generation != gGeneration.load(std::memory_order_acquire) ||
             !ActiveNativeProfile() || !Fresh(snapshot->created)) {
+            AutoLog("snapshot reject: stale/gen/profile/fresh created=%u", snapshot ? snapshot->created : 0);
             return;
         }
-        if (!AnyPacketsEnabled() && !AnyTransfersEnabled()) return;
-        std::string account = CurrentAccount();
-        if (!EnforceConfiguredAccount(account) ||
-            account == snapshot->from || account == snapshot->sender ||
-            account != snapshot->to) {
+        if (!AnyPacketsEnabled() && !AnyTransfersEnabled()) {
+            AutoLog("snapshot reject: no feature enabled");
+            return;
+        }
+        NSString *toAccount = StringValue(snapshot->to);
+        const BOOL boundMatchesTo = gBoundAccountToken && toAccount.length &&
+            ConstantTimeEqual(gBoundAccountToken, AccountToken(toAccount));
+        if (!boundMatchesTo) {
+            AutoLog("snapshot reject: to=%s does not match bound account", toAccount.UTF8String ?: "");
+            return;
+        }
+        std::string account = snapshot->to;
+        const std::string detected = CurrentAccount();
+        if (!detected.empty() && detected != account) {
+            AutoLog("snapshot warn: detected=%s != to=%s", detected.c_str(), account.c_str());
+        }
+        if (account.empty() || account == snapshot->from || account == snapshot->sender) {
+            AutoLog("snapshot reject: self message from=%s sender=%s",
+                    snapshot->from.c_str(), snapshot->sender.c_str());
             return;
         }
         Receipt receipt;
@@ -1589,18 +1849,32 @@ void HandleSnapshot(const std::shared_ptr<MessageSnapshot> &snapshot,
         @try {
             parsed = ParseReceipt(*snapshot, StringValue(account), receipt);
         } @catch (NSException *exception) {
-            (void)exception;
+            AutoLog("snapshot reject: ParseReceipt exception %s",
+                    exception.reason.UTF8String ?: "");
             return;
         }
-        if (!parsed) return;
+        if (!parsed) {
+            AutoLog("snapshot reject: ParseReceipt failed wire=%u from=%s to=%s sender=%s contentLen=%zu head=%.120s",
+                    snapshot->wireType, snapshot->from.c_str(), snapshot->to.c_str(),
+                    snapshot->sender.c_str(), snapshot->content.size(), snapshot->content.c_str());
+            return;
+        }
         const bool transfer = receipt.kind == ReceiptKind::Transfer;
         const bool group = receipt.group;
         const uint64_t capturedEpoch = transfer
             ? (group ? snapshot->groupTransferEpoch : snapshot->privateTransferEpoch)
             : (group ? snapshot->groupPacketEpoch : snapshot->privatePacketEpoch);
-        if (!GateFor(receipt).accepts(capturedEpoch, snapshot->createdMs) ||
+        const bool accepted = GateFor(receipt).accepts(capturedEpoch, snapshot->createdMs);
+        AutoLog("snapshot parsed kind=%s group=%d gate=%d created=%u createdMs=%lld display=%d",
+                transfer ? "transfer" : "packet", group ? 1 : 0, accepted ? 1 : 0,
+                snapshot->created, static_cast<long long>(snapshot->createdMs),
+                display ? 1 : 0);
+        if (!accepted ||
             (!transfer && (receipt.kind != ReceiptKind::RedPacket || !display)) ||
-            Blocked(receipt)) return;
+            Blocked(receipt)) {
+            AutoLog("snapshot reject: gate/display/blocked");
+            return;
+        }
         auto attempt = std::make_shared<Attempt>();
         attempt->key = SeenKey(receipt);
         attempt->receipt = std::move(receipt);
@@ -1609,13 +1883,32 @@ void HandleSnapshot(const std::shared_ptr<MessageSnapshot> &snapshot,
         attempt->created = snapshot->created;
         attempt->createdMs = snapshot->createdMs;
         attempt->display = display;
-        auto &queue = transfer ? Transfers(group) : gPackets;
-        queue.enqueue(attempt);
-        if (transfer) PumpTransfer(group);
-        else WCRAutoReceivePump();
+        // 延迟按用户设置入队。attempt 持有 receipt/display 的共享指针，
+        // 跨 dispatch_after 仍然安全；入队和 Pump 都留在主线程。
+        const int64_t delay = ConfiguredDelayMilliseconds();
+        AutoLog("snapshot enqueue kind=%s session=%s delay=%lld",
+                transfer ? "transfer" : "packet", attempt->receipt.session.c_str(),
+                static_cast<long long>(delay));
+        dispatch_block_t enqueue = ^{
+            auto &queue = transfer ? Transfers(group) : gPackets;
+            queue.enqueue(attempt);
+            if (transfer) PumpTransfer(group);
+            else WCRAutoReceivePump();
+        };
+        if (delay > 0) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                         delay * NSEC_PER_MSEC),
+                           dispatch_get_main_queue(), enqueue);
+        } else {
+            enqueue();
+        }
     }
 }
 
+}
+
+void WCRAutoReceiveDebugLog(NSString *message) {
+    AutoLog("%s", message.UTF8String ?: "");
 }
 
 BOOL WCRAutoReceiveSupportsProfile(const WCRPatchProfile *profile) {
@@ -1643,13 +1936,71 @@ BOOL WCRAutoReceiveEnabledForKey(NSString *key) {
     return NO;
 }
 
-NSData *WCRAutoReceiveAccountToken(void) {
-    if (!NSThread.isMainThread) return nil;
-    const WCRPatchProfile *profile = WCRCurrentProcessProfile(nil);
-    if (!profile || !PrepareRuntime(profile->buildVersion, profile, nil)) return nil;
+NSData *WCRAutoReceiveAccountTokenWithError(NSError **error) {
+    if (!NSThread.isMainThread) {
+        if (error) *error = ReceiveError(@"账号识别必须在主线程执行");
+        return nil;
+    }
+    NSError *profileError = nil;
+    const WCRPatchProfile *profile = WCRCurrentProcessProfile(&profileError);
+    NSError *runtimeError = nil;
+    if (!profile || !PrepareRuntime(profile->buildVersion, profile, &runtimeError)) {
+        if (error) {
+            *error = runtimeError ?: profileError ?:
+                ReceiveError(@"当前微信版本不支持自动收款");
+        }
+        return nil;
+    }
+    // 领取账号始终取微信当前登录账号，不提供手动填写。
     const std::string account = CurrentAccount();
+    if (account.empty()) {
+        AutoLog("account detect failed");
+        if (error) {
+            *error = ReceiveError(@"暂时无法从微信读取登录账号，请确认微信已登录后再试。");
+        }
+        return nil;
+    }
+    AutoLog("account detected=%s", account.c_str());
     if (gBoundAccountToken) EnforceConfiguredAccount(account);
-    return AccountToken(StringValue(account));
+    NSData *token = AccountToken(StringValue(account));
+    if (!token) {
+        if (error) *error = ReceiveError(@"登录账号格式无效");
+    }
+    return token;
+}
+
+NSData *WCRAutoReceiveAccountToken(void) {
+    return WCRAutoReceiveAccountTokenWithError(nil);
+}
+
+int64_t WCRAutoReceiveDelayMilliseconds(void) {
+    return ConfiguredDelayMilliseconds();
+}
+
+void WCRAutoReceiveSetDelayMilliseconds(int64_t milliseconds) {
+    if (milliseconds < 0) milliseconds = 0;
+    if (milliseconds > kMaximumDelayMilliseconds) milliseconds = kMaximumDelayMilliseconds;
+    [[NSUserDefaults standardUserDefaults] setObject:@(milliseconds)
+                                              forKey:kWCRAutoReceiveDelayKey];
+}
+
+NSString *WCRAutoReceiveReplyText(BOOL transfer) {
+    return ConfiguredReplyText(transfer);
+}
+
+void WCRAutoReceiveSetReplyText(NSString *text, BOOL transfer) {
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    if (!text.length) {
+        [defaults removeObjectForKey:ReplyDefaultsKey(transfer)];
+        return;
+    }
+    NSUInteger replyLength = text.length < kMaxReplyBytes ? text.length : kMaxReplyBytes;
+    [defaults setObject:[text substringToIndex:replyLength] forKey:ReplyDefaultsKey(transfer)];
+}
+
+NSString *WCRAutoReceiveStatusText(BOOL transfer) {
+    NSString *status = transfer ? gTransferStatus : gPacketStatus;
+    return status.length ? status : nil;
 }
 
 BOOL WCRAutoReceiveConfigure(const WCRPatchProfile *profile,
@@ -1661,8 +2012,16 @@ BOOL WCRAutoReceiveConfigure(const WCRPatchProfile *profile,
         if (error) *error = ReceiveError(@"自动收款配置必须在主线程更新");
         return NO;
     }
+    MigrateReplyPreferences();
+    static std::string lastSignature;
+    static bool offLogged = false;
     NSData *token = privatePacketAccount ?: groupPacketAccount ?: privateTransferAccount ?: groupTransferAccount;
     if (!token) {
+        if (!offLogged) {
+            AutoLog("configure off");
+            offLogged = true;
+        }
+        lastSignature.clear();
         WCRMessageCaptureSetPostObjectObserver(nullptr);
         if (!gBoundAccountToken) return YES;
         StopAccountMonitor();
@@ -1687,22 +2046,44 @@ BOOL WCRAutoReceiveConfigure(const WCRPatchProfile *profile,
     }
     if (!WCRAutoReceiveSupportsProfile(profile) ||
         ((privateTransferAccount || groupTransferAccount) && !WCRTransferReceiveSupportsProfile(profile))) {
+        AutoLog("configure reject: profile=%p supports=%d transferSupports=%d pktPriv=%lu pktGroup=%lu trPriv=%lu trGroup=%lu",
+                profile, WCRAutoReceiveSupportsProfile(profile) ? 1 : 0,
+                WCRTransferReceiveSupportsProfile(profile) ? 1 : 0,
+                (unsigned long)privatePacketAccount.length, (unsigned long)groupPacketAccount.length,
+                (unsigned long)privateTransferAccount.length, (unsigned long)groupTransferAccount.length);
         WCRAutoReceiveConfigure(nullptr, nil, nil, nil, nil, nil);
         if (error) *error = ReceiveError(@"当前微信构建不支持原生后台收款");
         return NO;
     }
     if (ActiveNativeProfile() != ProfileForBuild(profile->buildVersion) &&
         !PrepareRuntime(profile->buildVersion, profile, error)) {
+        AutoLog("configure reject: prepare runtime failed: %s",
+                error && *error ? (*error).localizedDescription.UTF8String : "(null)");
         WCRAutoReceiveConfigure(nullptr, nil, nil, nil, nil, nil);
         return NO;
     }
     const std::string account = CurrentAccount();
+    const std::string signature = account + "|" +
+        (privatePacketAccount ? "P" : "-") + (groupPacketAccount ? "G" : "-") +
+        (privateTransferAccount ? "p" : "-") + (groupTransferAccount ? "g" : "-");
+    const bool changed = signature != lastSignature;
+    if (changed) {
+        offLogged = false;
+        lastSignature = signature;
+        AutoLog("configure account=%s packetPrivate=%d packetGroup=%d transferPrivate=%d transferGroup=%d tokenMatch=%d",
+                account.empty() ? "(empty)" : account.c_str(),
+                privatePacketAccount ? 1 : 0, groupPacketAccount ? 1 : 0,
+                privateTransferAccount ? 1 : 0, groupTransferAccount ? 1 : 0,
+                (!account.empty() && token.length == CC_SHA256_DIGEST_LENGTH &&
+                 ConstantTimeEqual(token, AccountToken(StringValue(account)))) ? 1 : 0);
+    }
     if (token.length != CC_SHA256_DIGEST_LENGTH ||
         (privatePacketAccount && !ConstantTimeEqual(token, privatePacketAccount)) ||
         (groupPacketAccount && !ConstantTimeEqual(token, groupPacketAccount)) ||
         (privateTransferAccount && !ConstantTimeEqual(token, privateTransferAccount)) ||
         (groupTransferAccount && !ConstantTimeEqual(token, groupTransferAccount)) ||
         (!account.empty() && !ConstantTimeEqual(token, AccountToken(StringValue(account))))) {
+        AutoLog("configure rejected: token mismatch");
         ClearAutoReceivePreferences();
         WCRAutoReceiveConfigure(nullptr, nil, nil, nil, nil, nil);
         if (error) *error = ReceiveError(@"收款设置与当前账号不匹配，已关闭自动收款");
@@ -1729,6 +2110,12 @@ BOOL WCRAutoReceiveConfigure(const WCRPatchProfile *profile,
     if (!groupTransferAccount) CancelTransfers(true);
     WCRMessageCaptureSetPostObjectObserver(WCRAutoReceiveObserveFinalizedObject);
     StartAccountMonitor();
+    if (changed) {
+        AutoLog("configure applied pktPriv=%d pktGroup=%d trPriv=%d trGroup=%d capture=%d",
+                gPrivatePackets.enabled.load() ? 1 : 0, gGroupPackets.enabled.load() ? 1 : 0,
+                gPrivateTransfers.enabled.load() ? 1 : 0, gGroupTransfers.enabled.load() ? 1 : 0,
+                WCRMessageCaptureIsInstalled() ? 1 : 0);
+    }
     WCRAutoReceivePump();
     PumpTransfer(false);
     PumpTransfer(true);
@@ -1736,33 +2123,56 @@ BOOL WCRAutoReceiveConfigure(const WCRPatchProfile *profile,
 }
 
 void WCRAutoReceiveObserveFinalizedObject(const void *object, uint32_t mode) {
-    if (!object || mode != 1 || !ActiveNativeProfile()) return;
+    if (!object || !ActiveNativeProfile()) return;
     const bool packets = AnyPacketsEnabled();
     const bool transfers = AnyTransfersEnabled();
     if (!packets && !transfers) return;
+    if (mode != 1) return;
     @autoreleasepool {
         try {
+            const WCRPatchProfile *patch = gPatchProfile.load(std::memory_order_acquire);
+            uint32_t wire = 0;
+            if (patch) {
+                ReadValue(static_cast<const uint8_t *>(object) + patch->messageTypeOffset, wire);
+            }
+            const bool appWire = wire == 49 || wire == 2000 || wire == 2001 ||
+                wire == 419430449 || wire == 436207665 || wire == 469762097;
+            if (!appWire) return;
             auto snapshot = std::make_shared<MessageSnapshot>();
-            if (!CopySnapshot(object, *snapshot)) return;
+            const char *reason = nullptr;
+            if (!CopySnapshot(object, *snapshot, &reason)) {
+                // 启动时会回放大量历史消息，stale 属于正常情况，不写日志。
+                if (!reason || std::strcmp(reason, "stale") != 0) {
+                    AutoLog("observer reject wire=%u reason=%s", wire, reason ? reason : "?");
+                }
+                return;
+            }
+            const bool hasPay = snapshot->content.find("<wcpayinfo") != std::string::npos;
             const bool packetWire = snapshot->wireType == 49 ||
                 snapshot->wireType == 2001 ||
                 snapshot->wireType == 436207665 ||
                 snapshot->wireType == 469762097;
-            const bool packetCandidate = packets && packetWire &&
-                snapshot->content.find("<wcpayinfo") != std::string::npos &&
+            const bool packetCandidate = packets && packetWire && hasPay &&
                 snapshot->content.find("receivehongbao") != std::string::npos;
-            const bool transferCandidate = transfers &&
-                snapshot->content.find("<wcpayinfo") != std::string::npos &&
+            const bool transferCandidate = transfers && hasPay &&
                 snapshot->content.find("<transferid") != std::string::npos;
             if (!packetCandidate && !transferCandidate) return;
+            AutoLog("observer msg wire=%u created=%u from=%s to=%s sender=%s len=%zu hasPay=%d packet=%d transfer=%d",
+                    snapshot->wireType, snapshot->created, snapshot->from.c_str(),
+                    snapshot->to.c_str(), snapshot->sender.c_str(), snapshot->content.size(),
+                    hasPay ? 1 : 0, packetCandidate ? 1 : 0, transferCandidate ? 1 : 0);
             std::shared_ptr<DisplayStorage> display;
             if (packetCandidate) {
-                if (!ConvertMessage(object, display)) return;
+                if (!ConvertMessage(object, display)) {
+                    AutoLog("observer reject: ConvertMessage failed");
+                    return;
+                }
             }
             dispatch_async(dispatch_get_main_queue(), ^{
                 HandleSnapshot(snapshot, display);
             });
         } catch (...) {
+            AutoLog("observer exception");
         }
     }
 }

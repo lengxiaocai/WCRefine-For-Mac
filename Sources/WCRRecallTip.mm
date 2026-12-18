@@ -227,6 +227,23 @@ std::string DisplayNameFromTip(const std::string &tip) {
     return StripOuterQuotes(display);
 }
 
+bool LooksLikeSelfRecall(const std::string &xml, const std::string &replaceMsg) {
+    if (IsSelfRecall(replaceMsg)) return true;
+    std::string display = DisplayNameFromTip(replaceMsg);
+    if (display == "你" || display == "You") return true;
+    // 新版微信自己的撤回可能不带 replacemsg（或把文案放在别的展示标签里），
+    // 原生会回退成「你撤回了一条消息」并保留「重新编辑」。没有替换文案时
+    // 按自己的撤回处理，交给微信原生渲染，不能拿空名字渲染成「未知用户」。
+    if (Trim(replaceMsg).empty()) {
+        for (const char *tag : {"content", "msgcontent", "content_template", "template"}) {
+            std::string value = TagValue(xml, tag);
+            if (!value.empty() && IsSelfRecall(value)) return true;
+        }
+        return true;
+    }
+    return false;
+}
+
 std::string WxidFromText(const std::string &text) {
     size_t start = text.find("wxid_");
     if (start == std::string::npos) return "";
@@ -736,7 +753,7 @@ void FillCapturedContent(RevokeFields &fields, uint64_t newMsgID) {
 BuiltTip BuildTipFromXML(const std::string &xml, void *message) {
     BuiltTip built;
     std::string originalTip = TagValue(xml, "replacemsg");
-    built.selfRecall = IsSelfRecall(originalTip);
+    built.selfRecall = LooksLikeSelfRecall(xml, originalTip);
     std::string xmlNewMsgID = TagValue(xml, "newmsgid");
     if (!xmlNewMsgID.empty()) {
         built.newMsgID = strtoull(xmlNewMsgID.c_str(), nullptr, 10);

@@ -442,7 +442,7 @@ void *AllocateNearbyPage(uintptr_t target, size_t page) {
     return nullptr;
 }
 
-void *CreateBranchStub(uintptr_t entry, NSError **error) {
+__attribute__((unused)) void *CreateBranchStub(uintptr_t entry, NSError **error) {
     const size_t page = static_cast<size_t>(getpagesize());
     void *memory = AllocateNearbyPage(entry, page);
     if (!memory) {
@@ -553,34 +553,25 @@ BOOL WCRMessageCaptureInstall(const WCRPatchProfile *profile, NSError **error) {
 
     void *previousTrampoline = gCaptureTrampolineTarget.load(std::memory_order_acquire);
     memcpy(gSavedEntry, entry, sizeof(gSavedEntry));
-    void *branchPage = CreateBranchStub(reinterpret_cast<uintptr_t>(entry), error);
-    if (!branchPage) {
-        if (previousTrampoline == nullptr) munmap(trampoline, kTrampBytes);
-        return NO;
-    }
-    const uintptr_t stubAddress = reinterpret_cast<uintptr_t>(branchPage);
-    const int64_t branchDelta =
-        static_cast<int64_t>(stubAddress) - static_cast<int64_t>(reinterpret_cast<uintptr_t>(entry));
-    if (!Rel26InRange(reinterpret_cast<uintptr_t>(entry), stubAddress)) {
-        munmap(branchPage, static_cast<size_t>(getpagesize()));
-        if (previousTrampoline == nullptr) munmap(trampoline, kTrampBytes);
-        if (error) *error = CaptureError(@"分支桩不在入口可达范围内");
-        return NO;
-    }
-    const uint32_t branchInstruction =
-        0x14000000u | (static_cast<uint32_t>(branchDelta >> 2) & 0x03FFFFFFu);
+    // 入口前 16 字节直接写入「ldr x17, #8; br x17; <WCRCaptureStub>」绝对跳转，
+    // 不再依赖在入口附近分配分支桩（wechat.dylib 的地址窗口常被占满，
+    // 之前会因此安装失败）。捕获桩会保存寄存器、调用捕获点，再经跳板
+    // 重放并修正这 4 条序言。
+    uint32_t patchBytes[4] = {};
+    patchBytes[0] = 0x58000051u;  // ldr x17, #8
+    patchBytes[1] = 0xD61F0220u;  // br x17
+    const uint64_t stubAddress = reinterpret_cast<uint64_t>(&WCRCaptureStub);
+    memcpy(&patchBytes[2], &stubAddress, sizeof(stubAddress));
     gEntryAddress = entry;
-    // 桩在恢复寄存器后会读取这个指针。发布之后不能再 munmap，
-    // 入口字节改回去时，已经进桩的线程仍会跳进来。
+    // 跳板地址在补丁生效前发布，进入入口的线程可以直接跳到跳板。
     gTrampoline = trampoline;
     gCaptureTrampolineTarget.store(trampoline, std::memory_order_release);
 
-    if (!WCRPatchCodeBytes(entry, &branchInstruction, sizeof(branchInstruction), error)) {
+    if (!WCRPatchCodeBytes(entry, patchBytes, sizeof(patchBytes), error)) {
         gEntryAddress = nullptr;
         gTrampoline = previousTrampoline;
         gCaptureTrampolineTarget.store(previousTrampoline, std::memory_order_release);
         if (previousTrampoline == nullptr) munmap(trampoline, kTrampBytes);
-        munmap(branchPage, static_cast<size_t>(getpagesize()));
         return NO;
     }
 
@@ -604,7 +595,7 @@ BOOL WCRMessageCaptureUninstall(NSError **error) {
     return YES;
 #else
     if (gEntryAddress &&
-        !WCRPatchCodeBytes(gEntryAddress, gSavedEntry, sizeof(uint32_t), error)) {
+        !WCRPatchCodeBytes(gEntryAddress, gSavedEntry, sizeof(gSavedEntry), error)) {
         return NO;
     }
     // 入口已恢复。跳板留在原处：桩里还没读指针的线程仍要能跳回去。

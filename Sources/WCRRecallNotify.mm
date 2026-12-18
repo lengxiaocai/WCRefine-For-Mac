@@ -1505,6 +1505,20 @@ void WCRRecallNotifySendLeaveText(NSString *body, NSString *groupID) {
     });
 }
 
+BOOL WCRRecallNotifySendTextToSession(NSString *session, NSString *body) {
+    if (!session.length || !body.length || !NSThread.isMainThread) return NO;
+    NSError *error = nil;
+    if (!WCRRecallNotifyPrepare(&error)) return NO;
+    const std::string target = UTF8(session);
+    std::string text = UTF8(body);
+    if (!RecipientAllowed(target) || text.empty()) return NO;
+    if (text.size() > kMaxNoticeBytes) text.resize(kMaxNoticeBytes);
+    auto message = std::make_unique<OwnedMessage>();
+    if (!InitializeEmptyTextShell(message.get())) return NO;
+    FillNotice(message->bytes, target, text);
+    return Submit(message->bytes, target, "auto reply");
+}
+
 NSString *WCRRecallNotifyDefaultTemplate(void) {
     return @"拦截一条撤回消息\n撤回人：{name}\n撤回时间：{time}\n撤回内容：{content}\n群：{group}";
 }
