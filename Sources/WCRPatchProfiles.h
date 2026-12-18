@@ -242,7 +242,6 @@ typedef struct {
     uint64_t sqliteColumnBytesAddress;
     uint32_t sqliteColumnBytesPrologue[4];
 
-    /// Avatar vtables whose +0x1c8 slot points at avatarShapeAddress (x86_64).
     uint64_t avatarVtables[3];
     /// Simple byte patches for x86_64-only features.
     const WCRX86Patch * _Nullable x86Patches;
@@ -270,6 +269,8 @@ uint32_t WCRHostCPUType(void);
 /// Unknown CFBundleVersion and patch-byte mismatch set supported=NO
 /// and failureReason, then return YES so the installer can still copy.
 BOOL WCRInspectWeChatApp(NSString *appPath, WCRAppInspection *inspection, NSError **error);
+BOOL WCRInspectWeChatAppForCPU(NSString *appPath, uint32_t cpuType,
+                               WCRAppInspection *inspection, NSError **error);
 
 /// Returns the version profile for the current WeChat process.
 const WCRPatchProfile * _Nullable WCRCurrentProcessProfile(NSError **error);

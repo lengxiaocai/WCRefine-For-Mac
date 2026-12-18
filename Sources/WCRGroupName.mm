@@ -165,6 +165,26 @@ bool Matches270604(uintptr_t slide) {
            MatchesWords(slide, 0x653B148, kRelease, 3);
 }
 
+bool Matches270627(uintptr_t slide) {
+    static const uint32_t kShowName[] = {
+        0x9002E908, 0xF9417908, 0xF9400108, 0xF81C83A8,
+        0x4F05E540, 0x3D8002C0, 0x9102C3E8, 0x97FFC78C,
+    };
+    static const uint32_t kRoot[] = {
+        0xD100C3FF, 0xA9014FF4, 0xA9027BFD, 0x910083FD,
+        0xAA0803F3, 0xD0026F48, 0xF9414100, 0xF9400008,
+    };
+    static const uint32_t kContact[] = {
+        0xD101C3FF, 0xA9054FF4, 0xA9067BFD, 0x910183FD,
+        0xAA0003F4, 0xAA0803F3, 0x90032688, 0x91050108,
+    };
+    static const uint32_t kRelease[] = {0xB00111D0, 0xF943C210, 0xD61F0200};
+    return MatchesWords(slide, 0x255C024, kShowName, 8) &&
+           MatchesWords(slide, 0x3C275E8, kRoot, 8) &&
+           MatchesWords(slide, 0x202E3AC, kContact, 8) &&
+           MatchesWords(slide, 0x6533148, kRelease, 3);
+}
+
 // 270690（4.2.1.98）：展示名 0x26227fc，根对象 0x3d302d8，联系人 0x20ee0ac。
 // 根指针在 0x8d83860，TLS 槽在 0x8d500f0，__release_weak 在 0x6805688。
 bool Matches270690(uintptr_t slide) {
@@ -242,6 +262,9 @@ const GroupNameSites *SitesFor(uintptr_t slide) {
     static const GroupNameSites k270604 = {
         0x2564EBC, 0x3C313E8, 0x203726C, 0x653B148, 0x8A1D330, 0x89EADB8,
     };
+    static const GroupNameSites k270627 = {
+        0x255BFFC, 0x3C275E8, 0x202E3AC, 0x6533148, 0x8A11280, 0x89DED68,
+    };
     static const GroupNameSites k270690 = {
         0x26227FC, 0x3D302D8, 0x20EE0AC, 0x6805688, 0x8D83860, 0x8D500F0,
     };
@@ -254,6 +277,7 @@ const GroupNameSites *SitesFor(uintptr_t slide) {
     };
     if (Matches270390(slide)) return &k270390;
     if (Matches270604(slide)) return &k270604;
+    if (Matches270627(slide)) return &k270627;
     if (Matches270690(slide)) return &k270690;
     if (Matches270691(slide)) return &k270691;
     if (Matches270692(slide)) return &k270692;
@@ -272,7 +296,7 @@ NSString *GroupLabelLive(NSString *sessionID) {
     auto getTls = reinterpret_cast<void **(*)(void *)>(tlsGetter);
     void **tls = getTls(reinterpret_cast<void *>(slide + sites->tlsSlot));
     if (!tls || !*tls) return nil;
-    if (sites->tlsSlot == 0x8D5C130 || sites->tlsSlot == 0x8D58130) {
+    if (sites->tlsSlot == 0x89DED68 || sites->tlsSlot == 0x8D5C130 || sites->tlsSlot == 0x8D58130) {
         // 270691 / 270692：TLS 里是 {对象指针, 引用计数指针}，登录同步阶段可能还没填上。
         // getContact 内部直接解引用，这里先确认两项都不为空再调用。
         void **block = reinterpret_cast<void **>(*tls);

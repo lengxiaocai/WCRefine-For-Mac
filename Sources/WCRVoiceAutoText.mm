@@ -225,7 +225,7 @@ bool IsGroupID(const std::string &value) {
 bool FindWeChatSlide(uintptr_t *slide) {
     for (uint32_t index = 0; index < _dyld_image_count(); ++index) {
         const char *name = _dyld_get_image_name(index);
-        if (name && strstr(name, "/wechat.dylib")) {
+        if (name && strstr(name, "/Contents/Resources/wechat.dylib")) {
             *slide = static_cast<uintptr_t>(_dyld_get_image_vmaddr_slide(index));
             return true;
         }

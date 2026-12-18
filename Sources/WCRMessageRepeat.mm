@@ -320,7 +320,25 @@ static const RepeatSites kRepeatSites[] = {
         0x237810,
         0xa23a4b0,
     },
+    {
+        "270627",
+        0xd29040, 0xd28980, 0x6bfe640, 0x81bada0, 0x5908e78, 0x5908ee4,
+        0x6e6ed94, 0x6e6f00a, 0x6b9b590, 0x48a3c30, 0x48a5390, 0x17c41f0,
+        0x1841000, 0x8506750, 0xd299f0, 0xd29ec0, 0x212d50, 0x8118730,
+    },
+    {
+        "270692",
+        0xd7e700, 0xd7e040, 0x6f11dc0, 0x853cfd8, 0x5c24ac4, 0x5c24b30,
+        0x7182764, 0x71829da, 0x6eaed10, 0x49e66b0, 0x49e7e70, 0x1832230,
+        0x18aec20, 0x888c0b0, 0xd7f0b0, 0xd7f580, 0x22c6c0, 0x848ced0,
+    },
 #else
+    {
+        "270627",
+        0xc1cbb4, 0xc1c5b4, 0x6312598, 0x86c1a68, 0x50f0c8c, 0x50f0cfc,
+        0x6532650, 0x6532b3c, 0x62bb698, 0x4146bf4, 0x4147ff4, 0x15e6088,
+        0x1658008, 0x8a0ac40, 0xc1d394, 0xc1d8b8, 0x1de6f0, 0x861e120,
+    },
     {
         // 270691（4.2.1.99）：菜单 0xc6ace4，添加项 0xc6a6e4，标题 0x65ea82c。
         // operator new 0x680ab90，1 参 operator delete 0x680b07c。
@@ -380,7 +398,8 @@ static const RepeatSites *gSites = nullptr;
 
 #if defined(__arm64__)
 static bool Is421Build(const char *build) {
-    return build && (strcmp(build, "270604") == 0 || strcmp(build, "270690") == 0 ||
+    return build && (strcmp(build, "270604") == 0 || strcmp(build, "270627") == 0 ||
+                     strcmp(build, "270690") == 0 ||
                      strcmp(build, "270691") == 0 || strcmp(build, "270692") == 0);
 }
 #endif
@@ -653,6 +672,11 @@ static bool VerifyX86ForwardProbe(uintptr_t slide, uint64_t offset, NSError **er
 
 static bool VerifyForwardEntry(uintptr_t slide, NSError **error) {
 #if defined(__x86_64__)
+    if (gSites && strcmp(gSites->build, "270416") != 0) {
+        return WCRVerifyIntel421Forward(slide, gSites->build, gSites->messageCopy,
+                                       gSites->messageDestroy, gSites->addRecipient,
+                                       gSites->forwardMessage, gSites->messageDataVtable, error);
+    }
     if (!gSites ||
         !VerifyEntry(slide, gSites->forwardMessage, kForwardMessagePrologue270416,
                      "复读原生转发", error) ||
@@ -1832,6 +1856,39 @@ __attribute__((naked)) extern "C" void WCRMessageRepeatInvokeStub(void) {
 extern "C" void WCRMessageRepeatInvokeStub(void) {}
 #endif
 
+#if defined(__x86_64__)
+BOOL WCRVerifyIntel421Forward(uintptr_t slide, const char *build, uint64_t copy, uint64_t destroy,
+                              uint64_t recipient, uint64_t forward, uint64_t vtable, NSError **error) {
+    const RepeatSites *sites = RepeatSitesFor(build);
+    const bool appStore = strcmp(build, "270627") == 0;
+    if (!slide || !sites || (!appStore && strcmp(build, "270692") != 0) ||
+        sites->messageCopy != copy || sites->messageDestroy != destroy ||
+        sites->addRecipient != recipient || sites->forwardMessage != forward ||
+        sites->messageDataVtable != vtable) {
+        if (error) *error = RepeatError(@"转发入口与当前构建不一致");
+        return NO;
+    }
+    const uint32_t copyHead[] = {0xE5894855, 0x56415741, 0x54415541, 0x89495053};
+    const uint32_t destroyHead[] = {0xE5894855, 0x48535641, 0x8B4CFB89,
+                                    appStore ? 0x000300B7u : 0x000320B7u};
+    uint8_t copyProbe[] = {0x48, 0x8d, 0x05, 0, 0, 0, 0, 0x48, 0x89, 0x07};
+    const int32_t vtableDelta = static_cast<int32_t>(vtable - (copy + 0x1b));
+    memcpy(copyProbe + 3, &vtableDelta, sizeof(vtableDelta));
+    uint8_t recipientProbe[] = {0xbf, 0x40, 0, 0, 0, 0xe8, 0, 0, 0, 0};
+    const int32_t allocationDelta = static_cast<int32_t>(sites->targetMalloc - (recipient + 0x10d));
+    memcpy(recipientProbe + 6, &allocationDelta, sizeof(allocationDelta));
+    return VerifyEntry(slide, copy, copyHead, "消息复制", error) &&
+           VerifyX86Probe(slide, copy, 0x14, copyProbe, sizeof(copyProbe), "消息虚表", error) &&
+           VerifyEntry(slide, destroy, destroyHead, "消息析构", error) &&
+           VerifyEntry(slide, recipient, kAddRecipientPrologue270416, "目标插入", error) &&
+           VerifyX86StackFrame(slide, recipient, 0x38, false, "目标插入", error) &&
+           VerifyX86Probe(slide, recipient, 0x103, recipientProbe, sizeof(recipientProbe), "收件人分配", error) &&
+           VerifyEntry(slide, forward, kForwardMessagePrologue270416, "原生转发", error) &&
+           VerifyX86StackFrame(slide, forward, 0x168, true, "原生转发", error) &&
+           VerifyX86ForwardProbe(slide, forward, error);
+}
+#endif
+
 BOOL WCRMessageRepeatSupportsProfile(const WCRPatchProfile *profile) {
 #if defined(__x86_64__)
     if (!profile || !profile->buildVersion) return NO;
@@ -1904,13 +1961,18 @@ static BOOL EnsureMenuHookInstalled(const WCRPatchProfile *profile, NSError **er
         0x48, 0x8D, 0x05, 0xDF, 0x13, 0xE7, 0x09, 0x48, 0x83, 0xC0, 0x10};
     static const uint8_t kAddRecipientProbe[10] = {
         0xBF, 0x40, 0x00, 0x00, 0x00, 0xE8, 0x8A, 0x2E, 0xCA, 0x05};
+    const bool legacyIntel = strcmp(gSites->build, "270416") == 0;
+    const uint32_t title421[] = {0xE5894855, 0x89485053, 0xFF8548FB, 0x83C0940F};
+    const uint32_t free421Store[] = {0xE5894855, 0xAD058D48, 0x480190CA, 0x0674C739};
+    const uint32_t free421Web[] = {0xE5894855, 0x2D058D48, 0x480197D6, 0x0674C739};
+    const uint32_t *free421 = strcmp(gSites->build, "270627") == 0 ? free421Store : free421Web;
     if (!VerifyEntry(slide, gSites->addMenuItem, kAddMenuItemPrologue270416,
                      "复读添加菜单项", error) ||
         !VerifyX86StackFrame(slide, gSites->addMenuItem, 0x288, true,
                              "复读添加菜单项", error) ||
-        !VerifyEntry(slide, gSites->makeTitle, kMakeTitlePrologue270416,
+        !VerifyEntry(slide, gSites->makeTitle, legacyIntel ? kMakeTitlePrologue270416 : title421,
                      "复读标题构造", error) ||
-        !VerifyEntry(slide, gSites->messageCopy, kMessageCopyPrologue270416,
+        (legacyIntel && (!VerifyEntry(slide, gSites->messageCopy, kMessageCopyPrologue270416,
                      "复读消息快照", error) ||
         !VerifyX86StackFrame(slide, gSites->messageCopy, 0xA8, true,
                              "复读消息快照", error) ||
@@ -1925,8 +1987,8 @@ static BOOL EnsureMenuHookInstalled(const WCRPatchProfile *profile, NSError **er
                              "复读目标插入", error) ||
         !VerifyX86Probe(slide, gSites->addRecipient, kAddRecipientProbeOffset270416,
                         kAddRecipientProbe, sizeof(kAddRecipientProbe),
-                        "复读目标插入", error) ||
-        !VerifyEntry(slide, gSites->qstringFree, kQStringFreePrologue270416,
+                        "复读目标插入", error))) ||
+        !VerifyEntry(slide, gSites->qstringFree, legacyIntel ? kQStringFreePrologue270416 : free421,
                      "复读标题释放", error) ||
         !VerifyForwardEntry(slide, error) ||
         !VerifyEntry(slide, gSites->menuItemCopy, kMenuItemCopyPrologue270416,
@@ -1935,7 +1997,7 @@ static BOOL EnsureMenuHookInstalled(const WCRPatchProfile *profile, NSError **er
                      "复读菜单项移动", error) ||
         !VerifyEntry(slide, gSites->menuItemDestroy, kMenuItemDestroyPrologue270416,
                      "复读菜单项析构", error) ||
-        !VerifyX86StackFrame(slide, builderOffset, 0x228, true,
+        !VerifyX86StackFrame(slide, builderOffset, legacyIntel ? 0x228 : 0x238, true,
                              "消息菜单入口", error)) {
         return NO;
     }

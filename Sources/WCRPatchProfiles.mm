@@ -114,6 +114,117 @@ const WCRX86Patch kX86Patches270416[] = {
      {0x41, 0x83, 0xfe, 0x02}},
 };
 
+constexpr const char *kHash270627 = "b570a5e8036ee03720cea62708edaec292ebf981b7a4ccd4aad840199c2d54d3";
+constexpr const char *kHash270692 = "1e9224f77921873f96ccc8559972a76bd31974a7f94831b23c0cf473eecb4f36";
+
+constexpr auto X86Patches421(bool appStore) {
+    return std::to_array<WCRX86Patch>({
+        {WCRX86PatchFeatureMultiSelect, appStore ? 0x7f4bddu : 0x80d74du, 7,
+         {0xc7, 0x43, 0x38, 0x64, 0, 0, 0}, {0xc7, 0x43, 0x38, 0x0f, 0x27, 0, 0}},
+        {WCRX86PatchFeatureMultiSelect, appStore ? 0x7f4502u : 0x80d072u, 10,
+         {0xc7, 0x83, 0x10, 0x02, 0, 0, 0x64, 0, 0, 0},
+         {0xc7, 0x83, 0x10, 0x02, 0, 0, 0x0f, 0x27, 0, 0}},
+        {WCRX86PatchFeatureMultiSelect, appStore ? 0x7f476cu : 0x80d2dcu, 6,
+         {0x8b, 0x93, 0x10, 0x02, 0, 0}, {0xba, 0x0f, 0x27, 0, 0, 0x90}},
+        {WCRX86PatchFeatureMultiSelect, appStore ? 0x44c3942u : 0x45f52c2u, 2,
+         {0x72, 0x0c}, {0xeb, 0x0c}},
+        {WCRX86PatchFeatureMultiSelect, appStore ? 0x7f741bu : 0x80ff8bu, 2,
+         {0x7d, 0x74}, {0x90, 0x90}},
+        {WCRX86PatchFeatureMultiSelect, appStore ? 0x7f7518u : 0x810088u, 6,
+         {0x0f, 0x8e, 0xdf, 0x03, 0, 0}, {0xe9, 0xe0, 0x03, 0, 0, 0x90}},
+        {WCRX86PatchFeatureMultiSelect, appStore ? 0x7f78fdu : 0x81046du, 4,
+         {0x44, 0x3b, 0x73, 0x38}, {0x45, 0x39, 0xf6, 0x90}},
+        {WCRX86PatchFeatureMultiSelect, appStore ? 0x908356u : 0x920876u, 6,
+         {0x0f, 0x8c, 0x23, 0x01, 0, 0}, {0xe9, 0x24, 0x01, 0, 0, 0x90}},
+        appStore
+            ? WCRX86Patch{WCRX86PatchFeatureForwardLimit, 0x183d9d2, 4, {9, 0, 0, 0}, {}}
+            : WCRX86Patch{WCRX86PatchFeatureForwardLimit, 0x18ab5c9, 7,
+                          {0x8d, 0x04, 0xc5, 1, 0, 0, 0}, {0x83, 0xf0, 1, 0x90, 0x90, 0x90, 0x90}},
+        appStore
+            ? WCRX86Patch{WCRX86PatchFeatureForwardLimit, 0x180316c, 4, {9, 0, 0, 0}, {}}
+            : WCRX86Patch{WCRX86PatchFeatureForwardLimit, 0x18711c7, 7,
+                          {0x8d, 0x04, 0xc5, 1, 0, 0, 0}, {0x83, 0xf0, 1, 0x90, 0x90, 0x90, 0x90}},
+        {WCRX86PatchFeatureMessageFold, appStore ? 0x5375fdu : 0x551cbdu, 10,
+         {0x40, 0x0f, 0x9c, 0xc6, 0x0f, 0x8d, 0x77, 0x01, 0, 0},
+         {0x40, 0xb6, 1, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90}},
+        {WCRX86PatchFeatureAutoMerge, appStore ? 0x7dfce4u : 0x7f8854u, 4,
+         {0x41, 0x83, 0xff, 3}, {0x41, 0x83, 0xff, 2}},
+        {WCRX86PatchFeatureAutoMerge, appStore ? 0x7dfd0eu : 0x7f887eu, 4,
+         {0x41, 0x83, 0xff, 3}, {0x41, 0x83, 0xff, 2}},
+        {WCRX86PatchFeatureAutoMerge, appStore ? 0x7dfdbau : 0x7f892au, 2,
+         {0x31, 0xc0}, {0xb0, 1}},
+        {WCRX86PatchFeatureAutoMerge, appStore ? 0x7dfe50u : 0x7f89c0u, 2,
+         {0x31, 0xc0}, {0xb0, 1}},
+        {WCRX86PatchFeatureAutoMerge, appStore ? 0x866f10u : 0x87fb90u, 3,
+         {0x83, 0xfb, 3}, {0x83, 0xfb, 2}},
+    });
+}
+
+constexpr auto kX86Patches270627 = X86Patches421(true);
+constexpr auto kX86Patches270692 = X86Patches421(false);
+
+constexpr WCRPatchProfile X86Profile421(bool appStore) {
+    const auto &patches = appStore ? kX86Patches270627 : kX86Patches270692;
+    return {
+        .shortVersion = "4.2.1",
+        .buildVersion = appStore ? "270627" : "270692",
+        .displayVersion = appStore ? "4.2.1.35" : "4.2.1.100",
+        .dylibSHA256 = appStore ? kHash270627 : kHash270692,
+        .patchAddress = appStore ? 0x4888fe6u : 0x49cba56u,
+        .expectedBytes = {0x74, 0x75},
+        .replacementBytes = {0xeb, 0x75},
+        .patchLength = 2,
+        .revokeParserAddress = appStore ? 0x4888da0u : 0x49cb810u,
+        .revokePrologue = {0xE5894855, 0x56415741, 0x48535441, 0x02A0EC81},
+        .revokeNewMsgIdOffset = 0x1C8,
+        .revokeReplaceMsgOffset = 0x1D0,
+        .messageFinalizerAddress = appStore ? 0x4829cf0u : 0x496bf80u,
+        .messageFinalizerPrologue = {0xE5894855, 0x56415741, 0x89485053, 0x75F685FB},
+        .messageServerIDOffset = 0xE0,
+        .messageTypeOffset = 0x0C,
+        .messageContentOffset = 0x118,
+        .messagePushOffset = 0x148,
+        .messageCreateTimeSecOffset = 0xFC,
+        .messageCreateTimeMsOffset = 0xE8,
+        .revokeDisplayCopyOffsetA = 0x218,
+        .revokeDisplayCopyOffsetB = 0x230,
+        .voiceMenuGateAddress = appStore ? 0x48a7960u : 0x49ea450u,
+        .voiceMenuGatePrologue = {0xE5894855, 0xEC834853, 0x08478B28, 0x31F88348},
+        .repeatMenuBuilderAddress = appStore ? 0xd29040u : 0xd7e700u,
+        .repeatMenuBuilderPrologue = {0xE5894855, 0x56415741, 0x54415541, 0xEC814853},
+        .avatarShapeAddress = appStore ? 0x1f5b160u : 0x1fdfcd0u,
+        .avatarShapePrologue = {0xE5894855, 0x56415741, 0x54415541, 0xEC814853},
+        .avatarModeOffset = 0x1E4,
+        .avatarRadiusXOffset = 0x1E8,
+        .avatarRadiusYOffset = 0x1EC,
+        .sessionSelectAddress = appStore ? 0x11c850u : 0x130d20u,
+        .sessionSelectPrologue = {0xE5894855, 0x20EC8348, appStore ? 0xA1058B48u : 0xD1058B48u},
+        .messageFilterAddress = appStore ? 0x2d6d0d0u : 0x2e5a280u,
+        .messageFilterPrologue = {0xE5894855, 0x56415741, 0xEC814853, 0x000001A8},
+        .messagePrepareAddress = appStore ? 0x4828790u : 0x496aa20u,
+        .messagePreparePrologue = {0xE5894855, 0x56415741, 0x54415541, 0xEC814853},
+        .messageStringAssignAddress = appStore ? 0x6e6f364u : 0x7182d3au,
+        .commentMenuBuilderAddress = appStore ? 0x1be0560u : 0x1c06500u,
+        .commentMenuBuilderPrologue = {0xE5894855, 0x56415741, 0x54415541, 0xEC814853},
+        .voiceAutoTextSetStateAddress = appStore ? 0x712720u : 0x7287a0u,
+        .voiceAutoTextSetStateWindow = {
+            0xE5894855, 0x56415741, 0x54415541, 0xEC834853, 0xCF894128,
+            0x49D48949, 0x8948F589, 0xE8F631FB, appStore ? 0x065C51ECu : 0x068C28ECu,
+            0x10738D4C, 0x4CF7894C},
+        .voiceAutoTextOnClickAddress = appStore ? 0x7196b0u : 0x72f730u,
+        .voiceAutoTextOnClickWindow = {
+            0xE5894855, 0x56415741, 0x54415541, 0xEC814853, 0x00000128, 0x48FB8948,
+            appStore ? 0xC932058Bu : 0x08B2058Bu, appStore ? 0x8B480765u : 0x8B48079Bu},
+        .messageDataVtableAddress = appStore ? 0x8118730u : 0x848ced0u,
+        .avatarVtables = {appStore ? 0x7fbf4f0u : 0x8331450u,
+                          appStore ? 0x7dc9d20u : 0x8136df8u,
+                          appStore ? 0x7e2ba88u : 0x8199300u},
+        .x86Patches = patches.data(),
+        .x86PatchCount = static_cast<uint32_t>(patches.size()),
+        .cpuType = CPU_TYPE_X86_64,
+    };
+}
+
 // Universal wechat.dylib SHA-256 evidence:
 //   270135: 5f5a81c4d8b000dec1c7203738fc4dba75ce752b55874fc1b6b5869f9dfb1027
 //   270351: 8b08e2f7af764ed4c3c28475d27fb3ebd74dd0de2515a5da677b07f02b88aebc
@@ -547,6 +658,112 @@ const WCRPatchProfile kProfiles[] = {
     },
     {
         .shortVersion = "4.2.1",
+        .buildVersion = "270627",
+        .displayVersion = "4.2.1.35",
+        .dylibSHA256 = kHash270627,
+        .patchAddress = 0x4132260,
+        .expectedBytes = {0x60, 0x06, 0x00, 0x34},
+        .replacementBytes = {0x33, 0x00, 0x00, 0x14},
+        .revokeParserAddress = 0x41320a8,
+        .revokePrologue = {0xA9BC5FF8, 0xA90157F6, 0xA9024FF4, 0xA9037BFD},
+        .revokeNewMsgIdOffset = 0x1C8,
+        .revokeReplaceMsgOffset = 0x1D0,
+        .messageFinalizerAddress = 0x40deefc,
+        .messageFinalizerContinuation = 0x40def0c,
+        .messageFinalizerPrologue = {0x39490008, 0x2A280028, 0x36000368, 0xA9BE4FF4},
+        .messageServerIDOffset = 0xE0,
+        .messageTypeOffset = 0x0C,
+        .messageContentOffset = 0x118,
+        .messagePushOffset = 0x148,
+        .messageCreateTimeSecOffset = 0xFC,
+        .messageCreateTimeMsOffset = 0xE8,
+        .revokeDisplayCopyOffsetA = 0x218,
+        .revokeDisplayCopyOffsetB = 0x230,
+        .voiceMenuGateAddress = 0x414a110,
+        .voiceMenuGatePrologue = {0xD10103FF, 0xA9024FF4, 0xA9037BFD, 0x9100C3FD},
+        .repeatMenuBuilderAddress = 0xc1cbb4,
+        .repeatMenuBuilderPrologue = {0xA9BA6FFC, 0xA90167FA, 0xA9025FF8, 0xA90357F6},
+        .avatarShapeAddress = 0x1ce5580,
+        .avatarShapePrologue = {0xD104C3FF, 0x6D0C2BEB, 0x6D0D23E9, 0xA90E67FA},
+        .avatarModeOffset = 0x1E4,
+        .avatarRadiusXOffset = 0x1E8,
+        .avatarRadiusYOffset = 0x1EC,
+        .sessionSelectAddress = 0x10e79c,
+        .sessionSelectPrologue = {0xD100C3FF, 0xA9027BFD, 0x910083FD},
+        .messageFilterAddress = 0x292e338,
+        .messageFilterPrologue = {0xD10783FF, 0xA91A6FFC, 0xA91B57F6, 0xA91C4FF4},
+        .messagePrepareAddress = 0x40ddc9c,
+        .messagePreparePrologue = {0xD10683FF, 0xA9146FFC, 0xA91567FA, 0xA9165FF8},
+        .messageStringAssignAddress = 0x65331fc,
+        .commentMenuBuilderAddress = 0x19acc00,
+        .commentMenuBuilderPrologue = {0xA9BA6FFC, 0xA90167FA, 0xA9025FF8, 0xA90357F6},
+        .multiSelectControllerAddress = 0x756d9c,
+        .multiSelectControllerWindow = {0x52800C88, 0xB9003A68, 0xF9400A60, 0x94010FBA},
+        .multiSelectTipAddress = 0x756804,
+        .multiSelectTipWindow = {0x52800C88, 0xB9021008, 0x52800021, 0x945A0CAE},
+        .multiSelectForwardGateAddress = 0x3de8fcc,
+        .multiSelectForwardGateWindow = {
+            0xA9402269, 0xCB090108, 0xF119051F, 0x54000063,
+            0x52800048, 0x14000006, 0xAA1303E0, 0x52A80001},
+        .multiSelectTooltipAddress = 0x756968,
+        .multiSelectTooltipWindow = {0xB9421268, 0xF90003E8, 0x910043E8, 0x97E3E783},
+        .multiSelectCountGateAddress = 0x758fac,
+        .multiSelectCountGateWindow = {0xB9403A68, 0x6B08001F, 0x5400070A, 0xF9401260},
+        .multiSelectRangeGateAddress = 0x759168,
+        .multiSelectRangeGateWindow = {0xB9403A68, 0x0B140014, 0x6B08029F, 0x54000F4D},
+        .multiSelectOverflowGateAddress = 0x75935c,
+        .multiSelectOverflowGateWindow = {0xB9403A68, 0x6B08029F, 0x1A9FD7E0, 0xF9405FF3},
+        .multiSelectReachGateAddress = 0x855e88,
+        .multiSelectReachGateWindow = {
+            0xAA0003F3, 0xF9400008, 0xF9406508, 0xD63F0100, 0x7101901F, 0x5400040B},
+        .forwardLimitPrimaryAddress = 0x1655028,
+        .forwardLimitPrimaryWindow = {0x52800128, 0xB901F3E8, 0x7940A288, 0x79052FE8},
+        .forwardLimitSecondaryAddress = 0x161f3ec,
+        .forwardLimitSecondaryWindow = {0x52800129, 0xB90223E9, 0x390B1BE8, 0x910426A9},
+        .autoMergeVisibilityAddress = 0x742a84,
+        .autoMergeVisibilityWindow = {0x71000ABF, 0x1A9FD7E1, 0xF9411E60, 0x394CD014},
+        .autoMergeDefaultCheckedAddress = 0x742bbc,
+        .autoMergeDefaultCheckedWindow = {0x52800008, 0x12000101, 0xAA1303E0, 0xA9437BFD},
+        .autoMergeSendGateAddress = 0x7c111c,
+        .autoMergeSendGateWindow = {0x71000A9F, 0x1A80D3E8, 0x36001088, 0x94D19593},
+        .voiceAutoTextSetStateAddress = 0x687400,
+        .voiceAutoTextSetStateWindow = {
+            0xD10143FF, 0xA90257F6, 0xA9034FF4, 0xA9047BFD, 0x910103FD,
+            0xAA0303F4, 0xAA0203F5, 0xAA0103F6, 0xAA0003F3, 0xD2800001, 0x9575AA98},
+        .voiceAutoTextOnClickAddress = 0x68db70,
+        .voiceAutoTextOnClickWindow = {
+            0xD10483FF, 0xA90F57F6, 0xA9104FF4, 0xA9117BFD, 0x910443FD,
+            0xAA0003F3, 0xF003DF68, 0xF9417908},
+        .messageFoldGateAddress = 0x4cdb24,
+        .messageFoldGateWindow = {
+            0x7100217F, 0xDA9FA3F5, 0x5400060B, 0x5280000B, 0xD2800015, 0xD280000C},
+        .messageDataVtableAddress = 0x861e120,
+        .contactFtsSearchAddress = 0x2503540,
+        .contactFtsSearchPrologue = {0xA9BA6FFC, 0xA90167FA, 0xA9025FF8, 0xA90357F6},
+        .contactFtsItemCtorAddress = 0x405bca0,
+        .contactFtsItemCtorPrologue = {0xA9BD57F6, 0xA9014FF4, 0xA9027BFD, 0x910083FD},
+        .wcdbGetHandleAddress = 0x4af4a8c,
+        .wcdbGetHandlePrologue = {0xD101C3FF, 0xA9054FF4, 0xA9067BFD, 0x910183FD},
+        .wcdbGetInnerHandleAddress = 0x4af75ac,
+        .wcdbGetInnerHandlePrologue = {0xD10203FF, 0xA9064FF4, 0xA9077BFD, 0x9101C3FD},
+        .wcdbHandleDtorAddress = 0x4af749c,
+        .wcdbHandleDtorPrologue = {0xD100C3FF, 0xA9014FF4, 0xA9027BFD, 0x910083FD},
+        .sqlitePrepareV2Address = 0x4cc8664,
+        .sqlitePrepareV2Prologue = {0xAA0403E6, 0xAA0303E5, 0x52801003, 0xD2800004},
+        .sqliteStepAddress = 0x4cf5118,
+        .sqliteStepPrologue = {0xA9BA6FFC, 0xA90167FA, 0xA9025FF8, 0xA90357F6},
+        .sqliteFinalizeAddress = 0x4cf4940,
+        .sqliteFinalizePrologue = {0xA9BE4FF4, 0xA9017BFD, 0x910043FD, 0xB40002C0},
+        .sqliteColumnInt64Address = 0x4cf59cc,
+        .sqliteColumnInt64Prologue = {0xB4000460, 0xA9BE4FF4, 0xA9017BFD, 0x910043FD},
+        .sqliteColumnTextAddress = 0x4cf5a64,
+        .sqliteColumnTextPrologue = {0xB4000480, 0xA9BE4FF4, 0xA9017BFD, 0x910043FD},
+        .sqliteColumnBytesAddress = 0x4cf57e4,
+        .sqliteColumnBytesPrologue = {0xB4000480, 0xA9BE4FF4, 0xA9017BFD, 0x910043FD},
+        .avatarVtables = {0x84c48b8, 0x82cf048, 0x8330db0},
+    },
+    {
+        .shortVersion = "4.2.1",
         .buildVersion = "270690",
         .displayVersion = "4.2.1.98",
         .dylibSHA256 = "fecebaaae486983710a2cad82be4c2dd8505f2f29c992c12b75805ef036b4f44",
@@ -744,6 +961,8 @@ const WCRPatchProfile kProfiles[] = {
         .x86PatchCount = sizeof(kX86Patches270416) / sizeof(kX86Patches270416[0]),
         .cpuType = CPU_TYPE_X86_64,
     },
+    X86Profile421(true),
+    X86Profile421(false),
     {
         .shortVersion = "4.2.1",
         .buildVersion = "270691",
@@ -865,7 +1084,7 @@ const WCRPatchProfile kProfiles[] = {
         .shortVersion = "4.2.1",
         .buildVersion = "270692",
         .displayVersion = "4.2.1.100",
-        .dylibSHA256 = "1e9224f77921873f96ccc8559972a76bd31974a7f94831b23c0cf473eecb4f36",
+        .dylibSHA256 = kHash270692,
         // 解析器 0x4253f58 仍是 revokemsg 分支。0x4254110 的 CBZ W0,+0xCC
         // 跳过后面会改写正文的块，改成 B +0xCC。相对 270691 整体 +0x380。
         .patchAddress = 0x4254110,
@@ -989,21 +1208,21 @@ NSError *WCRError(NSString *message) {
                            userInfo:@{NSLocalizedDescriptionKey: WCRErrorString(message)}];
 }
 
-const WCRPatchProfile *WCRFindProfile(NSString *shortVersion, NSString *buildVersion) {
-    const uint32_t hostCPU = WCRHostCPUTypeInternal();
+const WCRPatchProfile *WCRFindProfile(NSString *shortVersion, NSString *buildVersion, uint32_t cpuType) {
     for (const WCRPatchProfile &profile : kProfiles) {
         if (![shortVersion isEqualToString:@(profile.shortVersion)] ||
             ![buildVersion isEqualToString:@(profile.buildVersion)]) {
             continue;
         }
-        if (WCRProfileCPUType(&profile) != hostCPU) continue;
+        if (WCRProfileCPUType(&profile) != cpuType) continue;
         return &profile;
     }
     return nullptr;
 }
 
-BOOL WCRFatArchHost(const uint8_t *fileBytes,
+BOOL WCRFindSlice(const uint8_t *fileBytes,
                     size_t fileSize,
+                    uint32_t targetCPU,
                     size_t *sliceOffset,
                     size_t *sliceSize,
                     NSError **error) {
@@ -1011,7 +1230,6 @@ BOOL WCRFatArchHost(const uint8_t *fileBytes,
         if (error) *error = WCRError(@"wechat.dylib 为空或长度不足");
         return NO;
     }
-    const uint32_t hostCPU = WCRHostCPUTypeInternal();
     uint32_t magicBE = 0;
     memcpy(&magicBE, fileBytes, sizeof(magicBE));
     magicBE = ntohl(magicBE);
@@ -1040,9 +1258,15 @@ BOOL WCRFatArchHost(const uint8_t *fileBytes,
             uint32_t cpuType = ntohl(arch.cputype);
             uint32_t offset = ntohl(arch.offset);
             uint32_t size = ntohl(arch.size);
-            if (cpuType != hostCPU) continue;
-            if (offset > fileSize || size > fileSize - offset) {
+            if (cpuType != targetCPU) continue;
+            if (offset > fileSize || size > fileSize - offset || size < sizeof(mach_header_64)) {
                 if (error) *error = WCRError(@"FAT 切片越界");
+                return NO;
+            }
+            mach_header_64 header{};
+            memcpy(&header, fileBytes + offset, sizeof(header));
+            if (header.magic != MH_MAGIC_64 || static_cast<uint32_t>(header.cputype) != targetCPU) {
+                if (error) *error = WCRError(@"FAT 架构表与 Mach-O 切片不一致");
                 return NO;
             }
             *sliceOffset = offset;
@@ -1051,7 +1275,7 @@ BOOL WCRFatArchHost(const uint8_t *fileBytes,
         }
         if (error) {
             *error = WCRError([NSString stringWithFormat:
-                @"微信不包含当前 Mac 架构（%s）", WCRCPUTypeName(hostCPU)]);
+                @"微信不包含目标架构（%s）", WCRCPUTypeName(targetCPU)]);
         }
         return NO;
     }
@@ -1062,10 +1286,10 @@ BOOL WCRFatArchHost(const uint8_t *fileBytes,
     }
     mach_header_64 header{};
     memcpy(&header, fileBytes, sizeof(header));
-    if (header.magic != MH_MAGIC_64 || static_cast<uint32_t>(header.cputype) != hostCPU) {
+    if (header.magic != MH_MAGIC_64 || static_cast<uint32_t>(header.cputype) != targetCPU) {
         if (error) {
             *error = WCRError([NSString stringWithFormat:
-                @"wechat.dylib 不是当前 Mac 架构（%s）的 Mach-O", WCRCPUTypeName(hostCPU)]);
+                @"wechat.dylib 不是目标架构（%s）的 Mach-O", WCRCPUTypeName(targetCPU)]);
         }
         return NO;
     }
@@ -1223,11 +1447,8 @@ BOOL WCRCheckDylibProfile(NSString *path,
 
     size_t sliceOffset = 0;
     size_t sliceSize = 0;
-    if (!WCRFatArchHost(static_cast<const uint8_t *>(data.bytes),
-                        data.length,
-                        &sliceOffset,
-                        &sliceSize,
-                        error)) {
+    if (!WCRFindSlice(static_cast<const uint8_t *>(data.bytes), data.length,
+                      WCRProfileCPUType(profile), &sliceOffset, &sliceSize, error)) {
         return NO;
     }
     const uint8_t *slice = static_cast<const uint8_t *>(data.bytes) + sliceOffset;
@@ -1319,6 +1540,8 @@ BOOL WCRCheckDylibProfile(NSString *path,
         {profile->multiSelectRangeGateAddress, profile->multiSelectRangeGateWindow, 4, @"多选范围累加"},
         {profile->multiSelectOverflowGateAddress, profile->multiSelectOverflowGateWindow, 4, @"多选溢出判断"},
         {profile->multiSelectReachGateAddress, profile->multiSelectReachGateWindow, 6, @"多选选择到这里"},
+        {profile->forwardLimitPrimaryAddress, profile->forwardLimitPrimaryWindow, 4, @"主转发上限"},
+        {profile->forwardLimitSecondaryAddress, profile->forwardLimitSecondaryWindow, 4, @"子转发上限"},
         {profile->voiceAutoTextSetStateAddress, profile->voiceAutoTextSetStateWindow, 11, @"语音视图构造"},
         {profile->voiceAutoTextOnClickAddress, profile->voiceAutoTextOnClickWindow, 8, @"语音转文字"},
         {profile->voiceAutoTextFeatureCheckAddress, profile->voiceAutoTextFeatureCheckWindow, 6, @"语音转文字开关"},
@@ -1326,6 +1549,17 @@ BOOL WCRCheckDylibProfile(NSString *path,
         {profile->autoMergeVisibilityAddress, profile->autoMergeVisibilityWindow, 4, @"合并照片显示阈值"},
         {profile->autoMergeDefaultCheckedAddress, profile->autoMergeDefaultCheckedWindow, 4, @"合并照片默认勾选"},
         {profile->autoMergeSendGateAddress, profile->autoMergeSendGateWindow, 4, @"合并照片发送校验"},
+        {profile->contactFtsSearchAddress, profile->contactFtsSearchPrologue, 4, @"联系人搜索"},
+        {profile->contactFtsItemCtorAddress, profile->contactFtsItemCtorPrologue, 4, @"搜索结果构造"},
+        {profile->wcdbGetHandleAddress, profile->wcdbGetHandlePrologue, 4, @"WCDB Handle"},
+        {profile->wcdbGetInnerHandleAddress, profile->wcdbGetInnerHandlePrologue, 4, @"WCDB InnerHandle"},
+        {profile->wcdbHandleDtorAddress, profile->wcdbHandleDtorPrologue, 4, @"WCDB Handle 析构"},
+        {profile->sqlitePrepareV2Address, profile->sqlitePrepareV2Prologue, 4, @"SQLite prepare"},
+        {profile->sqliteStepAddress, profile->sqliteStepPrologue, 4, @"SQLite step"},
+        {profile->sqliteFinalizeAddress, profile->sqliteFinalizePrologue, 4, @"SQLite finalize"},
+        {profile->sqliteColumnInt64Address, profile->sqliteColumnInt64Prologue, 4, @"SQLite column_int64"},
+        {profile->sqliteColumnTextAddress, profile->sqliteColumnTextPrologue, 4, @"SQLite column_text"},
+        {profile->sqliteColumnBytesAddress, profile->sqliteColumnBytesPrologue, 4, @"SQLite column_bytes"},
     };
     for (const EntryCheck &check : checks) {
         if (check.address == 0) continue;
@@ -1341,16 +1575,13 @@ BOOL WCRCheckDylibProfile(NSString *path,
     return YES;
 }
 
-BOOL WCREnsureHostDylib(NSString *path, NSError **error) {
+BOOL WCREnsureDylibSlice(NSString *path, uint32_t cpuType, NSError **error) {
     NSData *data = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:error];
     if (!data) return NO;
     size_t sliceOffset = 0;
     size_t sliceSize = 0;
-    return WCRFatArchHost(static_cast<const uint8_t *>(data.bytes),
-                          data.length,
-                          &sliceOffset,
-                          &sliceSize,
-                          error);
+    return WCRFindSlice(static_cast<const uint8_t *>(data.bytes), data.length,
+                        cpuType, &sliceOffset, &sliceSize, error);
 }
 
 NSDictionary *WCRInfoPlist(NSString *appPath) {
@@ -1397,7 +1628,7 @@ const WCRPatchProfile *WCRProfileForMainBundle(NSError **error) {
         if (error) *error = WCRError(@"插件只能加载到微信进程");
         return nullptr;
     }
-    const WCRPatchProfile *profile = WCRFindProfile(shortVersion, buildVersion);
+    const WCRPatchProfile *profile = WCRFindProfile(shortVersion, buildVersion, WCRHostCPUTypeInternal());
     if (!profile) {
         if (error) {
             *error = WCRError([NSString stringWithFormat:@"暂不支持当前微信构建 %@（%@）", buildVersion, shortVersion]);
@@ -1465,6 +1696,15 @@ const WCRPatchProfile *WCRCurrentProcessProfile(NSError **error) {
 }
 
 BOOL WCRInspectWeChatApp(NSString *appPath, WCRAppInspection *inspection, NSError **error) {
+    return WCRInspectWeChatAppForCPU(appPath, WCRHostCPUTypeInternal(), inspection, error);
+}
+
+BOOL WCRInspectWeChatAppForCPU(NSString *appPath, uint32_t cpuType,
+                               WCRAppInspection *inspection, NSError **error) {
+    if (!WCRSupportedCPUType(cpuType)) {
+        if (error) *error = WCRError(@"不支持的目标架构");
+        return NO;
+    }
     if (!inspection) {
         if (error) *error = WCRError(@"缺少检查结果");
         return NO;
@@ -1496,9 +1736,9 @@ BOOL WCRInspectWeChatApp(NSString *appPath, WCRAppInspection *inspection, NSErro
         return NO;
     }
     inspection->wechatDylibPath = dylibPath;
-    if (!WCREnsureHostDylib(dylibPath, error)) return NO;
+    if (!WCREnsureDylibSlice(dylibPath, cpuType, error)) return NO;
 
-    const WCRPatchProfile *profile = WCRFindProfile(shortVersion, buildVersion);
+    const WCRPatchProfile *profile = WCRFindProfile(shortVersion, buildVersion, cpuType);
     if (!profile) {
         inspection->supported = NO;
         inspection->failureReason = [NSString stringWithFormat:@"暂不支持微信 %@（%@）", buildVersion, shortVersion];
@@ -1567,11 +1807,13 @@ BOOL WCRInstallNullProfileGuard(NSError **error) {
 BOOL WCRInstallBrandSearchDumpGuard(NSError **error) {
     const WCRPatchProfile *profile = WCRProfileForMainBundle(error);
     if (!profile) return NO;
+    if (WCRProfileCPUType(profile) != kArm64CpuType) return YES;
     const bool is270604 = strcmp(profile->buildVersion, "270604") == 0;
+    const bool is270627 = strcmp(profile->buildVersion, "270627") == 0;
     const bool is270690 = strcmp(profile->buildVersion, "270690") == 0;
     const bool is270691 = strcmp(profile->buildVersion, "270691") == 0;
     const bool is270692 = strcmp(profile->buildVersion, "270692") == 0;
-    if (!is270604 && !is270690 && !is270691 && !is270692) return YES;
+    if (!is270604 && !is270627 && !is270690 && !is270691 && !is270692) return YES;
 
     uintptr_t slide = 0;
     if (!WCRFindLoadedWeChatDylib(&slide)) {
@@ -1630,9 +1872,15 @@ BOOL WCRInstallBrandSearchDumpGuard(NSError **error) {
     static const uint8_t replacement[4] = {0x24, 0x00, 0x80, 0x52};
     // 270692 的 28 字节窗口与 270691 完全一致，地址仍为 0x305a28。
     const bool is270691Plus = is270691 || is270692;
-    const uint64_t siteOffset = is270691Plus ? 0x305a28 : (is270690 ? 0x3058e8 : 0x2ff868);
-    const uint8_t *original = is270691Plus ? original270691 : (is270690 ? original270690 : original270604);
-    const uint8_t *applied = is270691Plus ? applied270691 : (is270690 ? applied270690 : applied270604);
+    const uint64_t siteOffset = is270691Plus ? 0x305a28 : is270690 ? 0x3058e8 : is270627 ? 0x2fe368 : 0x2ff868;
+    uint8_t original[28], applied[28];
+    memcpy(original, is270691Plus ? original270691 : is270690 ? original270690 : original270604, sizeof(original));
+    memcpy(applied, is270691Plus ? applied270691 : is270690 ? applied270690 : applied270604, sizeof(applied));
+    if (is270627) {
+        const uint32_t call = 0x97F6BF70;
+        memcpy(original + 24, &call, sizeof(call));
+        memcpy(applied + 24, &call, sizeof(call));
+    }
     uint8_t *site = reinterpret_cast<uint8_t *>(slide + siteOffset);
     uint8_t current[28];
     memcpy(current, site, sizeof(current));
@@ -1650,6 +1898,7 @@ BOOL WCRInstallBrandSearchDumpGuard(NSError **error) {
 BOOL WCRInstallVoiceTextViewNullGuard(NSError **error) {
     const WCRPatchProfile *profile = WCRProfileForMainBundle(error);
     if (!profile) return NO;
+    if (WCRProfileCPUType(profile) != kArm64CpuType) return YES;
     const bool is270690 = strcmp(profile->buildVersion, "270690") == 0;
     const bool is270691 = strcmp(profile->buildVersion, "270691") == 0;
     const bool is270692 = strcmp(profile->buildVersion, "270692") == 0;

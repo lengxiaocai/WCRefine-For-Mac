@@ -342,7 +342,10 @@ BOOL WCRAvatarRoundInstall(NSError **error) {
     gAvatarVtableCount = 3;
 #else
     const char *build = profile->buildVersion;
-    if (build && strcmp(build, "270353") == 0) {
+    if (profile->avatarVtables[0] && profile->avatarVtables[1] && profile->avatarVtables[2]) {
+        gAvatarVtables = profile->avatarVtables;
+        gAvatarVtableCount = 3;
+    } else if (build && strcmp(build, "270353") == 0) {
         gAvatarVtables = kAvatarVtables270353;
         gAvatarVtableCount = sizeof(kAvatarVtables270353) / sizeof(kAvatarVtables270353[0]);
     } else if (build && strcmp(build, "270351") == 0) {
@@ -376,7 +379,7 @@ BOOL WCRAvatarRoundInstall(NSError **error) {
     bool found = false;
     for (uint32_t i = 0; i < _dyld_image_count(); ++i) {
         const char *name = _dyld_get_image_name(i);
-        if (name && strstr(name, "/wechat.dylib")) {
+        if (name && strstr(name, "/Contents/Resources/wechat.dylib")) {
             slide = (uintptr_t)_dyld_get_image_vmaddr_slide(i);
             found = true;
             break;
