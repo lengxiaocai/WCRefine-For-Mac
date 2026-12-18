@@ -4,6 +4,7 @@
 #import "WCRContactName.h"
 #import "WCRGroupName.h"
 #import "WCRLibcppString.h"
+#import "WCRMessageRepeat.h"
 
 #import <Foundation/Foundation.h>
 #import <os/log.h>
@@ -167,7 +168,10 @@ static const NotifySites kNotifySites[] = {
         kX86ForwardServiceGlobalOffset,
         0,
     },
+    {"270627", 0x48a3c30, 0x48a5390, 0x17c41f0, 0x1841000, 0x8118730, 0x850cde0, 0},
+    {"270692", 0x49e66b0, 0x49e7e70, 0x1832230, 0x18aec20, 0x848ced0, 0x8892790, 0},
 #else
+    {"270627", 0x4146bf4, 0x4147ff4, 0x15e6088, 0x1658008, 0x861e120, 0x8a11280, 0},
     {
         // 270691（4.2.1.99）：复制 0x4268730、析构 0x4269b88、收件人 0x164c2c8、
         // 转发 0x16be068 与复读同批入口。转发服务是 0x3d34ae4 读到的 0x8d8f8c0。
@@ -282,7 +286,8 @@ constexpr uint64_t kX86ForwardProbeOffset = 0x3d;
 #endif
 
 bool Is421Build(const char *build) {
-    return build && (strcmp(build, "270604") == 0 || strcmp(build, "270690") == 0 ||
+    return build && (strcmp(build, "270604") == 0 || strcmp(build, "270627") == 0 ||
+                     strcmp(build, "270690") == 0 ||
                      strcmp(build, "270691") == 0 || strcmp(build, "270692") == 0);
 }
 
@@ -533,6 +538,11 @@ bool VerifyBytes(uintptr_t slide, uint64_t offset, const uint8_t *expected, size
 }
 
 bool VerifyX86Forward(uintptr_t slide, uint64_t offset, NSError **error) {
+    if (gSites && strcmp(gSites->build, "270416") != 0) {
+        return WCRVerifyIntel421Forward(slide, gSites->build, gSites->messageCopy,
+                                       gSites->messageDestroy, gSites->addRecipient,
+                                       offset, gSites->messageDataVtable, error);
+    }
     return VerifyBytes(slide, offset, kX86ForwardPrologue, sizeof(kX86ForwardPrologue),
                        @"撤回通知转发", error) &&
            VerifyBytes(slide, offset + kX86ForwardProbeOffset, kX86ForwardProbe,
@@ -995,7 +1005,7 @@ bool Submit(void *message, const std::string &recipient, const char *kind) {
             return false;
         }
 #if defined(__x86_64__)
-    } else if (gSites && strcmp(gSites->build, "270416") == 0) {
+    } else if (gSites) {
         if (!slide || !forwardOffset || !VerifyX86Forward(slide, forwardOffset, nullptr)) {
             os_log_error(NotifyLog(), "%{public}s skipped: forward entry changed", kind);
             return false;
@@ -1292,7 +1302,9 @@ BOOL WCRRecallNotifyPrepare(NSError **error) {
     }
     const bool legacy = strcmp(gSites->build, "270135") == 0;
 #if defined(__x86_64__)
-    if (strcmp(gSites->build, "270416") == 0) {
+    if (strcmp(gSites->build, "270627") == 0 || strcmp(gSites->build, "270692") == 0) {
+        if (!VerifyX86Forward(slide, gSites->forwardMessage, error)) return NO;
+    } else if (strcmp(gSites->build, "270416") == 0) {
         if (!VerifyBytes(slide, gSites->messageCopy, kX86CopyPrologue,
                          sizeof(kX86CopyPrologue), @"撤回通知消息复制", error) ||
             !VerifyBytes(slide, gSites->messageCopy + kX86CopyProbeOffset,

@@ -12,6 +12,11 @@ BOOL WCRMessageRepeatInstall(const WCRPatchProfile *profile, NSError **error);
 BOOL WCRMessageRepeatUninstall(NSError **error);
 BOOL WCRMessageRepeatIsInstalled(void);
 
+#if defined(__x86_64__)
+BOOL WCRVerifyIntel421Forward(uintptr_t slide, const char *build, uint64_t copy, uint64_t destroy,
+                              uint64_t recipient, uint64_t forward, uint64_t vtable, NSError **error);
+#endif
+
 /// 消息解密复用同一个消息右键菜单构建 Hook，避免与消息复读冲突。
 BOOL WCRMessageRepeatInstallDecrypt(const WCRPatchProfile *profile, NSError **error);
 BOOL WCRMessageRepeatUninstallDecrypt(NSError **error);

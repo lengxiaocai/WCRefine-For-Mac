@@ -191,6 +191,14 @@ const IDSearchX86Sites kIDSearchX86Sites[] = {
         0x5b61250,
         0x5b60fe0,
     },
+    {
+        "270627", 0x2898f90, 0x4797c50, 0x528a540, 0x528cee0, 0x528cd80,
+        0x5495350, 0x54c4110, 0x54c39c0, 0x54c49e0, 0x54c4a70, 0x54c4810,
+    },
+    {
+        "270692", 0x29793f0, 0x48dd5b0, 0x53eef10, 0x53f18b0, 0x53f1750,
+        0x57d9f30, 0x5808cf0, 0x58085a0, 0x58095c0, 0x5809650, 0x58093f0,
+    },
 };
 
 const IDSearchX86Sites *IDSearchX86SitesFor(const char *build) {
@@ -300,7 +308,7 @@ NSError *IDSearchError(NSString *message) {
 bool FindWeChatSlide(uintptr_t *slide) {
     for (uint32_t i = 0; i < _dyld_image_count(); ++i) {
         const char *name = _dyld_get_image_name(i);
-        if (name && strstr(name, "/wechat.dylib")) {
+        if (name && strstr(name, "/Contents/Resources/wechat.dylib")) {
             *slide = static_cast<uintptr_t>(_dyld_get_image_vmaddr_slide(i));
             return true;
         }
@@ -951,7 +959,39 @@ BOOL WCRIDSearchInstall(const WCRPatchProfile *profile, NSError **error) {
     uintptr_t colTextAddr = slide + sites->sqliteColumnText;
     uintptr_t colBytesAddr = slide + sites->sqliteColumnBytes;
 
-    if (!CheckX86Window(entryAddr, kX86ContactFtsSearchWindow,
+    const uint8_t *entryWindow = kX86ContactFtsSearchWindow;
+    static constexpr uint32_t search421[] = {
+        0xE5894855, 0x56415741, 0x54415541, 0xEC814853, 0x00000CC8, 0xB885894C, 0x48FFFFF3, 0x8948D389};
+    static_assert(sizeof(search421) == sizeof(kX86ContactFtsSearchWindow));
+    const bool appStore = strcmp(sites->build, "270627") == 0;
+    if (appStore || strcmp(sites->build, "270692") == 0) {
+        entryWindow = reinterpret_cast<const uint8_t *>(search421);
+        struct Probe {
+            uintptr_t address;
+            uint32_t words[8];
+            NSString *label;
+        };
+        const Probe probes[] = {
+            {ctorAddr, {0xE5894855, 0x56415741, 0x49535441, 0x8949D789, 0xFB8948F4, 0x000030BF,
+                        appStore ? 0x7126E800u : 0x5196E800u, appStore ? 0x570F026Du : 0x570F028Au}, @"搜索结果构造"},
+            {getHandleAddr, {0xE5894855, 0x48535641, 0x4860EC83, 0x8B48FB89,
+                             appStore ? 0xAEBAAB05u : 0xCF10DB05u, 0x008B4802, 0xE8458948, 0x10C68348}, @"WCDB Handle"},
+            {getInnerAddr, {0xE5894855, 0x56415741, 0xEC834853, 0x058B4878,
+                            appStore ? 0x02AE910Cu : 0x02CEE73Cu, 0x48008B48, 0x48E04589, 0x00D0878B}, @"WCDB InnerHandle"},
+            {handleDtorAddr, {0xE5894855, 0x48535641, 0x4810EC83, 0xC748FB89, 0x0000D087, 0, 0x45C74800, 0xE8}, @"WCDB Handle 析构"},
+            {prepareAddr, {0xE5894855, 0x10EC8348, 0x4CC98949, 0xB9240489, 0x80, 0xE8C03145, 0xFFFFF8B4, 0x10C48348}, @"SQLite prepare"},
+            {stepAddr, {0xE5894855, 0x56415741, 0x54415541, 0xEC834853, 0xFF854818, 0x02BA840F, 0x89490000, 0x3F8B4CFE}, @"SQLite step"},
+            {finalizeAddr, {0xE5894855, 0x48535641, 0x4B74FF85, 0x48FE8949, 0x85481F8B, 0x484774DB, 0xE8187B8B, 0xFFFDBC90}, @"SQLite finalize"},
+            {colInt64Addr, {0x74FF8548, 0x8948557B, 0x535641E5, 0x48F68941, 0x8B48FB89, 0x788B4807, 0xAC72E818, 0x8B48FFFD}, @"SQLite column_int64"},
+            {colTextAddr, {0x0FFF8548, 0x00008084, 0x89485500, 0x535641E5, 0x48F68941, 0x8B48FB89, 0x788B4807, 0xABDEE818}, @"SQLite column_text"},
+            {colBytesAddr, {0x0FFF8548, 0x00008084, 0x89485500, 0x535641E5, 0x48F68941, 0x8B48FB89, 0x788B4807, 0xAE3EE818}, @"SQLite column_bytes"},
+        };
+        if (!CheckX86Window(entryAddr, entryWindow, sizeof(search421), @"原始 ID 搜索入口", error)) return NO;
+        for (const auto &probe : probes) {
+            if (!CheckX86Window(probe.address, reinterpret_cast<const uint8_t *>(probe.words),
+                                sizeof(probe.words), probe.label, error)) return NO;
+        }
+    } else if (!CheckX86Window(entryAddr, kX86ContactFtsSearchWindow,
                         sizeof(kX86ContactFtsSearchWindow), @"原始 ID 搜索入口", error) ||
         !CheckX86Window(ctorAddr, kX86ContactFtsItemCtorWindow,
                         sizeof(kX86ContactFtsItemCtorWindow), @"原始 ID 搜索结果构造入口", error) ||
@@ -989,7 +1029,7 @@ BOOL WCRIDSearchInstall(const WCRPatchProfile *profile, NSError **error) {
 
     auto *entry = reinterpret_cast<uint8_t *>(entryAddr);
     if (!WCRX86HookInstall(&gX86Hook, entry,
-                           kX86ContactFtsSearchWindow, sizeof(kX86ContactFtsSearchWindow),
+                           entryWindow, sizeof(kX86ContactFtsSearchWindow),
                            kX86HookLength,
                            reinterpret_cast<void *>(&WCRSearchContactFtsHook), error)) {
         gItemCtor.store(nullptr, std::memory_order_release);

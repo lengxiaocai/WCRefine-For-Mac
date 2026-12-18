@@ -1089,7 +1089,7 @@ BOOL WCRMessageBlockInstall(const WCRPatchProfile *profile, NSError **error) {
     bool found = false;
     for (uint32_t index = 0; index < _dyld_image_count(); ++index) {
         const char *name = _dyld_get_image_name(index);
-        if (name && strstr(name, "/wechat.dylib")) {
+        if (name && strstr(name, "/Contents/Resources/wechat.dylib")) {
             wechatSlide = static_cast<uintptr_t>(_dyld_get_image_vmaddr_slide(index));
             found = true;
             break;

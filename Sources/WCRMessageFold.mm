@@ -48,7 +48,7 @@ NSError *WCRMessageFoldError(NSString *message) {
 bool WCRFindWeChatSlide(uintptr_t *slide) {
     for (uint32_t i = 0; i < _dyld_image_count(); ++i) {
         const char *name = _dyld_get_image_name(i);
-        if (name && strstr(name, "/wechat.dylib")) {
+        if (name && strstr(name, "/Contents/Resources/wechat.dylib")) {
             *slide = static_cast<uintptr_t>(_dyld_get_image_vmaddr_slide(i));
             return true;
         }

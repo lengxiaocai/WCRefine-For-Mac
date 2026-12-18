@@ -61,7 +61,7 @@ uint32_t WCRVoiceMenuGate(void *message) {
 bool WCRFindWeChatSlide(uintptr_t *slide) {
     for (uint32_t i = 0; i < _dyld_image_count(); ++i) {
         const char *name = _dyld_get_image_name(i);
-        if (name && strstr(name, "/wechat.dylib")) {
+        if (name && strstr(name, "/Contents/Resources/wechat.dylib")) {
             *slide = (uintptr_t)_dyld_get_image_vmaddr_slide(i);
             return true;
         }
@@ -111,7 +111,8 @@ BOOL WCRVoiceForwardInstall(const WCRPatchProfile *profile, NSError **error) {
     }
 
 #if defined(__x86_64__)
-    if (!WCRX86HookInstall(&gX86Hook, entry, expected, sizeof(expected), 6,
+    const size_t hookLength = expected[4] == 0x53 ? 5 : 6;
+    if (!WCRX86HookInstall(&gX86Hook, entry, expected, sizeof(expected), hookLength,
                            reinterpret_cast<void *>(&WCRVoiceMenuGate), error)) {
         return NO;
     }
