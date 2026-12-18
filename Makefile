@@ -5,7 +5,15 @@ SDK := $(shell xcrun --sdk macosx --show-sdk-path)
 CXX := xcrun clang++
 CC := xcrun clang
 ARCHS ?= arm64 x86_64
-ARCH_FLAGS := $(foreach arch,$(ARCHS),-arch $(arch))
+BUILD_ARCHS := $(sort $(ARCHS))
+ifeq ($(BUILD_ARCHS),)
+$(error ARCHS must contain arm64 or x86_64)
+endif
+ifneq ($(filter-out arm64 x86_64,$(BUILD_ARCHS)),)
+$(error Unsupported architecture in ARCHS)
+endif
+ARCH_FLAGS := $(foreach arch,$(BUILD_ARCHS),-arch $(arch))
+ARCH_STAMP := $(BUILD_DIR)/.archs
 COMMON_FLAGS := $(ARCH_FLAGS) -mmacosx-version-min=12.0 -isysroot "$(SDK)" -Wall -Wextra
 OBJC_FLAGS := $(COMMON_FLAGS) -fobjc-arc -fblocks -std=gnu++20 -O2
 
@@ -34,18 +42,36 @@ APP_SOCIAL_ICONS := Resources/GitHubTemplate.png Resources/TelegramTemplate.png
 APP_SIGNATURE := $(BUILD_DIR)/.WCRefine-for-Mac.signed
 VERSION := $(shell /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist 2>/dev/null)
 DIST_NAME := WCRefine-For-Mac-$(VERSION)
-DIST_ARCH := $(if $(and $(filter arm64,$(ARCHS)),$(filter x86_64,$(ARCHS))),universal,$(if $(filter x86_64,$(ARCHS)),x86_64,arm64))
+DIST_ARCH := $(if $(filter arm64,$(BUILD_ARCHS)),arm64,x86_64)
 DIST_APP := dist/$(DIST_NAME)-macos-$(DIST_ARCH).zip
 DIST_SOURCE := dist/$(DIST_NAME)-source.tar.gz
 
 SHARE_APP := $(BUILD_DIR)/WCRefineShare.app
+SHARE_SIGNATURE := $(BUILD_DIR)/.WCRefineShare.signed
 SHARE_TEMPLATE := $(BUILD_DIR)/share-template/WCRefineShare.appex
+SHARE_BINARIES := Contents/MacOS/WCRefineShare Contents/Helpers/WCRefineShareHost \
+	Contents/Helpers/WCRefineShare.appex/Contents/MacOS/WCRefineShare
+BUNDLE_BINARIES := Contents/MacOS/WCRefine-for-Mac Contents/Resources/WCRefineMac.dylib \
+	$(addprefix Contents/Resources/WCRefineShare.app/,$(SHARE_BINARIES))
 
 .PHONY: all app clean check dist help share
 
 all: $(BUILD_DIR)/WCRefineMac.dylib $(BUILD_DIR)/wcrefine-check app share
 
 app: $(APP_SIGNATURE)
+
+ifneq ($(shell cat "$(ARCH_STAMP)" 2>/dev/null),$(BUILD_ARCHS))
+.PHONY: update-archs
+$(ARCH_STAMP): update-archs
+endif
+
+$(ARCH_STAMP):
+	@mkdir -p $(BUILD_DIR)
+	@printf '%s\n' "$(BUILD_ARCHS)" > "$@.tmp" && mv "$@.tmp" "$@"
+
+$(BUILD_DIR)/WCRefineMac.dylib $(BUILD_DIR)/wcrefine-check $(APP_BINARY) \
+	$(BUILD_DIR)/WCRefineShareHost $(SHARE_TEMPLATE)/Contents/MacOS/WCRefineShare \
+	$(SHARE_APP)/Contents/MacOS/WCRefineShare: $(ARCH_STAMP) Makefile
 
 PET_JS := Resources/kimi-pet/pet.js
 PET_STAGE := $(BUILD_DIR)/kimi-pet
@@ -74,11 +100,13 @@ $(APP_BINARY): $(APP_SOURCES) Sources/WCRInstaller.h Sources/WCRLeftover.h \
 	$(CXX) $(OBJC_FLAGS) -framework Cocoa -framework Foundation \
 		-o $@ $(APP_SOURCES)
 
-$(APP_SIGNATURE): $(APP_BINARY) $(BUILD_DIR)/WCRefineMac.dylib $(PET_STAGE)/pet.js Resources/Info.plist $(APP_ICON) $(APP_SOCIAL_ICONS)
+$(APP_SIGNATURE): $(APP_BINARY) $(BUILD_DIR)/WCRefineMac.dylib $(PET_STAGE)/pet.js Resources/Info.plist $(APP_ICON) $(APP_SOCIAL_ICONS) $(SHARE_SIGNATURE)
 	cp Resources/Info.plist $(APP_BUNDLE)/Contents/Info.plist
 	cp $(BUILD_DIR)/WCRefineMac.dylib $(APP_BUNDLE)/Contents/Resources/WCRefineMac.dylib
 	cp $(APP_ICON) $(APP_BUNDLE)/Contents/Resources/WCRefine.icns
 	cp $(APP_SOCIAL_ICONS) $(APP_BUNDLE)/Contents/Resources/
+	rm -rf $(APP_BUNDLE)/Contents/Resources/WCRefineShare.app
+	ditto $(SHARE_APP) $(APP_BUNDLE)/Contents/Resources/WCRefineShare.app
 	rm -rf $(APP_BUNDLE)/Contents/Resources/wcrefine-pet \
 		$(APP_BUNDLE)/Contents/Resources/kimi-pet
 	cp -R $(PET_STAGE) $(APP_BUNDLE)/Contents/Resources/kimi-pet
@@ -99,19 +127,22 @@ dist: all
 		--exclude='./build' --exclude='./private' --exclude='./dist' --exclude='./.git' \
 		--exclude='./.workbuddy-ai' --exclude='.DS_Store' --exclude='__pycache__' --exclude='*.pyc' .
 	ditto -c -k --norsrc --noextattr --keepParent $(APP_BUNDLE) "$(DIST_APP)"
-	@tmp=$$(mktemp -d "$(TMPDIR)/wcrefine-dist.XXXXXX"); \
+	@tmp=$$(mktemp -d "$(TMPDIR)/wcrefine-dist.XXXXXX") || exit 1; \
+		trap 'rm -rf "$$tmp"' EXIT; \
 		unzip -q "$(DIST_APP)" -d "$$tmp" && \
 		cmp -s "$(APP_ICON)" "$$tmp/WCRefine-for-Mac.app/Contents/Resources/WCRefine.icns" && \
 		test "$$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$$tmp/WCRefine-for-Mac.app/Contents/Info.plist")" = "WCRefine.icns" && \
-		codesign --verify --deep --strict "$$tmp/WCRefine-for-Mac.app"; \
-		status=$$?; rm -rf "$$tmp"; exit $$status
+		for binary in $(BUNDLE_BINARIES); do \
+			path="$$tmp/WCRefine-for-Mac.app/$$binary"; \
+			test -x "$$path" && lipo "$$path" -verify_arch $(BUILD_ARCHS) || exit 1; \
+		done && codesign --verify --deep --strict "$$tmp/WCRefine-for-Mac.app"
 	cd dist && shasum -a 256 "$(notdir $(DIST_SOURCE))" "$(notdir $(DIST_APP))" \
 		> "$(DIST_NAME)-sha256.txt"
 	@printf 'source archive: %s\napp archive: %s\nchecksums: %s\n' \
 		"$(CURDIR)/$(DIST_SOURCE)" "$(CURDIR)/$(DIST_APP)" \
 		"$(CURDIR)/dist/$(DIST_NAME)-sha256.txt"
 
-share: $(SHARE_APP)
+share: $(SHARE_SIGNATURE)
 
 $(BUILD_DIR)/WCRefineShareHost: Share/WCRShareHostStub.m
 	@mkdir -p $(BUILD_DIR)
@@ -129,7 +160,7 @@ $(SHARE_APP)/Contents/MacOS/WCRefineShare: Share/WCRShareHost.mm Sources/WCROthe
 	$(CXX) $(OBJC_FLAGS) -framework Cocoa -framework Foundation -framework ApplicationServices \
 		-o $@ Share/WCRShareHost.mm Sources/WCROtherApps.mm
 
-$(SHARE_APP): $(SHARE_APP)/Contents/MacOS/WCRefineShare $(SHARE_TEMPLATE)/Contents/MacOS/WCRefineShare \
+$(SHARE_SIGNATURE): $(SHARE_APP)/Contents/MacOS/WCRefineShare $(SHARE_TEMPLATE)/Contents/MacOS/WCRefineShare \
 		$(BUILD_DIR)/WCRefineShareHost Share/Info.plist Share/Share.entitlements
 	mkdir -p $(SHARE_APP)/Contents/Resources $(SHARE_APP)/Contents/Helpers
 	cp Share/Info.plist $(SHARE_APP)/Contents/Info.plist
@@ -144,6 +175,7 @@ $(SHARE_APP): $(SHARE_APP)/Contents/MacOS/WCRefineShare $(SHARE_TEMPLATE)/Conten
 	codesign --force --sign - --timestamp=none $(SHARE_APP)/Contents/Helpers/WCRefineShareHost
 	codesign --force --sign - --timestamp=none $(SHARE_APP)
 	codesign --verify --strict $(SHARE_APP)
+	@touch $@
 
 clean:
 	rm -rf $(BUILD_DIR)

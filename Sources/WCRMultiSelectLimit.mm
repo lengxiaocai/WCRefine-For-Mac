@@ -211,13 +211,13 @@ BOOL WCRMultiSelectLimitInstall(const WCRPatchProfile *profile, NSError **error)
 }
 
 BOOL WCRMultiSelectLimitUninstall(NSError **error) {
-    if (!gInstalled.load()) return YES;
 #if defined(__x86_64__)
     if (!WCRX86RestorePatches(gSavedX86, gSavedX86Count, error)) return NO;
     gSavedX86Count = 0;
     gInstalled.store(false);
     return YES;
 #else
+    if (!gInstalled.load()) return YES;
     for (const SavedWord &site : gSaved) {
         NSError *patchError = nil;
         if (!WCRPatchCodeBytes(site.address, &site.original, sizeof(site.original), &patchError)) {

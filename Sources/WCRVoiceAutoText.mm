@@ -69,8 +69,8 @@ WCRX86Hook gX86Hook = {};
 #else
 using CtorFn = void *(*)(void *, uint64_t, uint64_t, uint64_t);
 using TranscribeFn = int64_t (*)(void *, int);
-#endif
 CtorFn gOriginal = nullptr;
+#endif
 TranscribeFn gTranscribe = nullptr;
 uintptr_t gMessageDataVtable = 0;
 
@@ -318,7 +318,7 @@ bool BeginAttempt(uint64_t serverID, void *viewModel, int *attempt) {
 }
 
 void TranscribeViewModel(void *viewModel) {
-    if (!viewModel || !gTranscribe || !gInstalled.load()) return;
+    if (!viewModel || !gInstalled.load() || !gTranscribe) return;
     if (gDepth > 0) {
         static int reentryLogs = 0;
         if (reentryLogs < 8) {
@@ -417,7 +417,8 @@ extern "C" void WCRVoiceAutoTextNoteInstalled(void) {
 
 #if defined(__x86_64__)
 extern "C" void *WCRVoiceAutoTextCtorHookX86(void *viewModel, void *a2, void *a3, uint32_t a4) {
-    void *result = gOriginal ? gOriginal(viewModel, a2, a3, a4) : viewModel;
+    auto original = gX86Hook.original<CtorFn>();
+    void *result = original ? original(viewModel, a2, a3, a4) : viewModel;
     if (!viewModel) return result;
     try {
         @try {
@@ -493,7 +494,6 @@ BOOL WCRVoiceAutoTextInstall(const WCRPatchProfile *profile, NSError **error) {
     gTrampoline = gX86Hook.trampoline;
     gTrampolineEntry = reinterpret_cast<uintptr_t>(entry);
     gEntry = entry;
-    gOriginal = reinterpret_cast<CtorFn>(gX86Hook.trampoline);
     gTranscribe = reinterpret_cast<TranscribeFn>(transcribe);
     uint64_t vtableOffset = profile->messageDataVtableAddress != 0
         ? profile->messageDataVtableAddress

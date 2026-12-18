@@ -42,7 +42,6 @@ __attribute__((visibility("hidden"))) void *gWCRShapeTrampoline = nullptr;
 #if defined(__x86_64__)
 static WCRX86Hook gX86Hook = {};
 using AvatarDrawFn = void *(*)(void *, void *);
-static AvatarDrawFn gOriginalAvatarDraw = nullptr;
 #endif
 
 // 绘制在主线程串行；单槽记录被临时改写的形状模式即可。
@@ -121,6 +120,25 @@ constexpr uint64_t kAvatarVtables270690[] = {
     0x8823fc0,
     0x8629c50,
     0x868c148,
+};
+// 270691（4.2.1.99）。绘制函数 0x1d64e00，头像虚表 +0x1f0 指向它。
+// 0x8830350 mmui::XAvatarImage
+// 0x8635c50 mmui::ContactHeadView（会话列表和聊天头像）
+// 0x8698158 mmui::SNSAvatarHeadView（朋友圈头像）
+// 另外十几张表的 +0x1f0 也指向同一绘制函数，含标题栏占位，不登记。
+constexpr uint64_t kAvatarVtables270691[] = {
+    0x8830350,
+    0x8635c50,
+    0x8698158,
+};
+// 270692（4.2.1.100）。绘制函数 0x1d65180，头像虚表 +0x1f0 指向它。
+// 0x882c350 mmui::XAvatarImage
+// 0x8631c50 mmui::ContactHeadView（会话列表和聊天头像）
+// 0x8694158 mmui::SNSAvatarHeadView（朋友圈头像）
+constexpr uint64_t kAvatarVtables270692[] = {
+    0x882c350,
+    0x8631c50,
+    0x8694158,
 };
 #endif
 static const uint64_t *gAvatarVtables = kAvatarVtableOffsets;
@@ -266,7 +284,8 @@ void WCRAvatarRoundPostDraw(void *widget) {
 #if defined(__x86_64__)
 static void *WCRShapeDrawHook(void *widget, void *painter) {
     WCRAvatarRoundPreDraw(widget);
-    void *result = gOriginalAvatarDraw ? gOriginalAvatarDraw(widget, painter) : nullptr;
+    auto original = gX86Hook.original<AvatarDrawFn>();
+    void *result = original ? original(widget, painter) : nullptr;
     WCRAvatarRoundPostDraw(widget);
     return result;
 }
@@ -338,6 +357,12 @@ BOOL WCRAvatarRoundInstall(NSError **error) {
     } else if (build && strcmp(build, "270690") == 0) {
         gAvatarVtables = kAvatarVtables270690;
         gAvatarVtableCount = sizeof(kAvatarVtables270690) / sizeof(kAvatarVtables270690[0]);
+    } else if (build && strcmp(build, "270691") == 0) {
+        gAvatarVtables = kAvatarVtables270691;
+        gAvatarVtableCount = sizeof(kAvatarVtables270691) / sizeof(kAvatarVtables270691[0]);
+    } else if (build && strcmp(build, "270692") == 0) {
+        gAvatarVtables = kAvatarVtables270692;
+        gAvatarVtableCount = sizeof(kAvatarVtables270692) / sizeof(kAvatarVtables270692[0]);
     } else {
         gAvatarVtables = kAvatarVtableOffsets;
         gAvatarVtableCount = sizeof(kAvatarVtableOffsets) / sizeof(kAvatarVtableOffsets[0]);
@@ -384,7 +409,6 @@ BOOL WCRAvatarRoundInstall(NSError **error) {
         return NO;
     }
     gWCRShapeTrampoline = gX86Hook.trampoline;
-    gOriginalAvatarDraw = reinterpret_cast<AvatarDrawFn>(gX86Hook.trampoline);
     memcpy(gSavedEntry, current, sizeof(current));
     gEntry = entry;
     gInstalled.store(true);

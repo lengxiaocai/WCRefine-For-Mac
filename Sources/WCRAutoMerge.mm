@@ -213,13 +213,13 @@ BOOL WCRAutoMergeInstall(const WCRPatchProfile *profile, NSError **error) {
 }
 
 BOOL WCRAutoMergeUninstall(NSError **error) {
-    if (!gInstalled.load()) return YES;
 #if defined(__x86_64__)
     if (!WCRX86RestorePatches(gSavedX86, gSavedX86Count, error)) return NO;
     gSavedX86Count = 0;
     gInstalled.store(false);
     return YES;
 #else
+    if (!gInstalled.load()) return YES;
     for (int i = kSiteCount - 1; i >= 0; --i) {
         const SavedWord &site = gSaved[i];
         NSError *patchError = nil;

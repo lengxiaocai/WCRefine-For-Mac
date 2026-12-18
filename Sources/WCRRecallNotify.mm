@@ -167,6 +167,33 @@ static const NotifySites kNotifySites[] = {
         kX86ForwardServiceGlobalOffset,
         0,
     },
+#else
+    {
+        // 270691（4.2.1.99）：复制 0x4268730、析构 0x4269b88、收件人 0x164c2c8、
+        // 转发 0x16be068 与复读同批入口。转发服务是 0x3d34ae4 读到的 0x8d8f8c0。
+        // 尾部字符串槽位与 270690 相同。转换函数仍不调用。
+        "270691",
+        0x4268730,
+        0x4269b88,
+        0x164c2c8,
+        0x16be068,
+        0x898c408,
+        0x8d8f8c0,
+        0,
+    },
+    {
+        // 270692（4.2.1.100）：复制 0x4268ab0、析构 0x4269f08、收件人 0x164c648、
+        // 转发 0x16be3e8 与复读同批入口。转发服务是 0x3d34e64 读到的 0x8d8b8c0。
+        // 尾部字符串槽位与 270690/270691 相同。转换函数仍不调用。
+        "270692",
+        0x4268ab0,
+        0x4269f08,
+        0x164c648,
+        0x16be3e8,
+        0x8988408,
+        0x8d8b8c0,
+        0,
+    },
 #endif
 };
 
@@ -255,7 +282,8 @@ constexpr uint64_t kX86ForwardProbeOffset = 0x3d;
 #endif
 
 bool Is421Build(const char *build) {
-    return build && (strcmp(build, "270604") == 0 || strcmp(build, "270690") == 0);
+    return build && (strcmp(build, "270604") == 0 || strcmp(build, "270690") == 0 ||
+                     strcmp(build, "270691") == 0 || strcmp(build, "270692") == 0);
 }
 
 bool WideRecipient(const char *build) {
@@ -627,7 +655,9 @@ NSString *RenderNotice(NSString *templateString, NSString *name, NSString *timeT
 
 bool MakeTextShell(uint8_t *bytes) {
     try {
-        const bool is270690 = gSites && strcmp(gSites->build, "270690") == 0;
+        const bool is270690 = gSites && (strcmp(gSites->build, "270690") == 0 ||
+                                         strcmp(gSites->build, "270691") == 0 ||
+                                         strcmp(gSites->build, "270692") == 0);
         const size_t *offsets = is270690 ? kStringOffsets270690 : kStringOffsets;
         const size_t count = is270690
             ? (sizeof(kStringOffsets270690) / sizeof(kStringOffsets270690[0]))
@@ -853,10 +883,13 @@ bool ConvertSnapshot(const void *wrap, uint64_t serverID, OwnedMessage *out) {
     return copied;
 }
 
+bool ContactsConfigured(void);
+
 void StoreWrap(const void *wrap) {
     const bool recallText = gMaster.load(std::memory_order_acquire) &&
                             (gNotifySelf.load(std::memory_order_acquire) ||
-                             gNotifySession.load(std::memory_order_acquire));
+                             gNotifySession.load(std::memory_order_acquire) ||
+                             ContactsConfigured());
     const bool leaveText = gLeaveMonitorActive.load(std::memory_order_acquire) &&
                            (gLeaveNotifySelf.load(std::memory_order_acquire) ||
                             gLeaveNotifySession.load(std::memory_order_acquire));
