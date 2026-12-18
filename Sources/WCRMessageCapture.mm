@@ -110,13 +110,13 @@ bool ReadLibcppStringAt(const void *object, std::string &out) {
 }  // namespace
 
 extern "C" void WCRMessageCapturePostPoint(void *object, uint32_t mode) {
-    if (!gInstalled.load(std::memory_order_acquire) ||
-        !gCaptureActive.load(std::memory_order_acquire) || !object) return;
+    if (!gInstalled.load(std::memory_order_acquire) || !object) return;
+    WCRMessageCapturePostObjectObserver observer =
+        gPostObjectObserver.load(std::memory_order_acquire);
+    if (!observer) return;
     try {
         @try {
-            WCRMessageCapturePostObjectObserver observer =
-                gPostObjectObserver.load(std::memory_order_acquire);
-            if (observer) observer(object, mode);
+            observer(object, mode);
         } @catch (id) {
         }
     } catch (...) {
@@ -599,7 +599,8 @@ BOOL WCRMessageCaptureUninstall(NSError **error) {
     if (!WCRX86HookUninstall(&gX86Hook, error)) return NO;
     gInstalled.store(false);
     gEntryAddress = nullptr;
-    WCRMessageCaptureSetCaptureActive(NO);
+    WCRMessageCaptureSetPostObjectObserver(nullptr);
+    WCRMessageCaptureSetPreCaptureActive(NO);
     return YES;
 #else
     if (gEntryAddress &&
@@ -609,7 +610,8 @@ BOOL WCRMessageCaptureUninstall(NSError **error) {
     // 入口已恢复。跳板留在原处：桩里还没读指针的线程仍要能跳回去。
     gInstalled.store(false);
     gEntryAddress = nullptr;
-    WCRMessageCaptureSetCaptureActive(NO);
+    WCRMessageCaptureSetPostObjectObserver(nullptr);
+    WCRMessageCaptureSetPreCaptureActive(NO);
     return YES;
 #endif
 }
@@ -637,7 +639,7 @@ void WCRMessageCaptureSetContentCaptureEnabled(BOOL enabled) {
     gCaptured.clear();
 }
 
-void WCRMessageCaptureSetCaptureActive(BOOL active) {
+void WCRMessageCaptureSetPreCaptureActive(BOOL active) {
     gCaptureActive.store(active == YES, std::memory_order_release);
     if (active != YES) {
         gCaptureContent.store(false, std::memory_order_relaxed);

@@ -27,11 +27,14 @@ Recall text is held in process memory only while content capture is enabled or
 needed by the recall-notification workflow. It is capped, replaced by newer
 messages and cleared when capture is disabled or the module is uninstalled.
 Recent original-ID sessions and automatic receipt IDs are also memory-only.
-Automatic receipt keeps up to 4,096 deduplication keys per process. Keys expire
-after 10 minutes and survive toggling a feature off and back on within that
-period. The plugin clears the parsed amount when an attempt finishes. Native
-message objects can remain in memory while callbacks finish. Exiting WeChat
-clears the in-memory queues and keys.
+Automatic receipt checks for duplicates across chats using the account, receipt
+type and transaction or packet ID. Queued items reserve their IDs only while
+pending. Once submission starts, up to 4,096 keys are kept per process for 10
+minutes, including across feature toggles. Enabling receipt alone does not
+activate the session list or the recall cache. Switching accounts stops the
+receipt observer without changing other features. The plugin clears the parsed
+amount when an attempt finishes. Native message objects can remain in memory
+while callbacks finish. Exiting WeChat clears the in-memory queues and keys.
 
 When enabled, automatic receipt calls WeChat's own native red-packet and
 transfer services inside the WeChat process. The plugin does not contact

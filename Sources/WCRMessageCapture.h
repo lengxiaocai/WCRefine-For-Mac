@@ -20,8 +20,7 @@ BOOL WCRMessageCaptureIsInstalled(void);
 /// 开关正文捕获，默认关闭。关闭时清空已捕获正文，但仍保留类型和服务器 ID。
 void WCRMessageCaptureSetContentCaptureEnabled(BOOL enabled);
 
-/// 开关消息捕获逻辑。关闭时入口 Hook 保持安装但不读取或缓存消息。
-void WCRMessageCaptureSetCaptureActive(BOOL active);
+void WCRMessageCaptureSetPreCaptureActive(BOOL active);
 
 /// 捕获点观察者：每条进入终结器的消息都会以 x0（消息对象）回调一次。
 /// 必须同步、快速、不得抛异常；在 hook 未安装前注册也安全。

@@ -215,6 +215,7 @@ struct ReceiptQueue {
 
     explicit ReceiptQueue(size_t limit) : capacity(limit) {}
 
+    bool contains(NSString *key) const;
     void promote();
     void enqueue(const std::shared_ptr<Attempt> &attempt);
 };
@@ -359,6 +360,7 @@ enum class TransferStage {
 
 struct Attempt {
     Receipt receipt;
+    NSString *key = nil;
     uint64_t generation = 0;
     uint64_t epoch = 0;
     int64_t createdMs = 0;
@@ -1021,13 +1023,10 @@ bool Remember(NSString *key) {
 
 NSString *SeenKey(const Receipt &receipt) {
     NSString *account = StringValue(receipt.account);
-    NSString *session = StringValue(receipt.session);
     if (receipt.kind == ReceiptKind::Transfer) {
-        return [NSString stringWithFormat:@"t:%@:%@:%@", account, session,
-            StringValue(receipt.transferID)];
+        return [NSString stringWithFormat:@"t:%@:%@", account, StringValue(receipt.transferID)];
     }
-    return [NSString stringWithFormat:@"r:%@:%@:%@", account, session,
-        StringValue(receipt.sendID)];
+    return [NSString stringWithFormat:@"r:%@:%@", account, StringValue(receipt.sendID)];
 }
 
 void SetPacketStatus(const char *status) {
@@ -1071,6 +1070,14 @@ ReceiptQueue &Transfers(bool group) {
     return group ? gGroupQueue : gPrivateQueue;
 }
 
+bool ReceiptQueue::contains(NSString *key) const {
+    auto matches = [key](const auto &item) {
+        return item && [item->key isEqualToString:key];
+    };
+    return matches(current) || std::any_of(pending.begin(), pending.end(), matches) ||
+           std::any_of(waiting.begin(), waiting.end(), matches);
+}
+
 void ReceiptQueue::promote() {
     const auto discard = [](const auto &attempt) {
         return !Fresh(attempt->created) ||
@@ -1079,27 +1086,22 @@ void ReceiptQueue::promote() {
     std::erase_if(pending, discard);
     std::erase_if(waiting, discard);
     while (pending.size() < capacity && !waiting.empty()) {
-        auto next = waiting.front();
+        pending.push_back(std::move(waiting.front()));
         waiting.pop_front();
-        pending.push_back(next);
-        if (!Remember(SeenKey(next->receipt))) pending.pop_back();
     }
 }
 
 void ReceiptQueue::enqueue(const std::shared_ptr<Attempt> &attempt) {
     promote();
-    NSString *key = SeenKey(attempt->receipt);
-    if ([gSeen containsObject:key]) return;
+    PruneSeen();
+    NSString *key = attempt->key;
+    if (!key || [gSeen containsObject:key] || gSeen.count >= kMaxSeen ||
+        gPackets.contains(key) || gPrivateQueue.contains(key) || gGroupQueue.contains(key)) return;
     if (pending.size() < capacity) {
         pending.push_back(attempt);
-        if (!Remember(key)) pending.pop_back();
-        return;
+    } else if (waiting.size() < capacity) {
+        waiting.push_back(attempt);
     }
-    if (waiting.size() >= capacity) return;
-    for (const auto &item : waiting) {
-        if ([SeenKey(item->receipt) isEqualToString:key]) return;
-    }
-    waiting.push_back(attempt);
 }
 
 bool EnforceConfiguredAccount(const std::string &account);
@@ -1167,6 +1169,10 @@ void RequestPacket(const std::shared_ptr<Attempt> &attempt, bool opening,
             auto receive = reinterpret_cast<ReceiveFn>(slide + profile->receiveService);
             task = receive(attempt->service.get(), attempt->display->bytes);
         }
+        if (!task.callable) {
+            FinishPacket(attempt, "无法创建红包任务，已跳过");
+            return;
+        }
         SuccessCallback success =
             [attempt, opening](const std::shared_ptr<void> &response) {
                 std::shared_ptr<void> held = response;
@@ -1190,6 +1196,11 @@ void RequestPacket(const std::shared_ptr<Attempt> &attempt, bool opening,
         static const char fileName[] = "WCRAutoReceive.mm";
         SourceLocation location{functionName, fileName, 1, 0, 0};
         auto subscribe = reinterpret_cast<SubscribeFn>(slide + profile->subscribe);
+        if (gPackets.current != attempt || !Eligible(attempt) ||
+            (!opening && !Remember(attempt->key))) {
+            FinishPacket(attempt, "红包状态已变化，已跳过");
+            return;
+        }
         attempt->subscription = subscribe(&task, &success, &failure, &complete, &location);
         SchedulePacketTimeout(attempt, opening ? PacketStage::Opening : PacketStage::Receiving);
     } catch (...) {
@@ -1197,8 +1208,9 @@ void RequestPacket(const std::shared_ptr<Attempt> &attempt, bool opening,
     }
 }
 
-void AcquirePacketService(const std::shared_ptr<Attempt> &attempt) {
-    if (gPackets.current != attempt || !Eligible(attempt)) {
+void AcquirePacketService(std::shared_ptr<Attempt> attempt) {
+    if (!attempt || gPackets.current != attempt || attempt->stage != PacketStage::Idle) return;
+    if (!Eligible(attempt)) {
         FinishPacket(attempt, "红包状态已变化，已跳过");
         return;
     }
@@ -1221,12 +1233,10 @@ void AcquirePacketService(const std::shared_ptr<Attempt> &attempt) {
     }
     ++attempt->serviceRetries;
     SetPacketStatus("等待红包服务就绪");
-    gPackets.current.reset();
-    gPackets.pending.push_back(attempt);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                  kServiceRetryDelayMilliseconds * NSEC_PER_MSEC),
                    dispatch_get_main_queue(), ^{
-        WCRAutoReceivePump();
+        AcquirePacketService(attempt);
     });
 }
 
@@ -1237,18 +1247,10 @@ void WCRAutoReceivePump(void) {
     auto attempt = gPackets.pending.front();
     gPackets.pending.pop_front();
     gPackets.current = attempt;
-    if (attempt->serviceRetries > 0) {
-        AcquirePacketService(attempt);
-        return;
-    }
     SetPacketStatus("正在后台请求新红包");
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                  kFirstRequestDelayMilliseconds * NSEC_PER_MSEC),
                    dispatch_get_main_queue(), ^{
-        if (gPackets.current != attempt || !Eligible(attempt)) {
-            FinishPacket(attempt, "红包状态已变化，已跳过");
-            return;
-        }
         AcquirePacketService(attempt);
     });
 }
@@ -1412,14 +1414,10 @@ void SubmitTransfer(std::shared_ptr<Attempt> attempt) {
             if (attempt->serviceRetries < kMaxServiceRetries) {
                 ++attempt->serviceRetries;
                 SetTransferStatus("等待转账服务就绪");
-                const bool group = attempt->receipt.group;
-                auto &queue = Transfers(group);
-                queue.current.reset();
-                queue.pending.push_back(attempt);
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                              kServiceRetryDelayMilliseconds * NSEC_PER_MSEC),
                                dispatch_get_main_queue(), ^{
-                    PumpTransfer(group);
+                    SubmitTransfer(attempt);
                 });
                 return;
             }
@@ -1472,6 +1470,11 @@ void SubmitTransfer(std::shared_ptr<Attempt> attempt) {
         SourceLocation location{functionName, fileName, 1, 0, 0};
         auto subscribe =
             reinterpret_cast<SubscribeFn>(slide + profile->transferSubscribe);
+        if (Transfers(attempt->receipt.group).current != attempt ||
+            !Eligible(attempt) || !Remember(attempt->key)) {
+            FinishTransfer(attempt, "转账状态已变化，已跳过");
+            return;
+        }
         attempt->transferStage = TransferStage::Running;
         attempt->subscription =
             subscribe(&task, &success, &failure, &complete, &location);
@@ -1489,10 +1492,6 @@ void PumpTransfer(bool group) {
     auto attempt = queue.pending.front();
     queue.pending.pop_front();
     queue.current = attempt;
-    if (attempt->serviceRetries > 0) {
-        SubmitTransfer(attempt);
-        return;
-    }
     SetTransferStatus("正在后台提交转账确认");
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                  kFirstRequestDelayMilliseconds * NSEC_PER_MSEC),
@@ -1581,6 +1580,7 @@ void HandleSnapshot(const std::shared_ptr<MessageSnapshot> &snapshot,
             (!transfer && (receipt.kind != ReceiptKind::RedPacket || !display)) ||
             Blocked(receipt)) return;
         auto attempt = std::make_shared<Attempt>();
+        attempt->key = SeenKey(receipt);
         attempt->receipt = std::move(receipt);
         attempt->generation = snapshot->generation;
         attempt->epoch = capturedEpoch;
@@ -1612,6 +1612,15 @@ BOOL WCRTransferReceiveSupportsProfile(const WCRPatchProfile *profile) {
     return native && native->transferTask != 0 && native->transferSubscribe != 0;
 }
 
+BOOL WCRAutoReceiveEnabledForKey(NSString *key) {
+    if (!WCRMessageCaptureIsInstalled() || !ActiveNativeProfile()) return NO;
+    if ([key isEqualToString:kWCRRedPacketPrivateKey]) return gPrivatePackets.enabled.load();
+    if ([key isEqualToString:kWCRRedPacketGroupKey]) return gGroupPackets.enabled.load();
+    if ([key isEqualToString:kWCRTransferPrivateAccountKey]) return gPrivateTransfers.enabled.load();
+    if ([key isEqualToString:kWCRTransferGroupAccountKey]) return gGroupTransfers.enabled.load();
+    return NO;
+}
+
 NSData *WCRAutoReceiveAccountToken(void) {
     if (!NSThread.isMainThread) return nil;
     const WCRPatchProfile *profile = WCRCurrentProcessProfile(nil);
@@ -1632,6 +1641,7 @@ BOOL WCRAutoReceiveConfigure(const WCRPatchProfile *profile,
     }
     NSData *token = privatePacketAccount ?: groupPacketAccount ?: privateTransferAccount ?: groupTransferAccount;
     if (!token) {
+        WCRMessageCaptureSetPostObjectObserver(nullptr);
         if (!gBoundAccountToken) return YES;
         StopAccountMonitor();
         gPrivatePackets.set(false, 0);
@@ -1695,6 +1705,7 @@ BOOL WCRAutoReceiveConfigure(const WCRPatchProfile *profile,
     gPackets.promote();
     if (!privateTransferAccount) CancelTransfers(false);
     if (!groupTransferAccount) CancelTransfers(true);
+    WCRMessageCaptureSetPostObjectObserver(WCRAutoReceiveObserveFinalizedObject);
     StartAccountMonitor();
     WCRAutoReceivePump();
     PumpTransfer(false);

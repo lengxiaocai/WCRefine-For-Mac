@@ -10,6 +10,7 @@ FOUNDATION_EXPORT NSString *const kWCRTransferGroupAccountKey;
 
 BOOL WCRAutoReceiveSupportsProfile(const WCRPatchProfile * _Nullable profile);
 BOOL WCRTransferReceiveSupportsProfile(const WCRPatchProfile * _Nullable profile);
+BOOL WCRAutoReceiveEnabledForKey(NSString *key);
 NSData * _Nullable WCRAutoReceiveAccountToken(void);
 BOOL WCRAutoReceiveConfigure(const WCRPatchProfile * _Nullable profile,
                              NSData * _Nullable privatePacketAccount,

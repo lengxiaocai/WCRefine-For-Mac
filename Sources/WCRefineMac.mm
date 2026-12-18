@@ -112,10 +112,6 @@ static void WCRMessageCaptureDispatch(const void *object) {
     WCRRecallNotifyObserveWrap(object);
 }
 
-static void WCRMessageCapturePostDispatch(const void *object, uint32_t mode) {
-    WCRAutoReceiveObserveFinalizedObject(object, mode);
-}
-
 static NSString *WCRRecallNotifyTargetLabel(void) {
     NSString *target = WCRRecallNotifyTargetSession();
     if (target.length == 0) return @"给自己";
@@ -1014,22 +1010,18 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
         WCRRecallNotifyReleaseHeldMessages();
     }
     WCRMessageCaptureSetContentCaptureEnabled(tipNeedsCapture);
-    BOOL captureNeeded = receiveRequested || groupLeaveActive || tipNeedsCapture ||
-                         originalIDNeedsCapture || notifyNeedsCapture;
+    BOOL captureNeeded = groupLeaveActive || tipNeedsCapture || originalIDNeedsCapture ||
+                         notifyNeedsCapture;
     BOOL captureReady = YES;
-    if (!captureNeeded) {
-        WCRMessageCaptureSetCaptureActive(NO);
-    } else if (WCRMessageCaptureIsInstalled()) {
-        captureReady = YES;
-    } else if (!profile) {
-        if (error) *error = profileError;
-        captureReady = NO;
-    } else {
-        captureReady = WCRMessageCaptureInstall(profile, error);
+    if ((captureNeeded || receiveRequested) && !WCRMessageCaptureIsInstalled()) {
+        if (!profile) {
+            if (error) *error = profileError;
+            captureReady = NO;
+        } else {
+            captureReady = WCRMessageCaptureInstall(profile, error);
+        }
     }
-    if (captureNeeded) {
-        WCRMessageCaptureSetCaptureActive(captureReady ? YES : NO);
-    }
+    WCRMessageCaptureSetPreCaptureActive(captureNeeded && captureReady);
 
     // 当前窗口置顶：270135 的 OnSelectedSession。原始 ID 和消息屏蔽都需要
     // 知道当前会话；消息屏蔽关闭后才允许随原始 ID 一起卸掉。
@@ -1063,10 +1055,6 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
                                      transferRequested ? privateTransferAccount : nil,
                                      transferRequested ? groupTransferAccount : nil, error)) {
             WCRAutoReceiveConfigure(nullptr, nil, nil, nil, nil, nil);
-            if (!groupLeaveActive && !tipNeedsCapture && !originalIDNeedsCapture &&
-                !notifyNeedsCapture) {
-                WCRMessageCaptureSetCaptureActive(NO);
-            }
             return NO;
         }
     }
@@ -2323,7 +2311,7 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     }
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     id previous = [defaults objectForKey:key];
-    BOOL enable = ![defaults dataForKey:key].length;
+    BOOL enable = !WCRAutoReceiveEnabledForKey(key);
     const WCRPatchProfile *profile = WCRCurrentProcessProfile(nil);
     if (enable && !(transfer ? WCRTransferReceiveSupportsProfile(profile)
                              : WCRAutoReceiveSupportsProfile(profile))) return;
@@ -2631,26 +2619,24 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     self.commentRepeatItem.enabled = supportsCommentRepeat;
 
     BOOL receiveSupported = WCRAutoReceiveSupportsProfile(statusProfile);
-    NSUserDefaults *receiveDefaults = [NSUserDefaults standardUserDefaults];
-    BOOL privatePackets = [receiveDefaults dataForKey:kWCRRedPacketPrivateKey].length != 0;
-    BOOL groupPackets = [receiveDefaults dataForKey:kWCRRedPacketGroupKey].length != 0;
+    BOOL privatePackets = receiveSupported && WCRAutoReceiveEnabledForKey(kWCRRedPacketPrivateKey);
+    BOOL groupPackets = receiveSupported && WCRAutoReceiveEnabledForKey(kWCRRedPacketGroupKey);
     self.redPacketPrivateItem.state = privatePackets ? NSControlStateValueOn : NSControlStateValueOff;
     self.redPacketGroupItem.state = groupPackets ? NSControlStateValueOn : NSControlStateValueOff;
-    self.redPacketPrivateItem.enabled = receiveSupported || privatePackets;
-    self.redPacketGroupItem.enabled = receiveSupported || groupPackets;
+    self.redPacketPrivateItem.enabled = receiveSupported;
+    self.redPacketGroupItem.enabled = receiveSupported;
     self.redPacketParentItem.state = (privatePackets || groupPackets) ? NSControlStateValueOn : NSControlStateValueOff;
-    self.redPacketParentItem.enabled = receiveSupported || privatePackets || groupPackets;
-    BOOL privateTransfers = [receiveDefaults dataForKey:kWCRTransferPrivateAccountKey].length != 0;
-    BOOL groupTransfers = [receiveDefaults dataForKey:kWCRTransferGroupAccountKey].length != 0;
+    self.redPacketParentItem.enabled = receiveSupported;
+    BOOL transferSupported = WCRTransferReceiveSupportsProfile(statusProfile);
+    BOOL privateTransfers = transferSupported && WCRAutoReceiveEnabledForKey(kWCRTransferPrivateAccountKey);
+    BOOL groupTransfers = transferSupported && WCRAutoReceiveEnabledForKey(kWCRTransferGroupAccountKey);
     self.transferPrivateItem.state = privateTransfers ? NSControlStateValueOn : NSControlStateValueOff;
     self.transferGroupItem.state = groupTransfers ? NSControlStateValueOn : NSControlStateValueOff;
-    BOOL transferSupported = WCRTransferReceiveSupportsProfile(statusProfile);
-    self.transferPrivateItem.enabled = transferSupported || privateTransfers;
-    self.transferGroupItem.enabled = transferSupported || groupTransfers;
+    self.transferPrivateItem.enabled = transferSupported;
+    self.transferGroupItem.enabled = transferSupported;
     self.transferParentItem.state = (privateTransfers || groupTransfers)
         ? NSControlStateValueOn : NSControlStateValueOff;
-    self.transferParentItem.enabled =
-        transferSupported || privateTransfers || groupTransfers;
+    self.transferParentItem.enabled = transferSupported;
 
     BOOL supportsMessageBlock = [self currentProfileSupportsMessageBlock];
     BOOL messageBlockOn = [self messageBlockEnabled];
@@ -4010,7 +3996,6 @@ __attribute__((constructor)) static void WCRefineMacInitialize(void) {
             // 原始 ID 记录与退群监控都挂在消息捕获点上（分发器转发）；
             // hook 未安装时观察者不会被调用。
             WCRMessageCaptureSetObjectObserver(WCRMessageCaptureDispatch);
-            WCRMessageCaptureSetPostObjectObserver(WCRMessageCapturePostDispatch);
             if ([gMenuController originalIDEnabled] && [gMenuController floatingIDEnabled] &&
                 [gMenuController currentProfileSupportsOriginalID]) {
                 WCRFloatingIDSetEnabled(YES);
