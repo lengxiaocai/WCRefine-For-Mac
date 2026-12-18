@@ -2,6 +2,7 @@
 
 #import "WCRCodePatch.h"
 #import "WCRPatchProfiles.h"
+#import "WCRX86Hook.h"
 
 #import <Foundation/Foundation.h>
 
@@ -38,6 +39,10 @@ static uint8_t gSavedEntry[16];
 static uint8_t *gEntry = nullptr;
 // 裸桩用 adrp 按外部符号取跳板；隐藏可见性，不进 dylib 导出表。
 __attribute__((visibility("hidden"))) void *gWCRShapeTrampoline = nullptr;
+#if defined(__x86_64__)
+static WCRX86Hook gX86Hook = {};
+using AvatarDrawFn = void *(*)(void *, void *);
+#endif
 
 // 绘制在主线程串行；单槽记录被临时改写的形状模式即可。
 static std::atomic<void *> gSavedWidget(nullptr);
@@ -72,6 +77,7 @@ constexpr uint64_t kAvatarVtableOffsets[] = {
     0x9b80c80,
     0x9bde890,
 };
+#if defined(__arm64__)
 // 270351。父类链：ContactHeadView -> XAvatarImage，SNSAvatarHeadView -> ContactHeadView。
 // 0x9eaa000 mmui::XAvatarImage
 // 0x9cc64b8 mmui::ContactHeadView（会话列表头像）
@@ -134,6 +140,7 @@ constexpr uint64_t kAvatarVtables270692[] = {
     0x8631c50,
     0x8694158,
 };
+#endif
 static const uint64_t *gAvatarVtables = kAvatarVtableOffsets;
 static size_t gAvatarVtableCount = sizeof(kAvatarVtableOffsets) / sizeof(kAvatarVtableOffsets[0]);
 static size_t gModeOffset = kModeOffset;
@@ -193,7 +200,14 @@ void WCRAvatarRoundRefreshPrefs(void) {
 }
 
 BOOL WCRAvatarRoundSupportsProfile(const WCRPatchProfile *profile) {
+#if defined(__x86_64__)
+    return profile && profile->avatarShapeAddress != 0 &&
+           profile->avatarVtables[0] != 0 &&
+           profile->avatarVtables[1] != 0 &&
+           profile->avatarVtables[2] != 0;
+#else
     return profile && profile->avatarShapeAddress != 0;
+#endif
 }
 
 static bool WCRAvatarLogicalSize(void *widget, float *width, float *height) {
@@ -267,6 +281,15 @@ void WCRAvatarRoundPostDraw(void *widget) {
 }
 
 /// 裸桩：改写参数 → 调原绘制 → 恢复形状模式。
+#if defined(__x86_64__)
+static void *WCRShapeDrawHook(void *widget, void *painter) {
+    WCRAvatarRoundPreDraw(widget);
+    auto original = gX86Hook.original<AvatarDrawFn>();
+    void *result = original ? original(widget, painter) : nullptr;
+    WCRAvatarRoundPostDraw(widget);
+    return result;
+}
+#else
 __attribute__((naked)) static void WCRShapeDrawStub(void) {
     __asm__ volatile(
         "stp x29, x30, [sp, #-128]!\n"
@@ -292,6 +315,7 @@ __attribute__((naked)) static void WCRShapeDrawStub(void) {
         "ret\n"
     );
 }
+#endif
 
 }  // extern "C"
 
@@ -308,6 +332,15 @@ BOOL WCRAvatarRoundInstall(NSError **error) {
         }
         return NO;
     }
+#if defined(__x86_64__)
+    if (profile->avatarVtables[0] == 0 || profile->avatarVtables[1] == 0 ||
+        profile->avatarVtables[2] == 0) {
+        if (error) *error = AvatarRoundError(@"当前微信构建没有登记头像虚表");
+        return NO;
+    }
+    gAvatarVtables = profile->avatarVtables;
+    gAvatarVtableCount = 3;
+#else
     const char *build = profile->buildVersion;
     if (build && strcmp(build, "270353") == 0) {
         gAvatarVtables = kAvatarVtables270353;
@@ -334,6 +367,7 @@ BOOL WCRAvatarRoundInstall(NSError **error) {
         gAvatarVtables = kAvatarVtableOffsets;
         gAvatarVtableCount = sizeof(kAvatarVtableOffsets) / sizeof(kAvatarVtableOffsets[0]);
     }
+#endif
     gModeOffset = profile->avatarModeOffset ? profile->avatarModeOffset : kModeOffset;
     gRadiusXOffset = profile->avatarRadiusXOffset ? profile->avatarRadiusXOffset : kRadiusXOffset;
     gRadiusYOffset = profile->avatarRadiusYOffset ? profile->avatarRadiusYOffset : kRadiusYOffset;
@@ -369,6 +403,17 @@ BOOL WCRAvatarRoundInstall(NSError **error) {
         return NO;
     }
 
+#if defined(__x86_64__)
+    if (!WCRX86HookInstall(&gX86Hook, entry, expected, sizeof(expected), 6,
+                           reinterpret_cast<void *>(&WCRShapeDrawHook), error)) {
+        return NO;
+    }
+    gWCRShapeTrampoline = gX86Hook.trampoline;
+    memcpy(gSavedEntry, current, sizeof(current));
+    gEntry = entry;
+    gInstalled.store(true);
+    return YES;
+#else
     const size_t kTrampolineBytes = 32;
     void *trampoline = mmap(nullptr, kTrampolineBytes, PROT_READ | PROT_WRITE,
                             MAP_ANON | MAP_PRIVATE, -1, 0);
@@ -408,10 +453,17 @@ BOOL WCRAvatarRoundInstall(NSError **error) {
     gEntry = entry;
     gInstalled.store(true);
     return YES;
+#endif
 }
 
 BOOL WCRAvatarRoundUninstall(NSError **error) {
     if (!gInstalled.load()) return YES;
+#if defined(__x86_64__)
+    if (!WCRX86HookUninstall(&gX86Hook, error)) return NO;
+    gEntry = nullptr;
+    gInstalled.store(false);
+    return YES;
+#else
     NSError *patchError = nil;
     if (gEntry && !WCRPatchCodeBytes(gEntry, gSavedEntry, sizeof(gSavedEntry), &patchError)) {
         if (error) *error = patchError;
@@ -425,6 +477,7 @@ BOOL WCRAvatarRoundUninstall(NSError **error) {
     gEntry = nullptr;
     gInstalled.store(false);
     return YES;
+#endif
 }
 
 BOOL WCRAvatarRoundIsInstalled(void) {

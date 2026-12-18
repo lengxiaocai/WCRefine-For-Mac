@@ -1,6 +1,8 @@
 #import "WCRCommentRepeat.h"
 
 #import "WCRCodePatch.h"
+#import "WCRLibcppString.h"
+#import "WCRX86Hook.h"
 
 #import <Foundation/Foundation.h>
 #import <mach/mach.h>
@@ -69,7 +71,7 @@ constexpr uint64_t kTriggeredOffset = 0x6b38030;
 constexpr uint64_t kTypeInfoAOffset = 0x9e822f8;
 constexpr uint64_t kTypeInfoBOffset = 0x9e82378;
 constexpr uint64_t kViewVptrOffset = 0x9d24bf8;
-
+#if defined(__arm64__)
 constexpr uint32_t kBuilderPrologue[4] = {0x6db923e9, 0xa9016ffc, 0xa90267fa, 0xa9035ff8};
 constexpr uint32_t kAddItemPrologue[4] = {0xd10183ff, 0xa90167fa, 0xa9025ff8, 0xa90357f6};
 constexpr uint32_t kInsertActionPrologue[4] = {0xd10203ff, 0xa90367fa, 0xa9045ff8, 0xa90557f6};
@@ -130,6 +132,7 @@ constexpr uint32_t kFreePrologue270692[4] = {0xd00116d0, 0xf9400610, 0xd61f0200,
 constexpr uint32_t kQStringFreePrologue270692[4] = {0xf0013ca8, 0x91070108, 0xeb08001f, 0x54000040};
 constexpr uint32_t kEmojiTypeGetterPrologue270692[4] = {0xf00282a8, 0xf9446100, 0xd65f03c0, 0xd100c3ff};
 constexpr uint32_t kDynCastPrologue270692[4] = {0xd00116d0, 0xf9440610, 0xd61f0200, 0xd00116d0};
+#endif
 
 // 评论列表虚表有 kViewVptrOffset 和 kViewVptrAltOffset 两个兄弟类型。行和列表
 // 之间还有内容容器，要沿父链向上找。评论行有 A/B 两套布局，字段偏移见下方
@@ -146,9 +149,10 @@ constexpr size_t kTextVectorOffset = 0x398;
 constexpr size_t kTextVectorEndOffset = 0x3a0;
 constexpr size_t kTextGetterSlot = 0x1f8;
 constexpr size_t kTextRunMethod = 0x1b0;
+constexpr uint64_t kEmojiVptrOffset = 0x9e8a360;
+#if defined(__arm64__)
 constexpr size_t kCommentModelOffset = 0x9f8;
 constexpr size_t kEmojiPointerOffset = 0xd8;
-constexpr uint64_t kEmojiVptrOffset = 0x9e8a360;
 constexpr size_t kEmojiStringOffset = 0x10;
 constexpr size_t kEmojiString2Offset = 0x28;
 constexpr size_t kInfoTextBytes = 0x18;
@@ -156,15 +160,103 @@ constexpr size_t kInfoRecordOffset = 0x18;
 constexpr size_t kRecordBytes = 0x38;
 constexpr size_t kRecordTypeOffset = 0x30;
 constexpr size_t kEmojiTypeSlot = 0x50;
+#endif
 constexpr size_t kModelTextOffset = 0x40;
 constexpr uint64_t kWeChatImageSize = 0xa672010;
 constexpr size_t kInfoBytes = 0x48;
 constexpr size_t kSlotBytes = 0x18;
+#if defined(__arm64__)
 constexpr size_t kTrampolineBytes = 32;
+#endif
 constexpr int kMaxParentWalk = 16;
 constexpr int kMaxMenuActions = 64;
 constexpr uint64_t kViewVptrAltOffset = 0x9d205f0;
 constexpr uint64_t kEmojiVptrAltOffset = 0x9ff8428;
+
+#if defined(__x86_64__)
+// WeChat 4.2.0.80 (270416) x86_64 朋友圈评论长按菜单与发送链。
+constexpr uint64_t kX86BuilderOffset = 0x1cccf60;
+constexpr uint64_t kX86AddItemOffset = 0x2065980;
+constexpr uint64_t kX86InsertActionOffset = 0x6d2f950;
+constexpr uint64_t kX86ConnectOffset = 0x73798a0;
+constexpr uint64_t kX86ConnectCleanupOffset = 0x7375870;
+constexpr uint64_t kX86MakeTitleOffset = 0x729b340;
+constexpr uint64_t kX86MallocOffset = 0x757d41c;
+constexpr uint64_t kX86FreeOffset = 0x757d40a;
+constexpr uint64_t kX86QStringFreeOffset = 0x7237750;
+constexpr uint64_t kX86StringCopyOffset = 0x17350;
+constexpr uint64_t kX86TextGetterOffset = 0x2176330;
+constexpr uint64_t kX86InfoDestroyOffset = 0x2255b0;
+constexpr uint64_t kX86ShareCopyOffset = 0xfe9540;
+constexpr uint64_t kX86ShareReleaseOffset = 0x13e050;
+constexpr uint64_t kX86DynCastOffset = 0x757d4a6;
+constexpr uint64_t kX86SubmitOffset = 0x1c2a450;
+constexpr uint64_t kX86DescriptorSlotOffset = 0xa101ee0;
+constexpr uint64_t kX86ActionQMetaOffset = 0xa33f1d8;
+constexpr uint64_t kX86TriggeredOffset = 0x6cfda60;
+constexpr uint64_t kX86TypeInfoAOffset = 0xa0dff48;
+constexpr uint64_t kX86TypeInfoBOffset = 0xa0dffc8;
+constexpr uint64_t kX86ViewVptrOffset = 0x9f7a5e8;
+constexpr uint64_t kX86TextVptrOffset = 0x9f75330;
+constexpr uint64_t kX86ViewVptrAltOffset = 0x9f75fe0;
+constexpr uint64_t kX86ImageLimit = 0x9ec8000;
+
+constexpr uint8_t kX86BuilderPrologue[16] = {
+    0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56,
+    0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x81, 0xec,
+};
+constexpr uint8_t kX86AddItemPrologue[17] = {
+    0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41,
+    0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x18,
+};
+constexpr uint8_t kX86InsertActionPrologue[17] = {
+    0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41,
+    0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x38,
+};
+constexpr uint8_t kX86ConnectPrologue[17] = {
+    0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41,
+    0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x68,
+};
+constexpr uint8_t kX86ConnectCleanupPrologue[18] = {
+    0x55, 0x48, 0x89, 0xe5, 0x53, 0x50, 0x48, 0x8b, 0x1f,
+    0x48, 0x85, 0xdb, 0x74, 0x54, 0xf0, 0xff, 0x4b, 0x48,
+};
+constexpr uint8_t kX86MakeTitlePrologue[16] = {
+    0x55, 0x48, 0x89, 0xe5, 0x53, 0x50, 0x89, 0xf2,
+    0x48, 0x89, 0xfb, 0x48, 0x85, 0xff, 0x74, 0x12,
+};
+constexpr uint8_t kX86MallocPrologue[6] = {0xff, 0x25, 0x1e, 0xe3, 0x94, 0x02};
+constexpr uint8_t kX86FreePrologue[6] = {0xff, 0x25, 0x18, 0xe3, 0x94, 0x02};
+constexpr uint8_t kX86QStringFreePrologue[16] = {
+    0x55, 0x48, 0x89, 0xe5, 0x48, 0x8d, 0x05, 0x9d,
+    0x78, 0x38, 0x03, 0x48, 0x39, 0xc7, 0x74, 0x06,
+};
+constexpr uint8_t kX86StringCopyPrologue[17] = {
+    0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41,
+    0x54, 0x53, 0x48, 0x83, 0xfa, 0x16, 0x77, 0x0a,
+};
+constexpr uint8_t kX86TextGetterPrologue[16] = {
+    0x55, 0x48, 0x89, 0xe5, 0x53, 0x50, 0x48, 0x89,
+    0xfb, 0x48, 0x8b, 0x86, 0x98, 0x03, 0x00, 0x00,
+};
+constexpr uint8_t kX86InfoDestroyPrologue[18] = {
+    0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41,
+    0x54, 0x53, 0x48, 0x89, 0xfb, 0x4c, 0x8b, 0x7f, 0x30,
+};
+constexpr uint8_t kX86ShareCopyPrologue[14] = {
+    0x48, 0x89, 0xf8, 0x48, 0x8b, 0x4e, 0x18,
+    0x0f, 0x10, 0x46, 0x10, 0x0f, 0x11, 0x07,
+};
+constexpr uint8_t kX86ShareReleasePrologue[15] = {
+    0x55, 0x48, 0x89, 0xe5, 0x53, 0x50, 0x48, 0x8b,
+    0x5f, 0x08, 0x48, 0x85, 0xdb, 0x74, 0x12,
+};
+constexpr uint8_t kX86DynCastPrologue[6] = {0xff, 0x25, 0x5c, 0xe3, 0x94, 0x02};
+constexpr uint8_t kX86SubmitPrologue[20] = {
+    0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55,
+    0x41, 0x54, 0x53, 0x48, 0x81, 0xec, 0x78, 0x01, 0x00, 0x00,
+};
+#endif
 
 // 评论右键入口有两个行类型。A 型行较小，文字控件在 +0x1f0、评论模型在
 // +0x230；B 型行是当前主列表常见布局，文字控件在 +0x1e8、评论模型在
@@ -274,6 +366,23 @@ static const CommentSites kCommentSites[] = {
         0x8a9cdb0, 0x60a6518, 0x87f85d0, 0x87f8640, 0x868b8d8,
         0x8686218, 0, 0x8686ec8, 0, 0x85d4000,
     },
+#if defined(__x86_64__)
+    {
+        // 270416（4.2.0.80，Intel/x86_64）：评论菜单与发送链。
+        // 只启用纯文字复读（textGetter），表情附件暂不启用。
+        "270416",
+        kX86BuilderOffset, kX86AddItemOffset, kX86InsertActionOffset,
+        kX86ConnectOffset, kX86ConnectCleanupOffset, kX86MakeTitleOffset,
+        kX86MallocOffset, kX86FreeOffset, kX86QStringFreeOffset, 0,
+        kX86StringCopyOffset, 0, 0, 0,
+        0, 0, kX86TextGetterOffset, kX86InfoDestroyOffset,
+        kX86ShareCopyOffset, kX86ShareReleaseOffset, kX86DynCastOffset,
+        kX86SubmitOffset, kX86DescriptorSlotOffset, kX86ActionQMetaOffset,
+        kX86TriggeredOffset, kX86TypeInfoAOffset, kX86TypeInfoBOffset,
+        kX86ViewVptrOffset, kX86TextVptrOffset, 0, kX86ViewVptrAltOffset, 0,
+        kX86ImageLimit,
+    },
+#else
     {
         // 270691（4.2.1.99）：菜单构建 0x19d3a40（由 0x1860a44 / 0x1868344 调用）。
         // 主列表虚表 0x86978e8、备用列表 0x8692ed8，+0x258 都对 +0x268 做同一对 dynamic_cast。
@@ -305,6 +414,7 @@ static const CommentSites kCommentSites[] = {
         0x8aa5280, 0x60ac518, 0x8800960, 0x88009d0, 0x86938e8,
         0x868e228, 0, 0x868eed8, 0, 0x85dc000,
     },
+#endif
 };
 
 // 270604 的表情对象不在文字控件上，点击时只复读可见文字和模型正文。
@@ -337,14 +447,21 @@ static const CommentFields kCommentFields[] = {
      true, false, false, 0, 0, 0, false},
     {"270690", 0x268, 0x3a8, 0x3b0, 0x200, 0x230, 0x1f8, 0x200,
      true, false, false, 0, 0, 0, false},
+#if defined(__x86_64__)
+    // 270416 只走可见文字控件取正文；表情附件字段尚未启用。
+    {"270416", 0x240, 0x398, 0x3a0, 0x1f0, 0x230, 0x1e8, 0x1f0,
+     false, false, true, 0, 0, 0, false},
+#else
     // 与 270690 同一 ABI 小版本。控制器、文本向量和 A/B 行偏移没有在 270691 上重走。
     {"270691", 0x268, 0x3a8, 0x3b0, 0x200, 0x230, 0x1f8, 0x200,
      true, false, false, 0, 0, 0, false},
     // 270692 与 270691 同一 ABI，字段偏移沿用。
     {"270692", 0x268, 0x3a8, 0x3b0, 0x200, 0x230, 0x1f8, 0x200,
      true, false, false, 0, 0, 0, false},
+#endif
 };
 
+#if defined(__arm64__)
 static const uint32_t *PrologueFor(const char *build, const uint32_t *baseline,
                                    const uint32_t *override270390,
                                    const uint32_t *override270604 = nullptr,
@@ -371,6 +488,7 @@ static const uint32_t *PrologueFor(const char *build, const uint32_t *baseline,
     if (build && override270390 && strcmp(build, "270390") == 0) return override270390;
     return baseline;
 }
+#endif
 
 static const CommentSites *gSites = nullptr;
 static const CommentFields *gFields = nullptr;
@@ -380,8 +498,15 @@ static std::atomic_bool gInFlight(false);
 static std::atomic<uintptr_t> gSlide(0);
 static thread_local bool gInBuilderHook = false;
 
+#if defined(__x86_64__)
+using X86BuilderFn = void *(*)(void *collect, void *arg1, void *arg2, void *arg3);
+static WCRX86Hook gBuilderHook = {};
+#endif
+
 static uint8_t *gBuilderEntry = nullptr;
+#if defined(__arm64__)
 static uint8_t gSavedPrologue[16];
+#endif
 static void *gMalloc = nullptr;
 static void *gFree = nullptr;
 static void *gQStringFree = nullptr;
@@ -496,6 +621,7 @@ static uintptr_t CurrentWeChatSlide(void) {
     return 0;
 }
 
+#if defined(__arm64__)
 static bool VerifyEntry(uintptr_t slide, uint64_t offset, const uint32_t expected[4],
                         NSString *name, NSError **error) {
     uint8_t actual[16] = {};
@@ -518,6 +644,40 @@ static bool VerifyEntry(uintptr_t slide, uint64_t offset, const uint32_t expecte
     }
     return true;
 }
+
+#else
+static bool VerifyBytes(uintptr_t slide, uint64_t offset, const uint8_t *expected, size_t length,
+                        NSString *name, NSError **error) {
+    uint8_t actual[32] = {};
+    if (!expected || length == 0 || length > sizeof(actual) ||
+        !SafeRead(reinterpret_cast<const void *>(slide + offset), actual, length)) {
+        if (error) *error = CommentError([NSString stringWithFormat:@"无法读取%@", name]);
+        return false;
+    }
+    if (memcmp(actual, expected, length) != 0) {
+        NSMutableString *hex = [NSMutableString string];
+        for (size_t index = 0; index < length; ++index) {
+            [hex appendFormat:@"%02x", actual[index]];
+        }
+        LogLine([NSString stringWithFormat:@"install: %@ prologue %@", name, hex]);
+        if (error) {
+            *error = CommentError([NSString stringWithFormat:@"%@字节不匹配（当前 %@）", name, hex]);
+        }
+        return false;
+    }
+    return true;
+}
+
+static bool VerifyPointerSlot(uintptr_t slide, uint64_t offset, NSString *name, NSError **error) {
+    uint64_t value = 0;
+    if (!SafeRead(reinterpret_cast<const void *>(slide + offset), &value, sizeof(value)) ||
+        !PlausiblePointer(value)) {
+        if (error) *error = CommentError([NSString stringWithFormat:@"无法读取%@", name]);
+        return false;
+    }
+    return true;
+}
+#endif
 
 static bool ReadU64(const void *address, uint64_t *out) {
     return SafeRead(address, out, sizeof(*out));
@@ -586,50 +746,46 @@ static bool FindCommentList(void *collect, uintptr_t slide, uintptr_t *view) {
 }
 
 static bool StringEmpty(const uint8_t *text) {
-    uint8_t flag = text[0x17];
-    if (flag & 0x80) {
-        uint64_t size = 0;
-        memcpy(&size, text + 8, sizeof(size));
-        return size == 0;
-    }
-    return flag == 0;
+    const WCRLibcppStringView view = WCRInspectLibcppString(text);
+    return view.valid && view.length == 0;
 }
 
 static bool StringBytes(const uint8_t *text, const uint8_t **bytes, size_t *size) {
     if (!text || !bytes || !size) return false;
-    const uint8_t flag = text[0x17];
-    if (flag & 0x80) {
-        uint64_t pointer = 0;
-        uint64_t length = 0;
-        memcpy(&pointer, text, sizeof(pointer));
-        memcpy(&length, text + 8, sizeof(length));
-        if (!PlausiblePointer(pointer) || length == 0 || length > (1u << 20)) return false;
-        *bytes = reinterpret_cast<const uint8_t *>(pointer);
-        *size = static_cast<size_t>(length);
-        return true;
-    }
-    if (flag == 0) return false;
-    *bytes = text;
-    *size = flag;
+    const WCRLibcppStringView view = WCRInspectLibcppString(text);
+    if (!view.valid || !view.data || view.length == 0 || view.length > (1u << 20)) return false;
+    if (view.isLong && !PlausiblePointer(reinterpret_cast<uintptr_t>(view.data))) return false;
+    *bytes = reinterpret_cast<const uint8_t *>(view.data);
+    *size = view.length;
     return true;
 }
 
+#if defined(__arm64__)
 static bool StringLayoutLooksValid(const uint8_t *text) {
+    if (!text) return false;
     alignas(16) uint8_t copy[24] = {};
-    if (!text || !SafeRead(text, copy, sizeof(copy))) return false;
-    const uint8_t flag = copy[0x17];
-    if (flag & 0x80) {
-        uint64_t pointer = 0;
-        uint64_t length = 0;
-        memcpy(&pointer, copy, sizeof(pointer));
-        memcpy(&length, copy + 8, sizeof(length));
-        return PlausiblePointer(pointer) && length <= (1u << 20);
-    }
-    return flag <= 22;
+    if (!SafeRead(text, copy, sizeof(copy))) return false;
+    const WCRLibcppStringView view = WCRInspectLibcppString(copy);
+    if (!view.valid || view.length > (1u << 20)) return false;
+    return !view.isLong || PlausiblePointer(reinterpret_cast<uintptr_t>(view.data));
 }
+
+#endif
 
 static void ReleaseLongString(uint8_t *text) {
     if (!text) return;
+#if defined(__x86_64__)
+    if ((text[0] & 0x01u) && gFree) {
+        uint64_t pointer = 0;
+        uint64_t capacity = 0;
+        memcpy(&pointer, text + 16, sizeof(pointer));
+        memcpy(&capacity, text, sizeof(capacity));
+        capacity &= ~0x1ULL;
+        if (pointer != 0) {
+            reinterpret_cast<FreeFn>(gFree)(reinterpret_cast<void *>(pointer), capacity);
+        }
+    }
+#else
     if ((text[0x17] & 0x80) && gFree) {
         uint64_t pointer = 0;
         uint64_t capacity = 0;
@@ -640,6 +796,7 @@ static void ReleaseLongString(uint8_t *text) {
             reinterpret_cast<FreeFn>(gFree)(reinterpret_cast<void *>(pointer), capacity);
         }
     }
+#endif
     memset(text, 0, 24);
 }
 
@@ -706,10 +863,16 @@ static bool CopyVisibleComment(void *collect, uintptr_t slide, size_t widgetOffs
         LogLine(@"submit: visible text type mismatch");
         return false;
     }
-    if (!gFields ||
-        !VerifyEntry(slide, gSites->textGetter,
-                     PrologueFor(gSites->build, kTextGetterPrologue, nullptr, kTextGetterPrologue270604),
-                     @"可见评论文字", nullptr)) {
+    if (!gFields
+#if defined(__x86_64__)
+        || !VerifyBytes(slide, gSites->textGetter, kX86TextGetterPrologue,
+                        sizeof(kX86TextGetterPrologue), @"可见评论文字", nullptr)
+#else
+        || !VerifyEntry(slide, gSites->textGetter,
+                        PrologueFor(gSites->build, kTextGetterPrologue, nullptr, kTextGetterPrologue270604),
+                        @"可见评论文字", nullptr)
+#endif
+    ) {
         LogLine(@"submit: visible text getter changed");
         return false;
     }
@@ -751,20 +914,10 @@ static bool CopyVisibleComment(void *collect, uintptr_t slide, size_t widgetOffs
 // 冒号后多出来的一个空格是展示分隔，不属于评论。
 static void StripDisplayedName(uint8_t *text) {
     if (!text || !gStringCopy) return;
-    const uint8_t *bytes = nullptr;
-    size_t size = 0;
-    const uint8_t flag = text[0x17];
-    if (flag & 0x80) {
-        uint64_t pointer = 0;
-        memcpy(&pointer, text, sizeof(pointer));
-        memcpy(&size, text + 8, sizeof(size));
-        if (!PlausiblePointer(pointer)) return;
-        bytes = reinterpret_cast<const uint8_t *>(pointer);
-    } else {
-        bytes = text;
-        size = flag;
-    }
-    if (!bytes || size < 3) return;
+    const WCRLibcppStringView view = WCRInspectLibcppString(text);
+    if (!view.valid || !view.data || view.length < 3 || view.length > (1u << 20)) return;
+    const uint8_t *bytes = reinterpret_cast<const uint8_t *>(view.data);
+    const size_t size = view.length;
     static const uint8_t kNameSeparator[] = {0xef, 0xbc, 0x9a};
     size_t skip = 0;
     bool found = false;
@@ -782,6 +935,7 @@ static void StripDisplayedName(uint8_t *text) {
     memcpy(text, trimmed, sizeof(trimmed));
 }
 
+#if defined(__arm64__)
 static void DestroyRecord(uint8_t *record) {
     ReleaseLongString(record + kInfoTextBytes);
     if (gStringDestroy) {
@@ -950,6 +1104,7 @@ static bool AttachEmoji(void *collect, uintptr_t slide, size_t widgetOffset, uin
     LogLine(@"submit: emoji attached");
     return true;
 }
+#endif
 
 static void SubmitComment(void *collect) {
     const uintptr_t slide = gSlide.load(std::memory_order_acquire);
@@ -957,7 +1112,14 @@ static void SubmitComment(void *collect) {
         LogLine(@"submit: skipped missing send entry");
         return;
     }
-    if (!gSites || !VerifyEntry(slide, gSites->submit, kSubmitPrologue, @"评论发送入口", nullptr)) {
+    if (!gSites
+#if defined(__x86_64__)
+        || !VerifyBytes(slide, gSites->submit, kX86SubmitPrologue, sizeof(kX86SubmitPrologue),
+                        @"评论发送入口", nullptr)
+#else
+        || !VerifyEntry(slide, gSites->submit, kSubmitPrologue, @"评论发送入口", nullptr)
+#endif
+    ) {
         LogLine(@"submit: native send entry changed; skipped");
         return;
     }
@@ -1030,9 +1192,11 @@ static void SubmitComment(void *collect) {
             }
         }
     }
+    bool emoji = false;
+#if defined(__arm64__)
     // 纯表情图片的可见文字只剩昵称。剥掉昵称后正文为空，表情记录还在就可以发送。
-    bool emoji = AttachEmoji(collect, slide,
-                             hasLayout ? layout.widgetOffset : kVisibleTextOffset, info);
+    emoji = AttachEmoji(collect, slide, hasLayout ? layout.widgetOffset : kVisibleTextOffset, info);
+#endif
     if (StringEmpty(info) && !emoji) {
         reinterpret_cast<InfoDestroyFn>(gInfoDestroy)(info);
         reinterpret_cast<ShareReleaseFn>(gShareRelease)(moment);
@@ -1167,6 +1331,17 @@ static void AppendRepeatItem(void *collect, void *menu) {
     LogLine(@"append: repeat item added");
 }
 
+#if defined(__x86_64__)
+static void *WCRCommentRepeatBuilderHookX86(void *collect, void *arg1,
+                                            void *arg2, void *arg3) {
+    auto original = gBuilderHook.original<X86BuilderFn>();
+    if (!original) return nullptr;
+    void *menu = original(collect, arg1, arg2, arg3);
+    if (menu) WCRCommentRepeatBuilderHook(collect, menu);
+    return menu;
+}
+#endif
+
 }  // namespace
 
 extern "C" void WCRCommentRepeatSlot(int op, void *slot) {
@@ -1190,6 +1365,7 @@ extern "C" void WCRCommentRepeatBuilderHook(void *collect, void *menu) {
 }
 
 /// x0 = 目标 std::string，x1 = 可见文字控件。虚表 +0x1f8 从 x8 取目标地址。
+#if defined(__arm64__)
 __attribute__((naked)) extern "C" void WCRCommentRepeatWidgetText(void *dest, void *widget) {
     __asm__ volatile(
         "stp x29, x30, [sp, #-16]!\n"
@@ -1201,7 +1377,6 @@ __attribute__((naked)) extern "C" void WCRCommentRepeatWidgetText(void *dest, vo
         "ldp x29, x30, [sp], #16\n"
         "ret\n");
 }
-
 /// x0 = 目标 QString，x1 = 行上的文本对象。0x1bfbc58 从 x8 取目标地址。
 __attribute__((naked)) extern "C" void WCRCommentRepeatTextQ(void *dest, void *textObject) {
     __asm__ volatile(
@@ -1279,10 +1454,113 @@ __attribute__((naked)) extern "C" void WCRCommentRepeatBuilderStub(void) {
         "ldp x29, x30, [sp], #128\n"
         "ret\n");
 }
+#endif
+
+#if defined(__x86_64__)
+using WidgetTextFn = void (*)(void *dest, void *widget);
+using ShareCopyFn = void (*)(void *dest, void *controller);
+using ConnectFn = void *(*)(void *connectionOut, void *action, void *methodPair,
+                            void *menu, void *unused0, void *slot,
+                            void *unused1, void *unused2, void *qmeta);
+
+extern "C" void WCRCommentRepeatWidgetText(void *dest, void *widget) {
+    const uintptr_t slide = gSlide.load(std::memory_order_acquire);
+    if (!gSites || !slide || !widget) return;
+    reinterpret_cast<WidgetTextFn>(slide + gSites->textGetter)(dest, widget);
+}
+
+extern "C" void WCRCommentRepeatTextQ(void *, void *) {}
+extern "C" void WCRCommentRepeatStringFromQ(void *, void *) {}
+
+extern "C" void WCRCommentRepeatShareCopy(void *dest, void *controller) {
+    if (!gWCRCommentRepeatShareCopy) return;
+    reinterpret_cast<ShareCopyFn>(gWCRCommentRepeatShareCopy)(dest, controller);
+}
+
+extern "C" void WCRCommentRepeatConnect(void *action, void *methodPair, void *menu,
+                                        void *slot, void *qmeta, void *connection) {
+    if (!gWCRCommentRepeatConnectFn) return;
+    reinterpret_cast<ConnectFn>(gWCRCommentRepeatConnectFn)(
+        connection, action, methodPair, menu, nullptr, slot,
+        nullptr, nullptr, qmeta);
+}
+#endif
+
+static void LoadRuntimePointers(uintptr_t slide) {
+    gSlide.store(slide);
+    gMalloc = reinterpret_cast<void *>(slide + gSites->malloc);
+    gFree = reinterpret_cast<void *>(slide + gSites->free);
+    gQStringFree = reinterpret_cast<void *>(slide + gSites->qstringFree);
+    gAddItem = reinterpret_cast<void *>(slide + gSites->addItem);
+    gInsertAction = reinterpret_cast<void *>(slide + gSites->insertAction);
+    gMakeTitle = reinterpret_cast<void *>(slide + gSites->makeTitle);
+    gConnectCleanup = reinterpret_cast<void *>(slide + gSites->connectCleanup);
+    gInfoDestroy = reinterpret_cast<void *>(slide + gSites->infoDestroy);
+    gStringCopy = reinterpret_cast<void *>(slide + gSites->stringCopy);
+    gStringCopyCtor =
+        gSites->stringCopyCtor ? reinterpret_cast<void *>(slide + gSites->stringCopyCtor) : nullptr;
+    gStringDestroy =
+        gSites->stringDestroy ? reinterpret_cast<void *>(slide + gSites->stringDestroy) : nullptr;
+    gRecordAssign = gSites->recordAssign ? reinterpret_cast<void *>(slide + gSites->recordAssign) : nullptr;
+    gShareRelease = reinterpret_cast<void *>(slide + gSites->shareRelease);
+    gDynCast = reinterpret_cast<void *>(slide + gSites->dynCast);
+    gSubmit = reinterpret_cast<void *>(slide + gSites->submit);
+    gWCRCommentRepeatStringFromQ =
+        gSites->stringFromQ ? reinterpret_cast<void *>(slide + gSites->stringFromQ) : nullptr;
+    gWCRCommentRepeatTextQ =
+        gSites->textQString ? reinterpret_cast<void *>(slide + gSites->textQString) : nullptr;
+    gWCRCommentRepeatShareCopy = reinterpret_cast<void *>(slide + gSites->shareCopy);
+    gWCRCommentRepeatConnectFn = reinterpret_cast<void *>(slide + gSites->connect);
+}
+
+#if defined(__x86_64__)
+static bool VerifyX86CommentSites(uintptr_t slide, NSError **error) {
+    return VerifyBytes(slide, gSites->builder, kX86BuilderPrologue, sizeof(kX86BuilderPrologue),
+                       @"朋友圈评论菜单入口", error) &&
+           VerifyBytes(slide, gSites->addItem, kX86AddItemPrologue, sizeof(kX86AddItemPrologue),
+                       @"评论菜单添加项", error) &&
+           VerifyBytes(slide, gSites->insertAction, kX86InsertActionPrologue,
+                       sizeof(kX86InsertActionPrologue), @"评论菜单插入项", error) &&
+           VerifyBytes(slide, gSites->connect, kX86ConnectPrologue, sizeof(kX86ConnectPrologue),
+                       @"评论菜单连接", error) &&
+           VerifyBytes(slide, gSites->connectCleanup, kX86ConnectCleanupPrologue,
+                       sizeof(kX86ConnectCleanupPrologue), @"评论菜单连接释放", error) &&
+           VerifyBytes(slide, gSites->makeTitle, kX86MakeTitlePrologue, sizeof(kX86MakeTitlePrologue),
+                       @"评论菜单标题", error) &&
+           VerifyBytes(slide, gSites->malloc, kX86MallocPrologue, sizeof(kX86MallocPrologue),
+                       @"评论菜单分配", error) &&
+           VerifyBytes(slide, gSites->free, kX86FreePrologue, sizeof(kX86FreePrologue),
+                       @"评论菜单释放", error) &&
+           VerifyBytes(slide, gSites->qstringFree, kX86QStringFreePrologue,
+                       sizeof(kX86QStringFreePrologue), @"评论菜单标题释放", error) &&
+           VerifyBytes(slide, gSites->stringCopy, kX86StringCopyPrologue,
+                       sizeof(kX86StringCopyPrologue), @"评论文字复制", error) &&
+           VerifyBytes(slide, gSites->textGetter, kX86TextGetterPrologue,
+                       sizeof(kX86TextGetterPrologue), @"可见评论文字", error) &&
+           VerifyBytes(slide, gSites->infoDestroy, kX86InfoDestroyPrologue,
+                       sizeof(kX86InfoDestroyPrologue), @"评论内容释放", error) &&
+           VerifyBytes(slide, gSites->shareCopy, kX86ShareCopyPrologue,
+                       sizeof(kX86ShareCopyPrologue), @"评论动态复制", error) &&
+           VerifyBytes(slide, gSites->shareRelease, kX86ShareReleasePrologue,
+                       sizeof(kX86ShareReleasePrologue), @"评论动态释放", error) &&
+           VerifyBytes(slide, gSites->dynCast, kX86DynCastPrologue,
+                       sizeof(kX86DynCastPrologue), @"评论控制器转换", error) &&
+           VerifyBytes(slide, gSites->submit, kX86SubmitPrologue, sizeof(kX86SubmitPrologue),
+                       @"评论发送入口", error) &&
+           VerifyPointerSlot(slide, gSites->descriptorSlot, @"评论菜单描述符", error);
+}
+#endif
 
 BOOL WCRCommentRepeatSupportsProfile(const WCRPatchProfile *profile) {
+#if defined(__x86_64__)
+    if (!profile || !profile->buildVersion || profile->cpuType != CPU_TYPE_X86_64) return NO;
+    const CommentSites *sites = CommentSitesFor(profile->buildVersion);
+    return sites && profile->commentMenuBuilderAddress != 0 &&
+           profile->commentMenuBuilderAddress == sites->builder;
+#else
     return profile && profile->commentMenuBuilderAddress != 0 &&
            CommentSitesFor(profile->buildVersion) != nullptr;
+#endif
 }
 
 BOOL WCRCommentRepeatInstall(const WCRPatchProfile *profile, NSError **error) {
@@ -1297,6 +1575,34 @@ BOOL WCRCommentRepeatInstall(const WCRPatchProfile *profile, NSError **error) {
         if (error) *error = CommentError(@"当前微信构建没有朋友圈评论复读所需的字段");
         return NO;
     }
+#if defined(__x86_64__)
+    uintptr_t slide = CurrentWeChatSlide();
+    if (!slide) {
+        if (error) *error = CommentError(@"wechat.dylib 尚未加载");
+        return NO;
+    }
+    auto *entry = reinterpret_cast<uint8_t *>(slide + gSites->builder);
+    if (!VerifyX86CommentSites(slide, error)) {
+        return NO;
+    }
+    NSError *hookError = nil;
+    if (!WCRX86HookInstall(&gBuilderHook, entry,
+                           kX86BuilderPrologue, sizeof(kX86BuilderPrologue), 13,
+                           reinterpret_cast<void *>(&WCRCommentRepeatBuilderHookX86),
+                           &hookError)) {
+        if (error) {
+            *error = hookError ? hookError : CommentError(@"无法安装朋友圈评论复读 Hook");
+        }
+        return NO;
+    }
+    gBuilderEntry = entry;
+    LoadRuntimePointers(slide);
+    gEnabled.store(true);
+    gInstalled.store(true);
+    LogLine([NSString stringWithFormat:@"install: ok x86 entry=%p slide=0x%llx",
+             entry, (unsigned long long)slide]);
+    return YES;
+#else
     const uint32_t *builderPrologue = PrologueFor(profile->buildVersion, kBuilderPrologue, nullptr,
                                                    kBuilderPrologue270604);
     if (memcmp(profile->commentMenuBuilderPrologue, builderPrologue, sizeof(kBuilderPrologue)) != 0 ||
@@ -1408,26 +1714,7 @@ BOOL WCRCommentRepeatInstall(const WCRPatchProfile *profile, NSError **error) {
     uint64_t hookAddress = reinterpret_cast<uint64_t>(&WCRCommentRepeatBuilderStub);
     memcpy(patch + 8, &hookAddress, sizeof(hookAddress));
 
-    gSlide.store(slide);
-    gMalloc = reinterpret_cast<void *>(slide + gSites->malloc);
-    gFree = reinterpret_cast<void *>(slide + gSites->free);
-    gQStringFree = reinterpret_cast<void *>(slide + gSites->qstringFree);
-    gAddItem = reinterpret_cast<void *>(slide + gSites->addItem);
-    gInsertAction = reinterpret_cast<void *>(slide + gSites->insertAction);
-    gMakeTitle = reinterpret_cast<void *>(slide + gSites->makeTitle);
-    gConnectCleanup = reinterpret_cast<void *>(slide + gSites->connectCleanup);
-    gInfoDestroy = reinterpret_cast<void *>(slide + gSites->infoDestroy);
-    gStringCopy = reinterpret_cast<void *>(slide + gSites->stringCopy);
-    gStringCopyCtor = reinterpret_cast<void *>(slide + gSites->stringCopyCtor);
-    gStringDestroy = reinterpret_cast<void *>(slide + gSites->stringDestroy);
-    gRecordAssign = reinterpret_cast<void *>(slide + gSites->recordAssign);
-    gShareRelease = reinterpret_cast<void *>(slide + gSites->shareRelease);
-    gDynCast = reinterpret_cast<void *>(slide + gSites->dynCast);
-    gSubmit = reinterpret_cast<void *>(slide + gSites->submit);
-    gWCRCommentRepeatStringFromQ = reinterpret_cast<void *>(slide + gSites->stringFromQ);
-    gWCRCommentRepeatTextQ = gSites->textQString ? reinterpret_cast<void *>(slide + gSites->textQString) : nullptr;
-    gWCRCommentRepeatShareCopy = reinterpret_cast<void *>(slide + gSites->shareCopy);
-    gWCRCommentRepeatConnectFn = reinterpret_cast<void *>(slide + gSites->connect);
+    LoadRuntimePointers(slide);
     gWCRCommentRepeatTrampoline = trampoline;
 
     NSError *patchError = nil;
@@ -1454,15 +1741,30 @@ BOOL WCRCommentRepeatInstall(const WCRPatchProfile *profile, NSError **error) {
     LogLine([NSString stringWithFormat:@"install: ok entry=%p slide=0x%llx",
              entry, (unsigned long long)slide]);
     return YES;
+#endif
 }
 
 BOOL WCRCommentRepeatUninstall(NSError **error) {
     gEnabled.store(false);
     if (!gInstalled.load()) return YES;
 
+#if defined(__x86_64__)
+    NSError *hookError = nil;
+    if (!WCRX86HookUninstall(&gBuilderHook, &hookError)) {
+        gEnabled.store(true);
+        if (error) *error = hookError;
+        return NO;
+    }
+    gBuilderEntry = nullptr;
+    gSlide.store(0);
+    gInstalled.store(false);
+    LogLine(@"uninstall: ok");
+    return YES;
+#else
     NSError *patchError = nil;
     if (gBuilderEntry &&
         !WCRPatchCodeBytes(gBuilderEntry, gSavedPrologue, sizeof(gSavedPrologue), &patchError)) {
+        gEnabled.store(true);
         if (error) *error = patchError;
         return NO;
     }
@@ -1477,6 +1779,7 @@ BOOL WCRCommentRepeatUninstall(NSError **error) {
     // gFree 留下。已经弹出的菜单销毁槽位时还要按 0x18 释放。
     LogLine(@"uninstall: ok");
     return YES;
+#endif
 }
 
 BOOL WCRCommentRepeatIsInstalled(void) {

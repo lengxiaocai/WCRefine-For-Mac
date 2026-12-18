@@ -7,11 +7,14 @@ NS_ASSUME_NONNULL_BEGIN
 /// 撤回消息通知。和灰色提示分开：灰字仍由撤回提示模板渲染。
 /// 这里只负责两件事，而且都要总开关打开才发：
 /// 文字撤回按自定义格式发到所选会话和/或当前会话；其他支持类型调用微信原生转发。
-/// 文字通知支持 270135、270351、270353 和 270387。后三版不调用已改写的原消息转换函数。
+/// 原消息格式转发（非文字消息）目前只登记 270135；其它构建只发文字通知。
+/// 文字通知支持 270135、270351、270353、270387、270390、270604、270690 和 270416。
+/// 除 270135 外均不调用原消息转换函数；270416 使用本地文字外壳。
 /// 发送函数的序言对不上就拒绝，不猜地址。
 /// 触发点在撤回提示的去重之后，所以「显示撤回提示」要开着。自己撤回不发。
 
 BOOL WCRRecallNotifySupportsProfile(const WCRPatchProfile * _Nullable profile);
+BOOL WCRRecallNotifySupportsOriginalForward(const WCRPatchProfile * _Nullable profile);
 
 /// 只解析并核对 270135 的转换、复制、析构、添加收件人、转发。不改微信代码。
 BOOL WCRRecallNotifyPrepare(NSError * _Nullable * _Nullable error);

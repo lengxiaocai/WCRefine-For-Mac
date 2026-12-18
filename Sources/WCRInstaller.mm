@@ -21,6 +21,29 @@ static void WCRReport(WCRInstallProgressBlock progress, NSString *message) {
     if (progress) progress(message);
 }
 
+static BOOL WCRCheckPluginArchitectures(NSURL *app, NSURL *plugin, NSError **error) {
+    NSURL *executable = [app URLByAppendingPathComponent:@"Contents/MacOS/WeChat"];
+    NSArray<NSNumber *> *required = CFBridgingRelease(
+        CFBundleCopyExecutableArchitecturesForURL((__bridge CFURLRef)executable));
+    NSArray<NSNumber *> *available = CFBridgingRelease(
+        CFBundleCopyExecutableArchitecturesForURL((__bridge CFURLRef)plugin));
+    if (![required containsObject:@(WCRHostCPUType())] || !available.count) {
+        if (error) *error = WCRInstallError(@"无法确认微信主程序和插件支持当前 Mac 架构");
+        return NO;
+    }
+    for (NSNumber *cpu in @[@(kCFBundleExecutableArchitectureARM64),
+                            @(kCFBundleExecutableArchitectureX86_64)]) {
+        if ([required containsObject:cpu] && ![available containsObject:cpu]) {
+            NSString *name = cpu.unsignedIntValue == kCFBundleExecutableArchitectureARM64
+                ? @"arm64" : @"x86_64";
+            if (error) *error = WCRInstallError([NSString stringWithFormat:
+                @"微信需要 %@ 架构，插件缺少该架构。请使用通用版插件。", name]);
+            return NO;
+        }
+    }
+    return YES;
+}
+
 static BOOL WCRRunProcess(NSString *launchPath,
                           NSArray<NSString *> *arguments,
                           NSError **error) {
@@ -87,6 +110,20 @@ static BOOL WCRCopyItem(NSURL *source, NSURL *destination, NSError **error) {
     return [fileManager copyItemAtURL:source toURL:destination error:error];
 }
 
+// Ad-hoc signatures cannot satisfy Apple's restricted entitlements. Keep the
+// sandbox and the capabilities needed by the copy, but drop the provisioning
+// identifiers that AMFI rejects for an unsigned team.
+static void WCRStripRestrictedEntitlements(NSMutableDictionary<NSString *, id> *entitlements) {
+#if defined(__x86_64__)
+    [entitlements removeObjectForKey:@"com.apple.application-identifier"];
+    [entitlements removeObjectForKey:@"com.apple.developer.team-identifier"];
+    [entitlements removeObjectForKey:@"com.apple.security.keychain-access-groups"];
+    [entitlements removeObjectForKey:@"keychain-access-groups"];
+#else
+    (void)entitlements;
+#endif
+}
+
 
 
 static BOOL WCRResignNestedApp(NSString *appPath, WCRInstallProgressBlock progress,
@@ -107,6 +144,9 @@ static BOOL WCRResignNestedApp(NSString *appPath, WCRInstallProgressBlock progre
         if (error) *error = WCRInstallError([NSString stringWithFormat:@"辅助组件缺少权限: %@", appPath]);
         return NO;
     }
+    NSMutableDictionary<NSString *, id> *adjustedEntitlements = [entitlements mutableCopy];
+    WCRStripRestrictedEntitlements(adjustedEntitlements);
+    entitlements = adjustedEntitlements;
     NSError *plistError = nil;
     NSData *data = [NSPropertyListSerialization dataWithPropertyList:entitlements
                                                               format:NSPropertyListXMLFormat_v1_0
@@ -244,6 +284,10 @@ BOOL WCRInstallEnhancedCopyWithOptions(NSURL *sourceApp,
             ? @(inspection.profile.displayVersion)
             : versionLabel;
         WCRReport(progress, [NSString stringWithFormat:@"已识别微信 %@（%@）", display, buildLabel]);
+    } else if (inspection.profile.buildVersion) {
+        if (error) *error = WCRInstallError(inspection.failureReason.length
+            ? inspection.failureReason : @"已登记的微信构建校验失败，已停止安装");
+        return NO;
     } else {
         WCRReport(progress, [NSString stringWithFormat:@"微信 %@（%@）未完全匹配，仍继续安装",
                                                        versionLabel, buildLabel]);
@@ -251,6 +295,9 @@ BOOL WCRInstallEnhancedCopyWithOptions(NSURL *sourceApp,
             WCRReport(progress, inspection.failureReason);
         }
     }
+
+    NSURL *plugin = [NSURL fileURLWithPath:dylibPath];
+    if (!WCRCheckPluginArchitectures(sourceApp, plugin, error)) return NO;
 
     NSURL *parent = destinationApp.URLByDeletingLastPathComponent;
     if (![fileManager createDirectoryAtURL:parent
@@ -287,7 +334,8 @@ BOOL WCRInstallEnhancedCopyWithOptions(NSURL *sourceApp,
         NSURL *resourcesURL = [NSURL fileURLWithPath:resourcesPath isDirectory:YES];
         NSURL *installedDylib = [resourcesURL URLByAppendingPathComponent:@"WCRefineMac.dylib"];
         WCRReport(progress, @"写入 WCRefine 插件…");
-        if (!WCRCopyItem([NSURL fileURLWithPath:dylibPath], installedDylib, &operationError)) {
+        if (!WCRCopyItem(plugin, installedDylib, &operationError) ||
+            !WCRCheckPluginArchitectures(temporaryApp, installedDylib, &operationError)) {
             @throw operationError;
         }
 
@@ -327,6 +375,7 @@ BOOL WCRInstallEnhancedCopyWithOptions(NSURL *sourceApp,
         NSMutableDictionary<NSString *, id> *entitlements = [sourceEntitlements mutableCopy];
         entitlements[@"com.apple.security.cs.disable-library-validation"] = @YES;
         entitlements[@"com.apple.security.cs.allow-unsigned-executable-memory"] = @YES;
+        WCRStripRestrictedEntitlements(entitlements);
 
         WCRReport(progress, @"注入动态库加载命令…");
         if (!WCRInjectDylibLoadCommand(binaryPath, kWCRLoadPath, &operationError)) {

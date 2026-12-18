@@ -3,6 +3,7 @@
 #import "WCROriginalID.h"
 #import "WCRContactName.h"
 #import "WCRGroupName.h"
+#import "WCRLibcppString.h"
 
 #import <Foundation/Foundation.h>
 #import <os/log.h>
@@ -45,6 +46,14 @@ constexpr uint64_t kExtGlobalBOffset = 0xA51F710;
 // 0x4669774 直接读取这个全局服务；未登录或界面服务尚未建好时它是空指针，
 // 转发函数随后会解引用空对象。调用前必须自己检查，SIGSEGV 不能用 catch 拦。
 constexpr uint64_t kForwardServiceGlobalOffset = 0xA45DF38;
+#if defined(__x86_64__)
+constexpr uint64_t kX86MessageCopyOffset = 0x3c90a0;
+constexpr uint64_t kX86MessageDestroyOffset = 0x3ca810;
+constexpr uint64_t kX86AddRecipientOffset = 0x18da410;
+constexpr uint64_t kX86ForwardMessageOffset = 0x1988090;
+constexpr uint64_t kX86MessageDataVtableOffset = 0xa23a4b0;
+constexpr uint64_t kX86ForwardServiceGlobalOffset = 0xa7ee560;
+#endif
 
 // 270351 的复制、转发和消息虚表与复读同一批入口。转发服务全局由 6 处
 // ADRP+LDR 独立对上 0xa5b5968，落在 __DATA 未初始化区。转换函数后半段已变，
@@ -144,6 +153,21 @@ static const NotifySites kNotifySites[] = {
         0x8d83860,
         0,
     },
+#if defined(__x86_64__)
+    {
+        // 270416（4.2.0.80，Intel/x86_64）：复制 0x3c90a0、析构 0x3ca810、
+        // 收件人 0x18da410、转发 0x1988090；MessageData 虚表 0xa23a4b0。
+        // 转发服务全局 0xa7ee560；文字通知走本地 type=1 外壳 + 原生转发。
+        "270416",
+        kX86MessageCopyOffset,
+        kX86MessageDestroyOffset,
+        kX86AddRecipientOffset,
+        kX86ForwardMessageOffset,
+        kX86MessageDataVtableOffset,
+        kX86ForwardServiceGlobalOffset,
+        0,
+    },
+#else
     {
         // 270691（4.2.1.99）：复制 0x4268730、析构 0x4269b88、收件人 0x164c2c8、
         // 转发 0x16be068 与复读同批入口。转发服务是 0x3d34ae4 读到的 0x8d8f8c0。
@@ -170,6 +194,7 @@ static const NotifySites kNotifySites[] = {
         0x8d8b8c0,
         0,
     },
+#endif
 };
 
 static const NotifySites *gSites = nullptr;
@@ -222,6 +247,39 @@ constexpr uint32_t kForwardPrologue270604[4] = {0xd10683ff, 0xa9146ffc, 0xa91567
 // 270604 消息复制把 x20 直接接在 x19 后面入栈，不再用 270135 的 kCopyPrologue。
 constexpr uint32_t kCopyPrologue270604[4] = {0xa9be4ff4, 0xa9017bfd, 0x910043fd, 0xaa0103f4};
 constexpr uint32_t kConvertPrologue[4] = {0xd101c3ff, 0xa9035ff8, 0xa90457f6, 0xa9054ff4};
+
+#if defined(__x86_64__)
+constexpr uint8_t kX86CopyPrologue[20] = {
+    0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55,
+    0x41, 0x54, 0x53, 0x48, 0x81, 0xec, 0xa8, 0x00, 0x00, 0x00,
+};
+constexpr uint8_t kX86CopyProbe[15] = {
+    0x48, 0x8d, 0x05, 0xdf, 0x13, 0xe7, 0x09, 0x48,
+    0x83, 0xc0, 0x10, 0x48, 0x89, 0x07, 0x48,
+};
+constexpr uint64_t kX86CopyProbeOffset = 0x1a;
+constexpr uint8_t kX86DestroyPrologue[16] = {
+    0x55, 0x48, 0x89, 0xe5, 0x41, 0x56, 0x53, 0x48,
+    0x89, 0xfb, 0x48, 0x8b, 0xbf, 0x30, 0x03, 0x00,
+};
+constexpr uint8_t kX86AddRecipientPrologue[16] = {
+    0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56,
+    0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec,
+};
+constexpr uint8_t kX86AddRecipientProbe[10] = {
+    0xbf, 0x40, 0x00, 0x00, 0x00, 0xe8, 0x8a, 0x2e, 0xca, 0x05,
+};
+constexpr uint64_t kX86AddRecipientProbeOffset = 0x178;
+constexpr uint8_t kX86ForwardPrologue[20] = {
+    0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55,
+    0x41, 0x54, 0x53, 0x48, 0x81, 0xec, 0x78, 0x01, 0x00, 0x00,
+};
+constexpr uint8_t kX86ForwardProbe[20] = {
+    0x41, 0x0f, 0xb6, 0x47, 0x30, 0xa8, 0x01, 0x0f, 0x84, 0xe9,
+    0x00, 0x00, 0x00, 0x49, 0x8b, 0x47, 0x38, 0x48, 0x85, 0xc0,
+};
+constexpr uint64_t kX86ForwardProbeOffset = 0x3d;
+#endif
 
 bool Is421Build(const char *build) {
     return build && (strcmp(build, "270604") == 0 || strcmp(build, "270690") == 0 ||
@@ -306,9 +364,18 @@ struct ForwardCallbacks {
 using ForwardMessageFn = ForwardSubscription (*)(ForwardTargets *, const void *,
                                                  const uintptr_t *, const uintptr_t *);
 
+#if defined(__arm64__)
 static_assert(sizeof(ForwardTargets) == 0x48, "270135 forward target ABI mismatch");
 static_assert(sizeof(ForwardSubscription) == 0x28, "270135 forward subscription ABI mismatch");
 static_assert(sizeof(ForwardCallbacks) == 0x70, "270135 forward callback ABI mismatch");
+#endif
+#if defined(__x86_64__)
+static_assert(sizeof(ForwardTargets) == 0x48, "x86_64 forward target ABI mismatch");
+static_assert(sizeof(ForwardSubscription) == 0x28, "x86_64 forward subscription ABI mismatch");
+static_assert(sizeof(ForwardCallbacks) == 0xa0, "x86_64 forward callback ABI mismatch");
+static_assert(alignof(ForwardCallbacks) == 16, "x86_64 forward callback alignment mismatch");
+static_assert(sizeof(std::function<void()>) == 0x30, "x86_64 std::function ABI mismatch");
+#endif
 static_assert(kMessageBodyOffset != 0xB0, "notice body must not use the 269079 content slot");
 
 std::mutex gMutex;
@@ -398,23 +465,16 @@ bool ReadLibcppStringAt(const void *object, size_t offset, std::string &out,
     if (!SafeRead(reinterpret_cast<const uint8_t *>(object) + offset, raw, sizeof(raw))) {
         return false;
     }
-    const int8_t flag = static_cast<int8_t>(raw[23]);
-    if (flag >= 0) {
-        size_t length = static_cast<uint8_t>(flag) & 0x7F;
-        if (length > 22) return false;
-        out.assign(reinterpret_cast<const char *>(raw), length);
+    WCRLibcppStringView view = WCRInspectLibcppString(raw);
+    if (!view.valid || !view.data) return false;
+    if (view.length == 0) {
+        out.clear();
         return true;
     }
-
-    const char *data = nullptr;
-    uint64_t rawLength = 0;
-    memcpy(&data, raw, sizeof(data));
-    memcpy(&rawLength, raw + 8, sizeof(rawLength));
-    size_t length = static_cast<size_t>(rawLength & 0x7FFFFFFFFFFFFFFFULL);
-    if (!data || length == 0 || length > maxBytes) return false;
+    if (view.length > maxBytes) return false;
     char buffer[4096];
-    if (!SafeRead(data, buffer, length)) return false;
-    out.assign(buffer, length);
+    if (!SafeRead(view.data, buffer, view.length)) return false;
+    out.assign(buffer, view.length);
     return true;
 }
 
@@ -449,6 +509,36 @@ bool VerifyEntry(uintptr_t slide, uint64_t offset, const uint32_t expected[4],
     }
     return true;
 }
+
+#if defined(__x86_64__)
+bool VerifyBytes(uintptr_t slide, uint64_t offset, const uint8_t *expected, size_t length,
+                 NSString *name, NSError **error) {
+    uint8_t actual[32] = {};
+    if (!expected || length == 0 || length > sizeof(actual) ||
+        !SafeRead(reinterpret_cast<const void *>(slide + offset), actual, length)) {
+        if (error) *error = NotifyError([NSString stringWithFormat:@"无法读取%@", name]);
+        return false;
+    }
+    if (memcmp(actual, expected, length) != 0) {
+        NSMutableString *hex = [NSMutableString string];
+        for (size_t index = 0; index < length; ++index) {
+            [hex appendFormat:@"%02x", actual[index]];
+        }
+        if (error) {
+            *error = NotifyError([NSString stringWithFormat:@"%@字节不匹配（当前 %@）", name, hex]);
+        }
+        return false;
+    }
+    return true;
+}
+
+bool VerifyX86Forward(uintptr_t slide, uint64_t offset, NSError **error) {
+    return VerifyBytes(slide, offset, kX86ForwardPrologue, sizeof(kX86ForwardPrologue),
+                       @"撤回通知转发", error) &&
+           VerifyBytes(slide, offset + kX86ForwardProbeOffset, kX86ForwardProbe,
+                       sizeof(kX86ForwardProbe), @"撤回通知转发目标检查", error);
+}
+#endif
 
 BOOL ReadBool(NSString *key, BOOL fallback) {
     id stored = [[NSUserDefaults standardUserDefaults] objectForKey:key];
@@ -793,10 +883,13 @@ bool ConvertSnapshot(const void *wrap, uint64_t serverID, OwnedMessage *out) {
     return copied;
 }
 
+bool ContactsConfigured(void);
+
 void StoreWrap(const void *wrap) {
     const bool recallText = gMaster.load(std::memory_order_acquire) &&
                             (gNotifySelf.load(std::memory_order_acquire) ||
-                             gNotifySession.load(std::memory_order_acquire));
+                             gNotifySession.load(std::memory_order_acquire) ||
+                             ContactsConfigured());
     const bool leaveText = gLeaveMonitorActive.load(std::memory_order_acquire) &&
                            (gLeaveNotifySelf.load(std::memory_order_acquire) ||
                             gLeaveNotifySession.load(std::memory_order_acquire));
@@ -901,6 +994,13 @@ bool Submit(void *message, const std::string &recipient, const char *kind) {
             os_log_error(NotifyLog(), "%{public}s skipped: forward entry changed", kind);
             return false;
         }
+#if defined(__x86_64__)
+    } else if (gSites && strcmp(gSites->build, "270416") == 0) {
+        if (!slide || !forwardOffset || !VerifyX86Forward(slide, forwardOffset, nullptr)) {
+            os_log_error(NotifyLog(), "%{public}s skipped: forward entry changed", kind);
+            return false;
+        }
+#endif
     } else if (!slide || !forwardOffset ||
                !VerifyEntry(slide, forwardOffset, ForwardPrologueFor(gSites ? gSites->build : nullptr),
                             @"撤回通知转发", nullptr)) {
@@ -1164,17 +1264,14 @@ void Deliver(BOOL wantSelf, BOOL wantSession, BOOL wantContacts, BOOL wantForwar
 
 BOOL WCRRecallNotifySupportsProfile(const WCRPatchProfile *profile) {
     if (!profile || !profile->buildVersion) return NO;
-    if (strcmp(profile->buildVersion, "270135") != 0 &&
-        strcmp(profile->buildVersion, "270351") != 0 &&
-        strcmp(profile->buildVersion, "270353") != 0 &&
-        strcmp(profile->buildVersion, "270387") != 0 &&
-        strcmp(profile->buildVersion, "270390") != 0 &&
-        strcmp(profile->buildVersion, "270604") != 0 &&
-        strcmp(profile->buildVersion, "270690") != 0 &&
-        strcmp(profile->buildVersion, "270691") != 0 &&
-        strcmp(profile->buildVersion, "270692") != 0) return NO;
     return profile->messageFinalizerAddress != 0 &&
            NotifySitesFor(profile->buildVersion) != nullptr;
+}
+
+BOOL WCRRecallNotifySupportsOriginalForward(const WCRPatchProfile *profile) {
+    if (!profile || !profile->buildVersion) return NO;
+    const NotifySites *sites = NotifySitesFor(profile->buildVersion);
+    return sites && sites->convert != 0;
 }
 
 BOOL WCRRecallNotifyPrepare(NSError **error) {
@@ -1194,6 +1291,24 @@ BOOL WCRRecallNotifyPrepare(NSError **error) {
         return NO;
     }
     const bool legacy = strcmp(gSites->build, "270135") == 0;
+#if defined(__x86_64__)
+    if (strcmp(gSites->build, "270416") == 0) {
+        if (!VerifyBytes(slide, gSites->messageCopy, kX86CopyPrologue,
+                         sizeof(kX86CopyPrologue), @"撤回通知消息复制", error) ||
+            !VerifyBytes(slide, gSites->messageCopy + kX86CopyProbeOffset,
+                         kX86CopyProbe, sizeof(kX86CopyProbe), @"撤回通知消息复制", error) ||
+            !VerifyBytes(slide, gSites->messageDestroy, kX86DestroyPrologue,
+                         sizeof(kX86DestroyPrologue), @"撤回通知消息析构", error) ||
+            !VerifyBytes(slide, gSites->addRecipient, kX86AddRecipientPrologue,
+                         sizeof(kX86AddRecipientPrologue), @"撤回通知收件人", error) ||
+            !VerifyBytes(slide, gSites->addRecipient + kX86AddRecipientProbeOffset,
+                         kX86AddRecipientProbe, sizeof(kX86AddRecipientProbe),
+                         @"撤回通知收件人", error) ||
+            !VerifyX86Forward(slide, gSites->forwardMessage, error)) {
+            return NO;
+        }
+    } else
+#endif
     if (legacy) {
         if (!VerifyEntry(slide, kMessageCopyOffset, kCopyPrologue, @"撤回通知消息复制", error) ||
             !VerifyEntry(slide, kMessageDestroyOffset, kDestroyPrologue, @"撤回通知消息析构", error) ||

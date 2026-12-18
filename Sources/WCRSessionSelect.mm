@@ -2,6 +2,7 @@
 
 #import "WCRCodePatch.h"
 #import "WCROriginalID.h"
+#import "WCRX86Hook.h"
 
 #import <Foundation/Foundation.h>
 #import <libkern/OSCacheControl.h>
@@ -19,16 +20,32 @@ namespace {
 // libc++ std::string*（用户名）。前三条是普通建栈，可以原样搬走；
 // 第四条是 adrp，必须留在原地址执行。所以入口只改 12 字节，
 // 经附近的绝对跳板进本 dylib 的桩，再回放到入口 +12。
+#if defined(__arm64__)
 constexpr size_t kPatchBytes = 12;
 constexpr uint32_t kLdrX16Pc8 = 0x58000050u;
 constexpr uint32_t kBrX16 = 0xD61F0200u;
+#endif
 
 std::atomic_bool gInstalled{false};
+#if defined(__arm64__)
 uint8_t gSavedEntry[kPatchBytes];
+#endif
 uint8_t *gEntry = nullptr;
+#if defined(__x86_64__)
+using SessionSelectFn = void (*)(void *, void *);
+WCRX86Hook gX86Hook = {};
+
+void WCRSessionSelectHook(void *view, void *username) {
+    WCROriginalIDNoteSelectedUsername(username);
+    auto original = gX86Hook.original<SessionSelectFn>();
+    if (original) original(view, username);
+}
+#endif
+#if defined(__arm64__)
 void *gIsland = nullptr;
 void *gReplay = nullptr;
 vm_size_t gPage = 0;
+#endif
 
 extern "C" {
 void *gWCRSessionReplay = nullptr;
@@ -87,6 +104,7 @@ bool FindResourcesSlide(uintptr_t *slide) {
     return false;
 }
 
+#if defined(__arm64__)
 uint32_t EncodeAdrp(int64_t pageDelta, uint32_t rd) {
     uint32_t imm = static_cast<uint32_t>(pageDelta) & 0x1FFFFFu;
     uint32_t immlo = imm & 3u;
@@ -162,11 +180,13 @@ void *AllocateIsland(uintptr_t target, vm_size_t page) {
     }
     return nullptr;
 }
+#endif
 
 }  // namespace
 
 // 保存 x0–x18 后，把 x1 的 std::string* 交给记录表。x16 在进来之前已被跳板用掉，
 // 它在函数入口是临时寄存器，原函数接着用的是 x8。
+#if defined(__arm64__)
 __attribute__((naked, visibility("hidden"))) static void WCRSessionStub(void) {
     __asm__ volatile(
         "stp x29, x30, [sp, #-0xB0]!\n"
@@ -199,9 +219,36 @@ __attribute__((naked, visibility("hidden"))) static void WCRSessionStub(void) {
         "br x17\n"
     );
 }
+#endif
 
 BOOL WCRSessionSelectInstall(const WCRPatchProfile *profile, NSError **error) {
     if (gInstalled.load()) return YES;
+#if defined(__x86_64__)
+    if (!profile || profile->sessionSelectAddress == 0) {
+        if (error) *error = SessionError(@"当前微信构建没有登记会话切换入口");
+        return NO;
+    }
+    uintptr_t slide = 0;
+    if (!FindResourcesSlide(&slide)) {
+        if (error) *error = SessionError(@"wechat.dylib 尚未加载");
+        return NO;
+    }
+    auto *entry = reinterpret_cast<uint8_t *>(slide + profile->sessionSelectAddress);
+    if (!Readable(entry, 12) ||
+        memcmp(entry, profile->sessionSelectPrologue, 12) != 0) {
+        if (error) *error = SessionError(@"会话切换入口字节不匹配，拒绝安装");
+        return NO;
+    }
+    if (!WCRX86HookInstall(&gX86Hook, entry,
+                           reinterpret_cast<const uint8_t *>(profile->sessionSelectPrologue),
+                           12, 8,
+                           reinterpret_cast<void *>(&WCRSessionSelectHook), error)) {
+        return NO;
+    }
+    gEntry = entry;
+    gInstalled.store(true);
+    return YES;
+#else
     if (EncodeAdd(29, 31, 0x20) != 0x910083FDu || EncodeBr(16) != kBrX16) {
         if (error) *error = SessionError(@"会话切换跳板编码自检失败");
         return NO;
@@ -284,15 +331,23 @@ BOOL WCRSessionSelectInstall(const WCRPatchProfile *profile, NSError **error) {
     gPage = page;
     gInstalled.store(true);
     return YES;
+#endif
 }
 
 BOOL WCRSessionSelectUninstall(NSError **error) {
     if (!gInstalled.load()) return YES;
+#if defined(__x86_64__)
+    if (!WCRX86HookUninstall(&gX86Hook, error)) return NO;
+    gEntry = nullptr;
+    gInstalled.store(false);
+    return YES;
+#else
     if (gEntry && !WCRPatchCodeBytes(gEntry, gSavedEntry, kPatchBytes, error)) return NO;
     // 入口已恢复。跳板留着：已经进桩的线程还要能回到原函数。
     gInstalled.store(false);
     gEntry = nullptr;
     return YES;
+#endif
 }
 
 BOOL WCRSessionSelectIsInstalled(void) {

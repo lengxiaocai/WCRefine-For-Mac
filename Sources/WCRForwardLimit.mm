@@ -1,6 +1,7 @@
 #import "WCRForwardLimit.h"
 
 #import "WCRCodePatch.h"
+#import "WCRX86Hook.h"
 
 #import <atomic>
 #import <cstring>
@@ -8,6 +9,7 @@
 
 namespace {
 
+#if defined(__arm64__)
 // movz wR, #9 的编码为 0x52800000 | (9 << 5) | R = 0x52800120 | R。
 // 改成 movz wR, #0（0x52800000 | R）后，SessionPickerConfig.maxSelectCount 变为 0。
 // 微信 SessionPicker 内部在读取 maxSelectCount 时若为 0 直接 cbz 跳过校验，即不设上限。
@@ -27,15 +29,22 @@ static_assert((kCsincEqBase | (9u << 5) | 9u) == 0x1A9F0529u, "csinc w9, w9, wzr
 
 constexpr size_t kWindowCount = 4;
 constexpr int kSiteCount = 2;
+#endif
 
 std::atomic_bool gInstalled(false);
 
+#if defined(__arm64__)
 struct SavedWord {
     uint8_t *address;
     uint32_t original;
 };
 
 SavedWord gSaved[kSiteCount];
+#endif
+#if defined(__x86_64__)
+WCRX86SavedPatch gSavedX86[8] = {};
+size_t gSavedX86Count = 0;
+#endif
 
 NSError *WCRForwardLimitError(NSString *message) {
     return [NSError errorWithDomain:@"WCRefineMac.ForwardLimit"
@@ -54,6 +63,7 @@ bool WCRFindWeChatSlide(uintptr_t *slide) {
     return false;
 }
 
+#if defined(__arm64__)
 struct Site {
     uint64_t address;
     const uint32_t *window;
@@ -82,13 +92,24 @@ bool WCRValidateForwardLimitWindow(const uint32_t *window, uint32_t *replacement
     *replacement = kMovLimit0Base | reg;
     return true;
 }
+#endif
 
 }  // namespace
 
 BOOL WCRForwardLimitSupportsProfile(const WCRPatchProfile *profile) {
+#if defined(__x86_64__)
+    if (!profile || !profile->x86Patches) return NO;
+    for (uint32_t index = 0; index < profile->x86PatchCount; ++index) {
+        if (profile->x86Patches[index].feature == WCRX86PatchFeatureForwardLimit) {
+            return YES;
+        }
+    }
+    return NO;
+#else
     return profile &&
            profile->forwardLimitPrimaryAddress != 0 &&
            profile->forwardLimitSecondaryAddress != 0;
+#endif
 }
 
 BOOL WCRForwardLimitInstall(const WCRPatchProfile *profile, NSError **error) {
@@ -104,6 +125,14 @@ BOOL WCRForwardLimitInstall(const WCRPatchProfile *profile, NSError **error) {
         return NO;
     }
 
+#if defined(__x86_64__)
+    if (!WCRX86ApplyFeaturePatches(slide, profile, WCRX86PatchFeatureForwardLimit,
+                                   gSavedX86, 8, &gSavedX86Count, error)) {
+        return NO;
+    }
+    gInstalled.store(true);
+    return YES;
+#else
     const Site sites[kSiteCount] = {
         {profile->forwardLimitPrimaryAddress, profile->forwardLimitPrimaryWindow, "转发弹窗主入口"},
         {profile->forwardLimitSecondaryAddress, profile->forwardLimitSecondaryWindow, "转发弹窗子选择页"},
@@ -148,9 +177,16 @@ BOOL WCRForwardLimitInstall(const WCRPatchProfile *profile, NSError **error) {
     for (int i = 0; i < kSiteCount; ++i) gSaved[i] = applied[i];
     gInstalled.store(true);
     return YES;
+#endif
 }
 
 BOOL WCRForwardLimitUninstall(NSError **error) {
+#if defined(__x86_64__)
+    gInstalled.store(false);
+    if (!WCRX86RestorePatches(gSavedX86, gSavedX86Count, error)) return NO;
+    gSavedX86Count = 0;
+    return YES;
+#else
     if (!gInstalled.load()) return YES;
     for (int i = kSiteCount - 1; i >= 0; --i) {
         const SavedWord &site = gSaved[i];
@@ -162,6 +198,7 @@ BOOL WCRForwardLimitUninstall(NSError **error) {
     }
     gInstalled.store(false);
     return YES;
+#endif
 }
 
 BOOL WCRForwardLimitIsInstalled(void) {

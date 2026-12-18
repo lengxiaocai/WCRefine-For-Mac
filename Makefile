@@ -4,7 +4,17 @@ BUILD_DIR := build
 SDK := $(shell xcrun --sdk macosx --show-sdk-path)
 CXX := xcrun clang++
 CC := xcrun clang
-COMMON_FLAGS := -arch arm64 -mmacosx-version-min=12.0 -isysroot "$(SDK)" -Wall -Wextra
+ARCHS ?= arm64 x86_64
+BUILD_ARCHS := $(sort $(ARCHS))
+ifeq ($(BUILD_ARCHS),)
+$(error ARCHS must contain arm64 or x86_64)
+endif
+ifneq ($(filter-out arm64 x86_64,$(BUILD_ARCHS)),)
+$(error Unsupported architecture in ARCHS)
+endif
+ARCH_FLAGS := $(foreach arch,$(BUILD_ARCHS),-arch $(arch))
+ARCH_STAMP := $(BUILD_DIR)/.archs
+COMMON_FLAGS := $(ARCH_FLAGS) -mmacosx-version-min=12.0 -isysroot "$(SDK)" -Wall -Wextra
 OBJC_FLAGS := $(COMMON_FLAGS) -fobjc-arc -fblocks -std=gnu++20 -O2
 
 PLUGIN_SOURCES := Sources/WCRefineMac.mm Sources/WCRPatchProfiles.mm \
@@ -20,6 +30,7 @@ PLUGIN_SOURCES := Sources/WCRefineMac.mm Sources/WCRPatchProfiles.mm \
 	Sources/WCRSessionSelect.mm Sources/WCRRecallNotify.mm \
 	Sources/WCRMultiSelectLimit.mm Sources/WCRForwardLimit.mm Sources/WCRAutoMerge.mm Sources/WCRMessageFold.mm Sources/WCROtherApps.mm \
 	Sources/WCRGroupName.mm Sources/WCRIDSearch.mm Sources/WCRMessageDecrypt.mm Sources/WCREmoticonSave.mm
+PLUGIN_SOURCES += Sources/WCRX86Hook.mm
 CLI_SOURCES := Tools/wcrefine-check.m Sources/WCRPatchProfiles.mm Sources/WCRCodePatch.mm
 APP_SOURCES := Sources/WCRefineForMacApp.mm Sources/WCRInstaller.mm \
 	Sources/WCRLeftover.mm \
@@ -31,18 +42,36 @@ APP_SOCIAL_ICONS := Resources/GitHubTemplate.png Resources/TelegramTemplate.png
 APP_SIGNATURE := $(BUILD_DIR)/.WCRefine-for-Mac.signed
 VERSION := $(shell /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist 2>/dev/null)
 DIST_NAME := WCRefine-For-Mac-$(VERSION)
-DIST_APP := dist/$(DIST_NAME)-macos-arm64.zip
+DIST_ARCH := $(if $(filter arm64,$(BUILD_ARCHS)),arm64,x86_64)
+DIST_APP := dist/$(DIST_NAME)-macos-$(DIST_ARCH).zip
 DIST_SOURCE := dist/$(DIST_NAME)-source.tar.gz
 
 SHARE_APP := $(BUILD_DIR)/WCRefineShare.app
 SHARE_SIGNATURE := $(BUILD_DIR)/.WCRefineShare.signed
 SHARE_TEMPLATE := $(BUILD_DIR)/share-template/WCRefineShare.appex
+SHARE_BINARIES := Contents/MacOS/WCRefineShare Contents/Helpers/WCRefineShareHost \
+	Contents/Helpers/WCRefineShare.appex/Contents/MacOS/WCRefineShare
+BUNDLE_BINARIES := Contents/MacOS/WCRefine-for-Mac Contents/Resources/WCRefineMac.dylib \
+	$(addprefix Contents/Resources/WCRefineShare.app/,$(SHARE_BINARIES))
 
 .PHONY: all app clean check dist help share
 
 all: $(BUILD_DIR)/WCRefineMac.dylib $(BUILD_DIR)/wcrefine-check app share
 
 app: $(APP_SIGNATURE)
+
+ifneq ($(shell cat "$(ARCH_STAMP)" 2>/dev/null),$(BUILD_ARCHS))
+.PHONY: update-archs
+$(ARCH_STAMP): update-archs
+endif
+
+$(ARCH_STAMP):
+	@mkdir -p $(BUILD_DIR)
+	@printf '%s\n' "$(BUILD_ARCHS)" > "$@.tmp" && mv "$@.tmp" "$@"
+
+$(BUILD_DIR)/WCRefineMac.dylib $(BUILD_DIR)/wcrefine-check $(APP_BINARY) \
+	$(BUILD_DIR)/WCRefineShareHost $(SHARE_TEMPLATE)/Contents/MacOS/WCRefineShare \
+	$(SHARE_APP)/Contents/MacOS/WCRefineShare: $(ARCH_STAMP) Makefile
 
 PET_JS := Resources/kimi-pet/pet.js
 PET_STAGE := $(BUILD_DIR)/kimi-pet
@@ -52,7 +81,7 @@ $(PET_STAGE)/pet.js: $(PET_JS) Resources/kimi-pet/index.html
 	cp Resources/kimi-pet/index.html $(PET_STAGE)/index.html
 	cp "$(PET_JS)" $(PET_STAGE)/pet.js
 
-$(BUILD_DIR)/WCRefineMac.dylib: $(PLUGIN_SOURCES) Sources/WCRPatchProfiles.h Sources/WCRRecallTip.h Sources/WCRCodePatch.h Sources/WCROriginalID.h Sources/WCRVoiceForward.h Sources/WCRVoiceAutoText.h Sources/WCRAvatarRound.h Sources/WCRMessageRepeat.h Sources/WCRMessageDecrypt.h Sources/WCREmoticonSave.h Sources/WCRCommentRepeat.h Sources/WCRMessageBlock.h Sources/WCRMessageCapture.h Sources/WCRGroupLeaveMonitor.h Sources/WCRFloatingID.h Sources/WCRScreenCapture.h Sources/WCRAutoUpdate.h Sources/WCRContactName.h Sources/WCRConfigStore.h Sources/WCRContactPicker.h Sources/WCRSessionSelect.h Sources/WCRRecallNotify.h Sources/WCRMultiSelectLimit.h Sources/WCRForwardLimit.h Sources/WCRAutoMerge.h Sources/WCRMessageFold.h Sources/WCRGroupName.h Sources/WCROtherApps.h Sources/WCRIDSearch.h $(PET_STAGE)/pet.js
+$(BUILD_DIR)/WCRefineMac.dylib: $(PLUGIN_SOURCES) Sources/WCRPatchProfiles.h Sources/WCRLibcppString.h Sources/WCRX86Hook.h Sources/WCRRecallTip.h Sources/WCRCodePatch.h Sources/WCROriginalID.h Sources/WCRVoiceForward.h Sources/WCRVoiceAutoText.h Sources/WCRAvatarRound.h Sources/WCRMessageRepeat.h Sources/WCRMessageDecrypt.h Sources/WCREmoticonSave.h Sources/WCRCommentRepeat.h Sources/WCRMessageBlock.h Sources/WCRMessageCapture.h Sources/WCRGroupLeaveMonitor.h Sources/WCRFloatingID.h Sources/WCRScreenCapture.h Sources/WCRAutoUpdate.h Sources/WCRContactName.h Sources/WCRConfigStore.h Sources/WCRContactPicker.h Sources/WCRSessionSelect.h Sources/WCRRecallNotify.h Sources/WCRMultiSelectLimit.h Sources/WCRForwardLimit.h Sources/WCRAutoMerge.h Sources/WCRMessageFold.h Sources/WCRGroupName.h Sources/WCROtherApps.h Sources/WCRIDSearch.h $(PET_STAGE)/pet.js
 	@mkdir -p $(BUILD_DIR)
 	$(CXX) $(OBJC_FLAGS) -dynamiclib \
 		-install_name @rpath/WCRefineMac.dylib \
@@ -98,15 +127,18 @@ dist: all
 		--exclude='./build' --exclude='./private' --exclude='./dist' --exclude='./.git' \
 		--exclude='./.workbuddy-ai' --exclude='.DS_Store' --exclude='__pycache__' --exclude='*.pyc' .
 	ditto -c -k --norsrc --noextattr --keepParent $(APP_BUNDLE) "$(DIST_APP)"
-	@tmp=$$(mktemp -d "$(TMPDIR)/wcrefine-dist.XXXXXX"); \
+	@tmp=$$(mktemp -d "$(TMPDIR)/wcrefine-dist.XXXXXX") || exit 1; \
+		trap 'rm -rf "$$tmp"' EXIT; \
 		unzip -q "$(DIST_APP)" -d "$$tmp" && \
 		cmp -s "$(APP_ICON)" "$$tmp/WCRefine-for-Mac.app/Contents/Resources/WCRefine.icns" && \
 		test "$$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$$tmp/WCRefine-for-Mac.app/Contents/Info.plist")" = "WCRefine.icns" && \
-		test -x "$$tmp/WCRefine-for-Mac.app/Contents/Resources/WCRefineShare.app/Contents/MacOS/WCRefineShare" && \
-		test -x "$$tmp/WCRefine-for-Mac.app/Contents/Resources/WCRefineShare.app/Contents/Helpers/WCRefineShareHost" && \
-		test -x "$$tmp/WCRefine-for-Mac.app/Contents/Resources/WCRefineShare.app/Contents/Helpers/WCRefineShare.appex/Contents/MacOS/WCRefineShare" && \
-		codesign --verify --deep --strict "$$tmp/WCRefine-for-Mac.app"; \
-		status=$$?; rm -rf "$$tmp"; exit $$status
+		for binary in $(BUNDLE_BINARIES); do \
+			path="$$tmp/WCRefine-for-Mac.app/$$binary"; \
+			test -x "$$path" || exit 1; \
+			for arch in $(BUILD_ARCHS); do \
+				lipo "$$path" -verify_arch "$$arch" || exit 1; \
+			done; \
+		done && codesign --verify --deep --strict "$$tmp/WCRefine-for-Mac.app"
 	cd dist && shasum -a 256 "$(notdir $(DIST_SOURCE))" "$(notdir $(DIST_APP))" \
 		> "$(DIST_NAME)-sha256.txt"
 	@printf 'source archive: %s\napp archive: %s\nchecksums: %s\n' \

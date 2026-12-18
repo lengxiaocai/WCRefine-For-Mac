@@ -2,7 +2,9 @@
 
 #import "WCRCodePatch.h"
 #import "WCRContactName.h"
+#import "WCRLibcppString.h"
 #import "WCROriginalID.h"
+#import "WCRX86Hook.h"
 
 #import <Foundation/Foundation.h>
 #import <mach/mach.h>
@@ -60,21 +62,29 @@ constexpr uint32_t kSystemTipType = 10000;
 constexpr uint32_t kSystemCommandType = 10002;
 constexpr size_t kMaxSessionIDs = 256;
 constexpr size_t kMaxSessionBytes = 128;
+#if defined(__arm64__)
 constexpr size_t kEntryBytes = 16;
 constexpr size_t kTrampolineBytes = 32;
+#endif
 
 using StringAssignFn = void (*)(void *destination, const void *source);
 
 std::atomic_bool gInstalled(false);
+#if defined(__arm64__)
 uint8_t gSavedEntry[kEntryBytes] = {};
+#endif
 uint8_t *gEntry = nullptr;
 void *gTrampoline = nullptr;
+#if defined(__arm64__)
 uintptr_t gTrampolineEntry = 0;
 uint8_t gPrepareSaved[kEntryBytes] = {};
+#endif
 uint8_t *gPrepareEntry = nullptr;
 void *gPrepareTrampoline = nullptr;
+#if defined(__arm64__)
 uintptr_t gPrepareTrampolineEntry = 0;
-StringAssignFn gStringAssign = nullptr;
+#endif
+std::atomic<StringAssignFn> gStringAssign{nullptr};
 uint64_t gMessageContentOffset = kMessageContentOffset;
 uint64_t gMessagePushOffset = kMessagePushOffset;
 
@@ -120,31 +130,15 @@ bool ReadLibcppStringLimited(const void *object, size_t offset, size_t maxBytes,
     if (!object || maxBytes == 0) return false;
     const auto *slot = reinterpret_cast<const uint8_t *>(object) + offset;
     if (!IsAddressRangeReadable(slot, 24)) return false;
-
-    const int8_t flag = static_cast<int8_t>(slot[23]);
-    if (flag >= 0) {
-        size_t length = static_cast<uint8_t>(flag) & 0x7F;
-        if (length == 0 || length > 22) return false;
-        if (length > maxBytes) {
-            if (!allowPrefix) return false;
-            length = maxBytes;
-        }
-        out.assign(reinterpret_cast<const char *>(slot), length);
-        return true;
-    }
-
-    const char *data = nullptr;
-    uint64_t rawLength = 0;
-    memcpy(&data, slot, sizeof(data));
-    memcpy(&rawLength, slot + 8, sizeof(rawLength));
-    size_t length = static_cast<size_t>(rawLength & 0x7FFFFFFFFFFFFFFFULL);
-    if (!data || length == 0) return false;
+    WCRLibcppStringView view = WCRInspectLibcppString(slot);
+    if (!view.valid || !view.data || view.length == 0) return false;
+    size_t length = view.length;
     if (length > maxBytes) {
         if (!allowPrefix) return false;
         length = maxBytes;
     }
-    if (!IsAddressRangeReadable(data, length)) return false;
-    out.assign(data, length);
+    if (!IsAddressRangeReadable(view.data, length)) return false;
+    out.assign(view.data, length);
     return true;
 }
 
@@ -498,7 +492,8 @@ static BOOL RewriteSourceAsSystemTip(void *source,
                                      NSString *seenName,
                                      NSString *session,
                                      NSString *typeKey) {
-    if (!gStringAssign) return NO;
+    auto assign = gStringAssign.load(std::memory_order_acquire);
+    if (!assign) return NO;
     const void *content = HolderString(source, kSourceContentHolderOffset);
     if (!content) return NO;
     try {
@@ -507,7 +502,7 @@ static BOOL RewriteSourceAsSystemTip(void *source,
         if (!bytes || bytes[0] == '\0') return NO;
         std::string xml = SystemTipXML(std::string(bytes), session);
         if (xml.empty()) return NO;
-        gStringAssign(const_cast<void *>(content), &xml);
+        assign(const_cast<void *>(content), &xml);
         return WriteSourceType(source, kSystemTipType);
     } catch (...) {
         return NO;
@@ -554,6 +549,7 @@ BOOL WCRMessageBlockShouldFilterMessageObject(const void *message) {
 /// 裸桩：调用方把上下文放在 x0、消息对象放在 x1。
 /// 270351 的调用点是 `mov x0, x26; add x1, sp, #0x210; bl`，
 /// 返回值 bit0 为 1 时跳过写库。只检查 x0 会读到上下文，屏蔽永远不命中。
+#if defined(__arm64__)
 __attribute__((naked)) static void WCRMessageBlockStub(void) {
     __asm__ volatile(
         "stp x29, x30, [sp, #-48]!\n"
@@ -572,8 +568,10 @@ __attribute__((naked)) static void WCRMessageBlockStub(void) {
         "ret\n"
     );
 }
+#endif
 
 /// 解析器入口：x1 是源记录。改写必须发生在微信把类型和正文抄进消息之前。
+#if defined(__arm64__)
 __attribute__((naked)) static void WCRMessageBlockPrepareStub(void) {
     __asm__ volatile(
         "stp x29, x30, [sp, #-32]!\n"
@@ -587,11 +585,12 @@ __attribute__((naked)) static void WCRMessageBlockPrepareStub(void) {
         "br x16\n"
     );
 }
+#endif
 
 __attribute__((visibility("hidden"))) void *gWCRMessageBlockPrepareTrampoline = nullptr;
 
 void WCRMessageBlockPrepareSource(void *source) {
-    if (!source || !gStringAssign || !WCRMessageBlockEnabled()) return;
+    if (!source || !gStringAssign.load(std::memory_order_acquire) || !WCRMessageBlockEnabled()) return;
     @autoreleasepool {
         try {
             if (!WCRMessageBlockShowTip()) return;
@@ -630,6 +629,25 @@ void WCRMessageBlockPrepareSource(void *source) {
         }
     }
 }
+
+#if defined(__x86_64__)
+using WCRMessageBlockFilterFn = BOOL (*)(void *, void *);
+using WCRMessageBlockPrepareFn = void (*)(void *, void *);
+static WCRX86Hook gX86FilterHook = {};
+static WCRX86Hook gX86PrepareHook = {};
+
+static BOOL WCRMessageBlockFilterHook(void *manager, void *message) {
+    if (gInstalled.load() && WCRMessageBlockShouldFilterMessageObject(message)) return YES;
+    auto original = gX86FilterHook.original<WCRMessageBlockFilterFn>();
+    return original ? original(manager, message) : NO;
+}
+
+static void WCRMessageBlockPrepareHook(void *message, void *source) {
+    if (gInstalled.load()) WCRMessageBlockPrepareSource(source);
+    auto original = gX86PrepareHook.original<WCRMessageBlockPrepareFn>();
+    if (original) original(message, source);
+}
+#endif
 
 }  // extern "C"
 
@@ -990,9 +1008,16 @@ NSString *WCRMessageBlockResolveSession(NSString *fromUser,
 }
 
 BOOL WCRMessageBlockSupportsProfile(const WCRPatchProfile *profile) {
+#if defined(__x86_64__)
+    return profile && profile->messageFilterAddress != 0 &&
+           profile->messagePrepareAddress != 0 &&
+           profile->messageStringAssignAddress != 0;
+#else
     return profile && profile->messageFilterAddress != 0;
+#endif
 }
 
+#if defined(__arm64__)
 static BOOL InstallEntryHook(uint8_t *entry,
                              const uint8_t expected[kEntryBytes],
                              void *stub,
@@ -1046,6 +1071,7 @@ static BOOL InstallEntryHook(uint8_t *entry,
     }
     return YES;
 }
+#endif
 
 BOOL WCRMessageBlockInstall(const WCRPatchProfile *profile, NSError **error) {
     if (gInstalled.load()) return YES;
@@ -1074,6 +1100,49 @@ BOOL WCRMessageBlockInstall(const WCRPatchProfile *profile, NSError **error) {
         return NO;
     }
 
+#if defined(__x86_64__)
+    if (profile->messagePrepareAddress != 0) {
+        if (profile->messageStringAssignAddress == 0) {
+            if (error) *error = MessageBlockError(
+                @"当前微信构建缺字符串赋值入口，消息屏蔽保持关闭");
+            return NO;
+        }
+        gStringAssign = reinterpret_cast<StringAssignFn>(
+            wechatSlide + profile->messageStringAssignAddress);
+        auto *prepare = reinterpret_cast<uint8_t *>(
+            wechatSlide + profile->messagePrepareAddress);
+        if (!WCRX86HookInstall(&gX86PrepareHook, prepare,
+                               reinterpret_cast<const uint8_t *>(profile->messagePreparePrologue),
+                               16, 6,
+                               reinterpret_cast<void *>(&WCRMessageBlockPrepareHook),
+                               error)) {
+            gStringAssign = nullptr;
+            return NO;
+        }
+        gPrepareEntry = prepare;
+        gPrepareTrampoline = gX86PrepareHook.trampoline;
+    }
+
+    auto *filterEntry = reinterpret_cast<uint8_t *>(
+        wechatSlide + profile->messageFilterAddress);
+    if (!WCRX86HookInstall(&gX86FilterHook, filterEntry,
+                           reinterpret_cast<const uint8_t *>(profile->messageFilterPrologue),
+                           16, 6,
+                           reinterpret_cast<void *>(&WCRMessageBlockFilterHook),
+                           error)) {
+        if (gX86PrepareHook.installed) {
+            if (!WCRX86HookUninstall(&gX86PrepareHook, error)) return NO;
+            gPrepareEntry = nullptr;
+            gPrepareTrampoline = nullptr;
+        }
+        gStringAssign = nullptr;
+        return NO;
+    }
+    gEntry = filterEntry;
+    gTrampoline = gX86FilterHook.trampoline;
+    gInstalled.store(true);
+    return YES;
+#else
     if (profile->messagePrepareAddress != 0) {
         if (profile->messageStringAssignAddress == 0) {
             if (error) *error = MessageBlockError(
@@ -1121,9 +1190,27 @@ BOOL WCRMessageBlockInstall(const WCRPatchProfile *profile, NSError **error) {
     }
     gInstalled.store(true);
     return YES;
+#endif
 }
 
 BOOL WCRMessageBlockUninstall(NSError **error) {
+#if defined(__x86_64__)
+    gInstalled.store(false);
+    if (gX86PrepareHook.installed &&
+        !WCRX86HookUninstall(&gX86PrepareHook, error)) {
+        return NO;
+    }
+    if (gX86FilterHook.installed &&
+        !WCRX86HookUninstall(&gX86FilterHook, error)) {
+        return NO;
+    }
+    gEntry = nullptr;
+    gPrepareEntry = nullptr;
+    gTrampoline = nullptr;
+    gPrepareTrampoline = nullptr;
+    gStringAssign = nullptr;
+    return YES;
+#else
     if (!gInstalled.load()) return YES;
     if (gPrepareEntry &&
         !WCRPatchCodeBytes(gPrepareEntry, gPrepareSaved, sizeof(gPrepareSaved), error)) {
@@ -1139,6 +1226,7 @@ BOOL WCRMessageBlockUninstall(NSError **error) {
     gWCRMessageBlockPrepareTrampoline = nullptr;
     gStringAssign = nullptr;
     return YES;
+#endif
 }
 
 BOOL WCRMessageBlockIsInstalled(void) {

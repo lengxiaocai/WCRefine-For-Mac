@@ -1,6 +1,7 @@
 #import "WCRMultiSelectLimit.h"
 
 #import "WCRCodePatch.h"
+#import "WCRX86Hook.h"
 
 #import <atomic>
 #import <cstring>
@@ -8,6 +9,7 @@
 
 namespace {
 
+#if defined(__arm64__)
 // movz w8, #100 / movz w8, #9999。9999 = 0x270F，编码 0x52800000 | (imm16 << 5) | 8。
 constexpr uint32_t kMovLimit100 = 0x52800C88u;
 constexpr uint32_t kMovLimit9999 = 0x5284E1E8u;
@@ -28,15 +30,23 @@ static_assert((0x14000000u | ((kReachBranch >> 5) & 0x7FFFFu)) == kReachBranchBy
 constexpr size_t kGatePatchIndex = 3;
 constexpr size_t kReachPatchIndex = 5;
 constexpr int kSiteCount = 8;
+#endif
 
 std::atomic_bool gInstalled(false);
 
+#if defined(__arm64__)
 struct SavedWord {
     uint8_t *address;
     uint32_t original;
 };
 
 SavedWord gSaved[kSiteCount];
+#endif
+#if defined(__x86_64__)
+constexpr size_t kMaxX86Saved = 32;
+WCRX86SavedPatch gSavedX86[kMaxX86Saved] = {};
+size_t gSavedX86Count = 0;
+#endif
 
 NSError *WCRMultiSelectError(NSString *message) {
     return [NSError errorWithDomain:@"WCRefineMac.MultiSelectLimit"
@@ -65,15 +75,26 @@ struct Site {
     const char *name;
 };
 
+#if defined(__arm64__)
 NSString *WCRHexBytes(const uint8_t *bytes, size_t length) {
     NSMutableString *text = [NSMutableString string];
     for (size_t i = 0; i < length; ++i) [text appendFormat:@"%02x", bytes[i]];
     return text;
 }
+#endif
 
 }  // namespace
 
 BOOL WCRMultiSelectLimitSupportsProfile(const WCRPatchProfile *profile) {
+#if defined(__x86_64__)
+    if (!profile || !profile->x86Patches) return NO;
+    for (uint32_t index = 0; index < profile->x86PatchCount; ++index) {
+        if (profile->x86Patches[index].feature == WCRX86PatchFeatureMultiSelect) {
+            return YES;
+        }
+    }
+    return NO;
+#else
     return profile &&
            profile->multiSelectControllerAddress != 0 &&
            profile->multiSelectTipAddress != 0 &&
@@ -83,6 +104,7 @@ BOOL WCRMultiSelectLimitSupportsProfile(const WCRPatchProfile *profile) {
            profile->multiSelectRangeGateAddress != 0 &&
            profile->multiSelectOverflowGateAddress != 0 &&
            profile->multiSelectReachGateAddress != 0;
+#endif
 }
 
 BOOL WCRMultiSelectLimitInstall(const WCRPatchProfile *profile, NSError **error) {
@@ -98,6 +120,14 @@ BOOL WCRMultiSelectLimitInstall(const WCRPatchProfile *profile, NSError **error)
         return NO;
     }
 
+#if defined(__x86_64__)
+    if (!WCRX86ApplyFeaturePatches(slide, profile, WCRX86PatchFeatureMultiSelect,
+                                   gSavedX86, kMaxX86Saved, &gSavedX86Count, error)) {
+        return NO;
+    }
+    gInstalled.store(true);
+    return YES;
+#else
     const Site sites[kSiteCount] = {
         {profile->multiSelectControllerAddress, profile->multiSelectControllerWindow,
          4, 0, kMovLimit100, kMovLimit9999, "多选上限"},
@@ -177,9 +207,16 @@ BOOL WCRMultiSelectLimitInstall(const WCRPatchProfile *profile, NSError **error)
     for (int i = 0; i < kSiteCount; ++i) gSaved[i] = applied[i];
     gInstalled.store(true);
     return YES;
+#endif
 }
 
 BOOL WCRMultiSelectLimitUninstall(NSError **error) {
+#if defined(__x86_64__)
+    gInstalled.store(false);
+    if (!WCRX86RestorePatches(gSavedX86, gSavedX86Count, error)) return NO;
+    gSavedX86Count = 0;
+    return YES;
+#else
     if (!gInstalled.load()) return YES;
     for (const SavedWord &site : gSaved) {
         NSError *patchError = nil;
@@ -190,6 +227,7 @@ BOOL WCRMultiSelectLimitUninstall(NSError **error) {
     }
     gInstalled.store(false);
     return YES;
+#endif
 }
 
 BOOL WCRMultiSelectLimitIsInstalled(void) {

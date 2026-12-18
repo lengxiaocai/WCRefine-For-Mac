@@ -2376,6 +2376,7 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     self.templateItem.enabled = tipEnabled && supportsTip && enabled;
     const WCRPatchProfile *notifyProfile = WCRCurrentProcessProfile(nil);
     BOOL notifyAvailable = enabled && WCRRecallNotifySupportsProfile(notifyProfile);
+    BOOL originalForward = WCRRecallNotifySupportsOriginalForward(notifyProfile);
     self.recallNotifyItem.state = WCRRecallNotifyMasterEnabled() ? NSControlStateValueOn : NSControlStateValueOff;
     self.recallNotifyItem.enabled = notifyAvailable;
     // 子项在总开关关闭时仍可勾，方便先选好去向。真正发送还要总开关打开。
@@ -2383,15 +2384,16 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     self.recallNotifyTargetItem.title = [NSString stringWithFormat:@"接收会话：%@",
         WCRRecallNotifyTargetLabel()];
     NSString *targetSession = WCRRecallNotifyTargetSession();
-    self.recallNotifyTargetItem.toolTip = targetSession.length
-        ? [NSString stringWithFormat:@"接收会话：%@\n文字直发；其他类型调用微信官方转发。", targetSession]
-        : @"接收会话：自己\n文字直发；其他类型调用微信官方转发。";
+    self.recallNotifyTargetItem.toolTip = [NSString stringWithFormat:@"接收会话为%@。\n%@",
+        targetSession.length ? targetSession : @"自己",
+        originalForward ? @"文字直接发送，其他支持的类型调用微信转发。" : @"当前版本仅发送文字通知。"];
     self.recallNotifyTargetItem.enabled = YES;
     self.recallNotifySessionItem.state = WCRRecallNotifySessionEnabled() ? NSControlStateValueOn : NSControlStateValueOff;
     self.recallNotifyForwardItem.state = WCRRecallNotifyForwardSelfEnabled() ? NSControlStateValueOn : NSControlStateValueOff;
     self.recallNotifySelfItem.enabled = notifyAvailable;
     self.recallNotifySessionItem.enabled = notifyAvailable;
     self.recallNotifyForwardItem.enabled = notifyAvailable;
+    self.recallNotifyForwardItem.title = originalForward ? @"转发原消息给自己" : @"仅转发文字原文给自己";
     self.recallNotifyTemplateItem.enabled = notifyAvailable;
     self.recallNotifyContactsItem.state = WCRContactNameNotifyEnabled()
         ? NSControlStateValueOn : NSControlStateValueOff;
@@ -2804,9 +2806,10 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     NSAlert *alert = [[NSAlert alloc] init];
     alert.alertStyle = NSAlertStyleInformational;
     alert.messageText = @"选择接收会话";
-    alert.informativeText =
-        @"输入 wxid 或数字@chatroom。留空恢复“通知给自己”。\n"
-        @"文字撤回直接发文字通知；其他支持的类型调用微信官方转发到该会话。";
+    alert.informativeText = [NSString stringWithFormat:@"输入 wxid 或数字@chatroom。留空恢复“通知给自己”。\n%@",
+        WCRRecallNotifySupportsOriginalForward(WCRCurrentProcessProfile(nil))
+            ? @"文字撤回直接发送文字通知，其他支持的类型调用微信转发。"
+            : @"当前版本仅发送文字通知。"];
     [alert addButtonWithTitle:@"保存"];
     [alert addButtonWithTitle:@"取消"];
 
@@ -3117,6 +3120,10 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
             [self showFailureTitle:@"无法开启多选突破" error:error];
         } else if (!enable) {
             [self setMultiSelectLimitEnabled:YES];
+            if (![self syncMultiSelectLimit:nil]) {
+                [self setMultiSelectLimitEnabled:NO];
+                [self syncMultiSelectLimit:nil];
+            }
             [self showFailureTitle:@"无法关闭多选突破" error:error];
         }
     }
@@ -3138,6 +3145,10 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
             [self showFailureTitle:@"无法开启转发突破上限" error:error];
         } else if (!enable) {
             [self setForwardLimitEnabled:YES];
+            if (![self syncForwardLimit:nil]) {
+                [self setForwardLimitEnabled:NO];
+                [self syncForwardLimit:nil];
+            }
             [self showFailureTitle:@"无法关闭转发突破上限" error:error];
         }
     }
@@ -3159,6 +3170,10 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
             [self showFailureTitle:@"无法开启自动勾选合并" error:error];
         } else if (!enable) {
             [self setAutoMergeEnabled:YES];
+            if (![self syncAutoMerge:nil]) {
+                [self setAutoMergeEnabled:NO];
+                [self syncAutoMerge:nil];
+            }
             [self showFailureTitle:@"无法关闭自动勾选合并" error:error];
         }
     }
@@ -3201,6 +3216,10 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
             [self showFailureTitle:@"无法开启禁用消息折叠" error:error];
         } else if (!enable) {
             [self setMessageNoFoldEnabled:YES];
+            if (![self syncMessageFold:nil]) {
+                [self setMessageNoFoldEnabled:NO];
+                [self syncMessageFold:nil];
+            }
             [self showFailureTitle:@"无法关闭禁用消息折叠" error:error];
         }
     }
@@ -3244,6 +3263,10 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
         } else if (!enable) {
             [self setMessageBlockEnabled:YES];
             [self syncMessageBlock:nil];
+            if (!WCRMessageBlockIsInstalled()) {
+                [self setMessageBlockEnabled:NO];
+                [self syncMessageBlock:nil];
+            }
             [self showFailureTitle:@"无法关闭消息屏蔽" error:error];
         }
     }

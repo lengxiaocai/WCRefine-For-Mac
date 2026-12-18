@@ -1,5 +1,6 @@
 #import "WCROriginalID.h"
 #import "WCRGroupName.h"
+#import "WCRLibcppString.h"
 
 #import <Foundation/Foundation.h>
 #import <mach/mach.h>
@@ -71,30 +72,15 @@ bool IsAddressRangeReadable(const void *address, size_t length) {
     return true;
 }
 
-// libc++ std::string 读取（短串内联 / 长串指针），与 WCRMessageCapture 同约定：
-// 第 24 字节最高位是 long 标志，短串低 7 位是长度。
 bool ReadLibcppStringAt(const void *object, std::string &out) {
     const auto *bytes = reinterpret_cast<const uint8_t *>(object);
     if (!IsAddressRangeReadable(bytes, 24)) return false;
-
-    const int8_t flag = static_cast<int8_t>(bytes[23]);
-    if (flag >= 0) {
-        size_t length = static_cast<uint8_t>(flag) & 0x7F;
-        if (length == 0 || length > 22) return false;
-        out.assign(reinterpret_cast<const char *>(bytes), length);
-        return true;
-    }
-
-    const char *data = nullptr;
-    uint64_t rawLength = 0;
-    memcpy(&data, bytes, sizeof(data));
-    memcpy(&rawLength, bytes + 8, sizeof(rawLength));
-    size_t length = static_cast<size_t>(rawLength & 0x7FFFFFFFFFFFFFFFULL);
-    if (!data || length == 0 || length > kMaxValueBytes ||
-        !IsAddressRangeReadable(data, length)) {
+    WCRLibcppStringView view = WCRInspectLibcppString(bytes);
+    if (!view.valid || !view.data || view.length == 0 || view.length > kMaxValueBytes) {
         return false;
     }
-    out.assign(data, length);
+    if (!IsAddressRangeReadable(view.data, view.length)) return false;
+    out.assign(view.data, view.length);
     return true;
 }
 

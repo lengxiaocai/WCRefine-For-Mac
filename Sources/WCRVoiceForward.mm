@@ -1,6 +1,7 @@
 #import "WCRVoiceForward.h"
 
 #import "WCRCodePatch.h"
+#import "WCRX86Hook.h"
 
 #import <Foundation/Foundation.h>
 
@@ -19,15 +20,22 @@ namespace {
 constexpr uint32_t kVoiceWireType = 34;
 constexpr size_t kTypeOffset = 8;
 constexpr size_t kEntryBytes = 16;
+#if defined(__arm64__)
 constexpr size_t kTrampolineBytes = 32;
+#endif
 
 using VoiceMenuGateFn = uint32_t (*)(void *message);
 
 std::atomic_bool gInstalled(false);
+#if defined(__arm64__)
 std::atomic<VoiceMenuGateFn> gOriginal{nullptr};
+#endif
 uint8_t gSavedEntry[kEntryBytes];
 uint8_t *gEntry = nullptr;
 void *gTrampoline = nullptr;
+#if defined(__x86_64__)
+WCRX86Hook gX86Hook = {};
+#endif
 
 NSError *WCRVoiceForwardError(NSString *message) {
     return [NSError errorWithDomain:@"WCRefineMac.VoiceForward"
@@ -41,7 +49,11 @@ uint32_t WCRVoiceMenuGate(void *message) {
         memcpy(&type, static_cast<const uint8_t *>(message) + kTypeOffset, sizeof(type));
         if (type == kVoiceWireType) return 1;
     }
+#if defined(__x86_64__)
+    auto original = gX86Hook.original<VoiceMenuGateFn>();
+#else
     VoiceMenuGateFn original = gOriginal.load(std::memory_order_acquire);
+#endif
     if (!original) return 0;
     return original(message);
 }
@@ -98,6 +110,17 @@ BOOL WCRVoiceForwardInstall(const WCRPatchProfile *profile, NSError **error) {
         return NO;
     }
 
+#if defined(__x86_64__)
+    if (!WCRX86HookInstall(&gX86Hook, entry, expected, sizeof(expected), 6,
+                           reinterpret_cast<void *>(&WCRVoiceMenuGate), error)) {
+        return NO;
+    }
+    memcpy(gSavedEntry, current, sizeof(current));
+    gEntry = entry;
+    gTrampoline = gX86Hook.trampoline;
+    gInstalled.store(true);
+    return YES;
+#else
     void *trampoline = mmap(nullptr, kTrampolineBytes, PROT_READ | PROT_WRITE,
                             MAP_ANON | MAP_PRIVATE, -1, 0);
     if (trampoline == MAP_FAILED) {
@@ -138,10 +161,17 @@ BOOL WCRVoiceForwardInstall(const WCRPatchProfile *profile, NSError **error) {
     gEntry = entry;
     gInstalled.store(true);
     return YES;
+#endif
 }
 
 BOOL WCRVoiceForwardUninstall(NSError **error) {
     if (!gInstalled.load()) return YES;
+#if defined(__x86_64__)
+    if (!WCRX86HookUninstall(&gX86Hook, error)) return NO;
+    gEntry = nullptr;
+    gInstalled.store(false);
+    return YES;
+#else
     NSError *patchError = nil;
     if (gEntry && !WCRPatchCodeBytes(gEntry, gSavedEntry, sizeof(gSavedEntry), &patchError)) {
         if (error) *error = patchError;
@@ -156,6 +186,7 @@ BOOL WCRVoiceForwardUninstall(NSError **error) {
     gEntry = nullptr;
     gInstalled.store(false);
     return YES;
+#endif
 }
 
 BOOL WCRVoiceForwardIsInstalled(void) {

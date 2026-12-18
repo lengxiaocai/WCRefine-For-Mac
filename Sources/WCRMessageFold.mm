@@ -1,6 +1,7 @@
 #import "WCRMessageFold.h"
 
 #import "WCRCodePatch.h"
+#import "WCRX86Hook.h"
 
 #import <atomic>
 #import <cstring>
@@ -8,6 +9,7 @@
 
 namespace {
 
+#if defined(__arm64__)
 // 老构建 0x59b350 的 b.ge：字数达到 8 时跳去截成前 7 个字并接上「…更多」。
 // 改成 nop 后落到旁边的 mov x21, #-1，按全文排版。
 // 270604 改成 csetm x21,lt + b.lt：还要先把 csetm 改成 mov x21, #-1，
@@ -19,9 +21,11 @@ constexpr uint32_t kFoldMovMinusOne = 0x92800000u;
 constexpr size_t kPatchIndex = 1;
 constexpr size_t kWindowCount = 6;
 constexpr size_t kMaxSavedWords = 2;
+#endif
 
 std::atomic_bool gInstalled(false);
 
+#if defined(__arm64__)
 struct SavedWord {
     uint8_t *address;
     uint32_t original;
@@ -29,6 +33,11 @@ struct SavedWord {
 
 SavedWord gSaved[kMaxSavedWords];
 size_t gSavedCount = 0;
+#endif
+#if defined(__x86_64__)
+WCRX86SavedPatch gSavedX86[4] = {};
+size_t gSavedX86Count = 0;
+#endif
 
 NSError *WCRMessageFoldError(NSString *message) {
     return [NSError errorWithDomain:@"WCRefineMac.MessageFold"
@@ -47,16 +56,28 @@ bool WCRFindWeChatSlide(uintptr_t *slide) {
     return false;
 }
 
+#if defined(__arm64__)
 NSString *WCRHexBytes(const uint8_t *bytes, size_t length) {
     NSMutableString *text = [NSMutableString string];
     for (size_t i = 0; i < length; ++i) [text appendFormat:@"%02x", bytes[i]];
     return text;
 }
+#endif
 
 }  // namespace
 
 BOOL WCRMessageFoldSupportsProfile(const WCRPatchProfile *profile) {
+#if defined(__x86_64__)
+    if (!profile || !profile->x86Patches) return NO;
+    for (uint32_t index = 0; index < profile->x86PatchCount; ++index) {
+        if (profile->x86Patches[index].feature == WCRX86PatchFeatureMessageFold) {
+            return YES;
+        }
+    }
+    return NO;
+#else
     return profile && profile->messageFoldGateAddress != 0;
+#endif
 }
 
 BOOL WCRMessageFoldInstall(const WCRPatchProfile *profile, NSError **error) {
@@ -72,6 +93,14 @@ BOOL WCRMessageFoldInstall(const WCRPatchProfile *profile, NSError **error) {
         return NO;
     }
 
+#if defined(__x86_64__)
+    if (!WCRX86ApplyFeaturePatches(slide, profile, WCRX86PatchFeatureMessageFold,
+                                   gSavedX86, 4, &gSavedX86Count, error)) {
+        return NO;
+    }
+    gInstalled.store(true);
+    return YES;
+#else
     uint8_t *entry = reinterpret_cast<uint8_t *>(slide + profile->messageFoldGateAddress);
     const size_t length = kWindowCount * sizeof(uint32_t);
     const uint32_t *window = profile->messageFoldGateWindow;
@@ -125,9 +154,16 @@ BOOL WCRMessageFoldInstall(const WCRPatchProfile *profile, NSError **error) {
     }
     gInstalled.store(true);
     return YES;
+#endif
 }
 
 BOOL WCRMessageFoldUninstall(NSError **error) {
+#if defined(__x86_64__)
+    gInstalled.store(false);
+    if (!WCRX86RestorePatches(gSavedX86, gSavedX86Count, error)) return NO;
+    gSavedX86Count = 0;
+    return YES;
+#else
     if (!gInstalled.load()) return YES;
     for (size_t index = gSavedCount; index > 0; --index) {
         SavedWord &saved = gSaved[index - 1];
@@ -141,6 +177,7 @@ BOOL WCRMessageFoldUninstall(NSError **error) {
     gSavedCount = 0;
     gInstalled.store(false);
     return YES;
+#endif
 }
 
 BOOL WCRMessageFoldIsInstalled(void) {
