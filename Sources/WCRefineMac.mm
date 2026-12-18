@@ -1013,7 +1013,13 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     BOOL captureNeeded = groupLeaveActive || tipNeedsCapture || originalIDNeedsCapture ||
                          notifyNeedsCapture;
     BOOL captureReady = YES;
-    if ((captureNeeded || receiveRequested) && !WCRMessageCaptureIsInstalled()) {
+    if (!captureNeeded && !receiveRequested) {
+        NSError *uninstallError = nil;
+        if (!WCRMessageCaptureUninstall(&uninstallError)) {
+            if (error) *error = uninstallError;
+            captureReady = NO;
+        }
+    } else if (!WCRMessageCaptureIsInstalled()) {
         if (!profile) {
             if (error) *error = profileError;
             captureReady = NO;
