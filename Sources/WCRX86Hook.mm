@@ -124,32 +124,42 @@ BOOL WCRX86HookInstall(WCRX86Hook *hook,
         return NO;
     }
 
+    void *previous = hook->trampoline.load(std::memory_order_acquire);
+    if (previous && (hook->entry != entry || hook->callback != hookFunction || hook->length != length ||
+                     memcmp(hook->saved, expected, length) != 0)) {
+        if (error) *error = WCRHookError(@"已保存的 x86_64 入口信息不匹配");
+        return NO;
+    }
     const size_t pageSize = static_cast<size_t>(getpagesize());
     const size_t trampolineSize = pageSize;
-    void *trampoline = mmap(nullptr, trampolineSize, PROT_READ | PROT_WRITE,
-                            MAP_PRIVATE | MAP_ANON, -1, 0);
-    if (trampoline == MAP_FAILED) {
-        if (error) *error = WCRHookError(@"无法分配 x86_64 跳板");
-        return NO;
+    void *trampoline = previous;
+    if (!trampoline) {
+        trampoline = mmap(nullptr, trampolineSize, PROT_READ | PROT_WRITE,
+                          MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (trampoline == MAP_FAILED) {
+            if (error) *error = WCRHookError(@"无法分配 x86_64 跳板");
+            return NO;
+        }
+        uint8_t *trampolineBytes = static_cast<uint8_t *>(trampoline);
+        memcpy(trampolineBytes, entry, length);
+        PutAbsoluteJump(trampolineBytes + length,
+                        reinterpret_cast<uint64_t>(static_cast<uint8_t *>(entry) + length));
+        sys_icache_invalidate(trampolineBytes, length + kTrampolineJumpBytes);
+        if (mprotect(trampoline, trampolineSize, PROT_READ | PROT_EXEC) != 0) {
+            munmap(trampoline, trampolineSize);
+            if (error) *error = WCRHookError(@"无法设置 x86_64 跳板权限");
+            return NO;
+        }
     }
 
-    uint8_t *trampolineBytes = static_cast<uint8_t *>(trampoline);
-    memcpy(trampolineBytes, entry, length);
-    PutAbsoluteJump(trampolineBytes + length,
-                    reinterpret_cast<uint64_t>(static_cast<uint8_t *>(entry) + length));
-    sys_icache_invalidate(trampolineBytes, length + kTrampolineJumpBytes);
-    if (mprotect(trampoline, trampolineSize, PROT_READ | PROT_EXEC) != 0) {
-        munmap(trampoline, trampolineSize);
-        if (error) *error = WCRHookError(@"无法设置 x86_64 跳板权限");
-        return NO;
-    }
-
-    void *island = nullptr;
+    void *island = hook->island;
     uintptr_t jumpTarget = reinterpret_cast<uintptr_t>(hookFunction);
-    if (!Rel32InRange(reinterpret_cast<uintptr_t>(entry) + 5, jumpTarget)) {
+    if (island) {
+        jumpTarget = reinterpret_cast<uintptr_t>(island);
+    } else if (!Rel32InRange(reinterpret_cast<uintptr_t>(entry) + 5, jumpTarget)) {
         island = AllocateNearbyPage(reinterpret_cast<uintptr_t>(entry), pageSize);
         if (!island) {
-            munmap(trampoline, trampolineSize);
+            if (!previous) munmap(trampoline, trampolineSize);
             if (error) *error = WCRHookError(@"无法在入口附近分配跳转岛");
             return NO;
         }
@@ -158,7 +168,7 @@ BOOL WCRX86HookInstall(WCRX86Hook *hook,
         sys_icache_invalidate(islandBytes, kTrampolineJumpBytes);
         if (mprotect(island, pageSize, PROT_READ | PROT_EXEC) != 0) {
             munmap(island, pageSize);
-            munmap(trampoline, trampolineSize);
+            if (!previous) munmap(trampoline, trampolineSize);
             if (error) *error = WCRHookError(@"无法设置跳转岛权限");
             return NO;
         }
@@ -172,21 +182,19 @@ BOOL WCRX86HookInstall(WCRX86Hook *hook,
     Put32(patch, 1, static_cast<uint32_t>(static_cast<int32_t>(delta)));
     for (size_t index = 5; index < length; ++index) patch[index] = 0x90;
 
-    uint8_t saved[kMaxHookBytes] = {};
-    memcpy(saved, entry, length);
-    memset(hook, 0, sizeof(*hook));
-    hook->entry = static_cast<uint8_t *>(entry);
-    memcpy(hook->saved, saved, length);
-    hook->length = length;
-    hook->trampoline = trampoline;
-    hook->island = island;
+    hook->trampoline.store(trampoline, std::memory_order_release);
     if (!WCRPatchCodeBytes(entry, patch, length, error)) {
-        memset(hook, 0, sizeof(*hook));
-        if (island) munmap(island, pageSize);
-        munmap(trampoline, trampolineSize);
+        hook->trampoline.store(previous, std::memory_order_release);
+        if (island && island != hook->island) munmap(island, pageSize);
+        if (!previous) munmap(trampoline, trampolineSize);
         return NO;
     }
 
+    hook->entry = static_cast<uint8_t *>(entry);
+    memcpy(hook->saved, expected, length);
+    hook->length = length;
+    hook->island = island;
+    hook->callback = hookFunction;
     hook->installed = YES;
     return YES;
 }
@@ -215,7 +223,13 @@ BOOL WCRX86ApplyFeaturePatches(uintptr_t slide,
         if (error) *error = WCRHookError(@"x86_64 补丁参数不完整");
         return NO;
     }
+    if (*savedCount > capacity) {
+        if (error) *error = WCRHookError(@"x86_64 补丁恢复记录数异常");
+        return NO;
+    }
+    if (*savedCount && !WCRX86RestorePatches(saved, *savedCount, error)) return NO;
     *savedCount = 0;
+    size_t needed = 0;
     for (uint32_t index = 0; index < profile->x86PatchCount; ++index) {
         const WCRX86Patch &patch = profile->x86Patches[index];
         if (patch.feature != feature) continue;
@@ -223,8 +237,6 @@ BOOL WCRX86ApplyFeaturePatches(uintptr_t slide,
             patch.length > sizeof(patch.expected) ||
             patch.length > sizeof(saved[0].original)) {
             if (error) *error = WCRHookError(@"x86_64 补丁描述非法");
-            WCRX86RestorePatches(saved, *savedCount, nullptr);
-            *savedCount = 0;
             return NO;
         }
         uint8_t *address = reinterpret_cast<uint8_t *>(slide + patch.address);
@@ -237,21 +249,36 @@ BOOL WCRX86ApplyFeaturePatches(uintptr_t slide,
                     @"x86_64 补丁 0x%llX 入口字节不匹配",
                     (unsigned long long)patch.address]);
             }
-            WCRX86RestorePatches(saved, *savedCount, nullptr);
-            *savedCount = 0;
             return NO;
         }
-        if (*savedCount >= capacity) {
+        if (++needed > capacity) {
             if (error) *error = WCRHookError(@"x86_64 补丁保存槽位不足");
-            WCRX86RestorePatches(saved, *savedCount, nullptr);
-            *savedCount = 0;
             return NO;
         }
+    }
+    if (!needed) {
+        if (error) *error = WCRHookError(@"当前微信构建没有可应用的 x86_64 补丁");
+        return NO;
+    }
+    for (uint32_t index = 0; index < profile->x86PatchCount; ++index) {
+        const WCRX86Patch &patch = profile->x86Patches[index];
+        if (patch.feature != feature) continue;
+        uint8_t *address = reinterpret_cast<uint8_t *>(slide + patch.address);
+        if (memcmp(address, patch.replacement, patch.length) == 0) continue;
         NSError *patchError = nil;
-        if (!WCRPatchCodeBytes(address, patch.replacement, patch.length, &patchError)) {
-            if (error) *error = patchError;
-            WCRX86RestorePatches(saved, *savedCount, nullptr);
-            *savedCount = 0;
+        if (*savedCount >= capacity || memcmp(address, patch.expected, patch.length) != 0 ||
+            !WCRPatchCodeBytes(address, patch.replacement, patch.length, &patchError)) {
+            NSError *restoreError = nil;
+            if (WCRX86RestorePatches(saved, *savedCount, &restoreError)) {
+                *savedCount = 0;
+            } else {
+                size_t remaining = 0;
+                for (size_t slot = 0; slot < *savedCount; ++slot) {
+                    if (saved[slot].address) saved[remaining++] = saved[slot];
+                }
+                *savedCount = remaining;
+            }
+            if (error) *error = restoreError ?: patchError ?: WCRHookError(@"x86_64 补丁写入前状态已变化");
             return NO;
         }
         WCRX86SavedPatch &slot = saved[*savedCount];
@@ -261,23 +288,29 @@ BOOL WCRX86ApplyFeaturePatches(uintptr_t slide,
         slot.length = patch.length;
         *savedCount += 1;
     }
-    if (*savedCount == 0) {
-        if (error) *error = WCRHookError(@"当前微信构建尚未登记对应的 x86_64 补丁");
-        return NO;
-    }
-    return YES;
+    return *savedCount != 0;
 }
 
 BOOL WCRX86RestorePatches(WCRX86SavedPatch *saved,
                           size_t savedCount,
                           NSError **error) {
-    if (!saved || savedCount == 0) return YES;
+    if (savedCount == 0) return YES;
+    if (!saved) {
+        if (error) *error = WCRHookError(@"缺少 x86_64 补丁恢复记录");
+        return NO;
+    }
+    NSError *failure = nil;
     for (size_t index = savedCount; index > 0; --index) {
         WCRX86SavedPatch &patch = saved[index - 1];
         if (!patch.address || patch.length == 0) continue;
-        if (!WCRPatchCodeBytes(patch.address, patch.original, patch.length, error)) {
-            return NO;
+        NSError *restoreError = nil;
+        if (patch.length > sizeof(patch.original) ||
+            !WCRPatchCodeBytes(patch.address, patch.original, patch.length, &restoreError)) {
+            if (!failure) failure = restoreError ?: WCRHookError(@"部分 x86_64 补丁尚未恢复");
+            continue;
         }
+        patch = {};
     }
-    return YES;
+    if (failure && error) *error = failure;
+    return failure == nil;
 }

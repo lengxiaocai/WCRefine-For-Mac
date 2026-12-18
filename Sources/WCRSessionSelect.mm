@@ -34,11 +34,11 @@ uint8_t *gEntry = nullptr;
 #if defined(__x86_64__)
 using SessionSelectFn = void (*)(void *, void *);
 WCRX86Hook gX86Hook = {};
-SessionSelectFn gOriginalSessionSelect = nullptr;
 
 void WCRSessionSelectHook(void *view, void *username) {
     WCROriginalIDNoteSelectedUsername(username);
-    if (gOriginalSessionSelect) gOriginalSessionSelect(view, username);
+    auto original = gX86Hook.original<SessionSelectFn>();
+    if (original) original(view, username);
 }
 #endif
 #if defined(__arm64__)
@@ -245,7 +245,6 @@ BOOL WCRSessionSelectInstall(const WCRPatchProfile *profile, NSError **error) {
                            reinterpret_cast<void *>(&WCRSessionSelectHook), error)) {
         return NO;
     }
-    gOriginalSessionSelect = reinterpret_cast<SessionSelectFn>(gX86Hook.trampoline);
     gEntry = entry;
     gInstalled.store(true);
     return YES;

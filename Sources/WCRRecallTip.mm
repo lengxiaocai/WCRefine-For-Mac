@@ -57,8 +57,9 @@ static uint8_t gSavedEntry[kEntryBytes] = {};
 static void *gTrampoline = nullptr;
 #if defined(__x86_64__)
 static WCRX86Hook gX86Hook = {};
-#endif
+#else
 static ParseRevokeXMLFn gOriginalParseRevokeXML = nullptr;
+#endif
 static WCRPatchProfile gProfile = {};
 static std::mutex gSeenMutex;
 static std::set<std::string> gSeenEvents;
@@ -878,8 +879,13 @@ bool PublishRecoveredTip(void *message,
 }
 
 bool HookedParseRevokeXML(void *message, std::string *xml, void *flag) {
-    if (!gOriginalParseRevokeXML) return false;
-    if (!gInstalled.load()) return gOriginalParseRevokeXML(message, xml, flag);
+#if defined(__x86_64__)
+    auto original = gX86Hook.original<ParseRevokeXMLFn>();
+#else
+    auto original = gOriginalParseRevokeXML;
+#endif
+    if (!original) return false;
+    if (!gInstalled.load()) return original(message, xml, flag);
 
     BuiltTip built;
     bool presetRevoke = false;
@@ -900,7 +906,7 @@ bool HookedParseRevokeXML(void *message, std::string *xml, void *flag) {
         }
     }
 
-    bool result = gOriginalParseRevokeXML(message, xml, flag);
+    bool result = original(message, xml, flag);
     if (!message || !xml) return result;
     // 没有 revoketime 时，二次解析若丢掉 <replacemsg>，解析器返回 0。
     // 调用方接着会走 FormatLinkInfo，把灰字清掉。这里先把纯文本提示补回去。
@@ -1047,7 +1053,6 @@ BOOL WCRRecallTipInstall(const WCRPatchProfile *profile, NSError **error) {
     memcpy(gSavedEntry, entry, kEntryBytes);
     gEntryAddress = entry;
     gTrampoline = gX86Hook.trampoline;
-    gOriginalParseRevokeXML = reinterpret_cast<ParseRevokeXMLFn>(gX86Hook.trampoline);
     gProfile = *profile;
     gInstalled.store(true);
     WCRTipDebug("tip install: done\n");

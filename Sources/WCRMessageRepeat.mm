@@ -320,6 +320,59 @@ static const RepeatSites kRepeatSites[] = {
         0x237810,
         0xa23a4b0,
     },
+#else
+    {
+        // 270691（4.2.1.99）：菜单 0xc6ace4，添加项 0xc6a6e4，标题 0x65ea82c。
+        // operator new 0x680ab90，1 参 operator delete 0x680b07c。
+        // 菜单样式是添加项从 *0x882a2a0 拷出的 0x100 字节对象 0x8d89240（BSS）。
+        // 动作表地址点 0x8a3d978（表头 0x8a3d968）：+0x10 clone 0x53d0be4
+        // （分配 0x20 字节、回写动作表指针并复制负载），+0x30 invoke 0x53d0c54。
+        "270691",
+        0xc6ace4,
+        0xc6a6e4,
+        0x65ea82c,
+        0x8a3d978,
+        0x53d0be4,
+        0x53d0c54,
+        0x680ab90,
+        0x680b07c,
+        0x659392c,
+        0x4268730,
+        0x4269b88,
+        0x164c2c8,
+        0x16be068,
+        0x8d89240,
+        0xc6b4c4,
+        0xc6b9e8,
+        0x1f4544,
+        0x898c408,
+    },
+    {
+        // 270692（4.2.1.100）：菜单 0xc6ace4，添加项 0xc6a6e4，标题 0x65e9f7c。
+        // operator new 0x680a288，1 参 operator delete 0x680a774。
+        // 菜单样式与动作表随数据区整体低 0x4000：样式 0x8d85240，
+        // 动作表点 0x8a39978（+0x10 clone 0x53d0f64，+0x30 invoke 0x53d0fd4）。
+        // 复制/析构/收件人/转发与撤回通知同批入口，转发 +0x48 仍读目标 +0x47。
+        "270692",
+        0xc6ace4,
+        0xc6a6e4,
+        0x65e9f7c,
+        0x8a39978,
+        0x53d0f64,
+        0x53d0fd4,
+        0x680a288,
+        0x680a774,
+        0x659307c,
+        0x4268ab0,
+        0x4269f08,
+        0x164c648,
+        0x16be3e8,
+        0x8d85240,
+        0xc6b4c4,
+        0xc6b9e8,
+        0x1f4544,
+        0x8988408,
+    },
 #endif
 };
 
@@ -327,7 +380,8 @@ static const RepeatSites *gSites = nullptr;
 
 #if defined(__arm64__)
 static bool Is421Build(const char *build) {
-    return build && (strcmp(build, "270604") == 0 || strcmp(build, "270690") == 0);
+    return build && (strcmp(build, "270604") == 0 || strcmp(build, "270690") == 0 ||
+                     strcmp(build, "270691") == 0 || strcmp(build, "270692") == 0);
 }
 #endif
 
@@ -390,7 +444,6 @@ static uint8_t gSavedPrologue[16];
 #if defined(__x86_64__)
 static WCRX86Hook gX86BuilderHook = {};
 using BuildMenuX86Fn = void (*)(void *menuObject, void *menu, uintptr_t fillNames);
-static BuildMenuX86Fn gOriginalBuildMenu = nullptr;
 #endif
 static void *gCallableVtable = nullptr;
 static void *gTargetMalloc = nullptr;
@@ -1020,7 +1073,9 @@ static std::vector<std::string> CollectMessagePathCandidates(const uint8_t *sour
         0xD0, 0x108, 0x120, 0x140, 0x158, 0x170, 0x188, 0x1A0, 0x1B8,
         0x1E0, 0x1F8, 0x248, 0x260, 0x278, 0x290, 0x2A8, 0x2C0, 0x2E0, 0x2F8
     };
-    const bool is270690 = gSites && strcmp(gSites->build, "270690") == 0;
+    const bool is270690 = gSites && (strcmp(gSites->build, "270690") == 0 ||
+                                     strcmp(gSites->build, "270691") == 0 ||
+                                     strcmp(gSites->build, "270692") == 0);
     const size_t *offsets = is270690 ? kCandidateOffsets270690 : kCandidateOffsetsPre270690;
     const size_t countOffsets = is270690
         ? (sizeof(kCandidateOffsets270690) / sizeof(kCandidateOffsets270690[0]))
@@ -1049,13 +1104,13 @@ static bool ReadStrictLibcppStringAt(const void *base, size_t offset, size_t max
         uint64_t rawCap = 0;
 #if defined(__x86_64__)
         memcpy(&rawCap, raw, sizeof(rawCap));
-        uint64_t cap = rawCap >> 1;
+        uint64_t cap = rawCap & ~uint64_t{1};
 #else
         memcpy(&rawCap, raw + 16, sizeof(rawCap));
         uint64_t cap = rawCap & 0x7FFFFFFFFFFFFFFFULL;
 #endif
         if (!PlausiblePointer(reinterpret_cast<uintptr_t>(view.data))) return false;
-        if (length == 0 || length > maxLength || cap < length || cap > 16 * 1024 * 1024) {
+        if (length == 0 || length > maxLength || cap <= length || cap > 16 * 1024 * 1024) {
             return false;
         }
     } else {
@@ -1151,10 +1206,7 @@ static void ScanObjectForEmoticonStrings(const void *obj,
         if (extrasOut && value.size() <= 4096) {
             extrasOut->push_back(value);
             if (debugSummary) {
-                NSString *preview = [[NSString alloc] initWithBytes:value.data()
-                                                             length:std::min<size_t>(value.size(), 36)
-                                                           encoding:NSUTF8StringEncoding];
-                [debugSummary appendFormat:@" [%s+0x%zx '%@']", tag, off, preview ?: @"?"];
+                [debugSummary appendFormat:@" [%s+0x%zx len=%zu]", tag, off, value.size()];
             }
         }
     }
@@ -1174,7 +1226,9 @@ static void CollectEmoticonFields(void *menuObject,
         0x10, 0x28, 0x40, 0x78, 0xB8, 0xD0, 0x108, 0x120, 0x140, 0x158, 0x170, 0x188,
         0x1A0, 0x1B8, 0x1E0, 0x1F8, 0x248, 0x260, 0x278, 0x290, 0x2A8, 0x2C0, 0x2E0, 0x2F8
     };
-    const bool is270690 = gSites && strcmp(gSites->build, "270690") == 0;
+    const bool is270690 = gSites && (strcmp(gSites->build, "270690") == 0 ||
+                                     strcmp(gSites->build, "270691") == 0 ||
+                                     strcmp(gSites->build, "270692") == 0);
     const size_t *offsets = is270690 ? kOffsets270690 : kOffsetsPre270690;
     const size_t countOffsets = is270690
         ? (sizeof(kOffsets270690) / sizeof(kOffsets270690[0]))
@@ -1675,9 +1729,7 @@ extern "C" void WCRMessageRepeatBuilderHook(void *menuObject, void *menu, uintpt
 extern "C" void WCRMessageRepeatBuilderHookX86(void *menuObject, void *menu,
                                                 uintptr_t fillNames) {
     WCRMessageRepeatBuilderHook(menuObject, menu, fillNames);
-    BuildMenuX86Fn original = gOriginalBuildMenu
-        ? gOriginalBuildMenu
-        : reinterpret_cast<BuildMenuX86Fn>(gX86BuilderHook.trampoline);
+    auto original = gX86BuilderHook.original<BuildMenuX86Fn>();
     if (original) original(menuObject, menu, fillNames);
 }
 #endif
@@ -1965,7 +2017,6 @@ static BOOL EnsureMenuHookInstalled(const WCRPatchProfile *profile, NSError **er
         gSlide.store(0);
         return NO;
     }
-    gOriginalBuildMenu = reinterpret_cast<BuildMenuX86Fn>(gX86BuilderHook.trampoline);
     memcpy(gSavedPrologue, current, sizeof(current));
     gBuilderEntry = entry;
 #else
@@ -2036,7 +2087,6 @@ static BOOL UninstallMenuHookIfIdle(NSError **error) {
         !WCRX86HookUninstall(&gX86BuilderHook, error)) {
         return NO;
     }
-    gOriginalBuildMenu = nullptr;
 #else
     NSError *patchError = nil;
     if (gBuilderEntry &&

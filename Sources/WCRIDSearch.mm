@@ -881,7 +881,7 @@ std::shared_ptr<void> WCRSearchContactFtsHook(void *engine,
                                               uint32_t flag) {
     SearchContactFtsFn original = gOriginal.load(std::memory_order_acquire);
 #if defined(__x86_64__)
-    if (!original) original = reinterpret_cast<SearchContactFtsFn>(gX86Hook.trampoline);
+    if (!original) original = gX86Hook.original<SearchContactFtsFn>();
 #endif
     std::shared_ptr<void> result;
     if (!original) return result;
@@ -997,8 +997,7 @@ BOOL WCRIDSearchInstall(const WCRPatchProfile *profile, NSError **error) {
     }
 
     gEntry = entry;
-    gOriginal.store(reinterpret_cast<SearchContactFtsFn>(gX86Hook.trampoline),
-                    std::memory_order_release);
+    gOriginal.store(gX86Hook.original<SearchContactFtsFn>(), std::memory_order_release);
     gInstalled.store(true, std::memory_order_release);
     AppendDiagLog("installed x86_64 hook on contact_fts (sync sqlite3)");
     return YES;

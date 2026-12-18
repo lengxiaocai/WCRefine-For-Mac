@@ -38,7 +38,6 @@ void *gTrampoline = nullptr;
 using FinalizerFn = void (*)(void *, uint32_t);
 #if defined(__x86_64__)
 WCRX86Hook gX86Hook = {};
-FinalizerFn gOriginalFinalizer = nullptr;
 #endif
 
 struct CapturedMessage {
@@ -194,9 +193,7 @@ std::atomic<void *> gCaptureTrampolineTarget{nullptr};
 #if defined(__x86_64__)
 static void WCRMessageCaptureHook(void *message, uint32_t flag) {
     WCRMessageCaptureCapturePoint(message);
-    FinalizerFn original = gOriginalFinalizer
-        ? gOriginalFinalizer
-        : reinterpret_cast<FinalizerFn>(gX86Hook.trampoline);
+    auto original = gX86Hook.original<FinalizerFn>();
     if (original) original(message, flag);
     WCRMessageCapturePostPoint(message, flag);
 }
@@ -527,7 +524,6 @@ BOOL WCRMessageCaptureInstall(const WCRPatchProfile *profile, NSError **error) {
     memcpy(gSavedEntry, entry, sizeof(gSavedEntry));
     gEntryAddress = entry;
     gTrampoline = gX86Hook.trampoline;
-    gOriginalFinalizer = reinterpret_cast<FinalizerFn>(gX86Hook.trampoline);
     gCreateTimeSecOffset = profile->messageCreateTimeSecOffset;
     gTypeOffset = profile->messageTypeOffset;
     gServerIDOffset = profile->messageServerIDOffset;

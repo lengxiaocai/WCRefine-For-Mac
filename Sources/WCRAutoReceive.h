@@ -10,12 +10,13 @@ FOUNDATION_EXPORT NSString *const kWCRTransferGroupAccountKey;
 
 BOOL WCRAutoReceiveSupportsProfile(const WCRPatchProfile * _Nullable profile);
 BOOL WCRTransferReceiveSupportsProfile(const WCRPatchProfile * _Nullable profile);
-NSData * _Nullable WCRTransferAccountToken(void);
-BOOL WCRAutoReceiveConfigure(const WCRPatchProfile * _Nullable profile, BOOL privatePackets,
-                             BOOL groupPackets, NSData * _Nullable privateTransferAccount,
+NSData * _Nullable WCRAutoReceiveAccountToken(void);
+BOOL WCRAutoReceiveConfigure(const WCRPatchProfile * _Nullable profile,
+                             NSData * _Nullable privatePacketAccount,
+                             NSData * _Nullable groupPacketAccount,
+                             NSData * _Nullable privateTransferAccount,
                              NSData * _Nullable groupTransferAccount,
                              NSError * _Nullable * _Nullable error);
 void WCRAutoReceiveObserveFinalizedObject(const void *object, uint32_t mode);
-NSString *WCRAutoReceiveStatus(BOOL transfer);
 
 NS_ASSUME_NONNULL_END

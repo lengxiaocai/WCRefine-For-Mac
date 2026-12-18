@@ -27,7 +27,9 @@ constexpr size_t kTrampolineBytes = 32;
 using VoiceMenuGateFn = uint32_t (*)(void *message);
 
 std::atomic_bool gInstalled(false);
+#if defined(__arm64__)
 std::atomic<VoiceMenuGateFn> gOriginal{nullptr};
+#endif
 uint8_t gSavedEntry[kEntryBytes];
 uint8_t *gEntry = nullptr;
 void *gTrampoline = nullptr;
@@ -47,7 +49,11 @@ uint32_t WCRVoiceMenuGate(void *message) {
         memcpy(&type, static_cast<const uint8_t *>(message) + kTypeOffset, sizeof(type));
         if (type == kVoiceWireType) return 1;
     }
+#if defined(__x86_64__)
+    auto original = gX86Hook.original<VoiceMenuGateFn>();
+#else
     VoiceMenuGateFn original = gOriginal.load(std::memory_order_acquire);
+#endif
     if (!original) return 0;
     return original(message);
 }
@@ -112,8 +118,6 @@ BOOL WCRVoiceForwardInstall(const WCRPatchProfile *profile, NSError **error) {
     memcpy(gSavedEntry, current, sizeof(current));
     gEntry = entry;
     gTrampoline = gX86Hook.trampoline;
-    gOriginal.store(reinterpret_cast<VoiceMenuGateFn>(gX86Hook.trampoline),
-                    std::memory_order_release);
     gInstalled.store(true);
     return YES;
 #else
@@ -164,8 +168,6 @@ BOOL WCRVoiceForwardUninstall(NSError **error) {
     if (!gInstalled.load()) return YES;
 #if defined(__x86_64__)
     if (!WCRX86HookUninstall(&gX86Hook, error)) return NO;
-    // Keep gOriginal/gTrampoline alive: in-flight callers may still return
-    // through the trampoline after the entry bytes are restored.
     gEntry = nullptr;
     gInstalled.store(false);
     return YES;

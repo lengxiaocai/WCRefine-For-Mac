@@ -61,7 +61,7 @@ static NSString *const kWCRDefaultsKeyScreenCaptureBypassEnabled = @"WCRefineMac
 static NSString *const kWCRDefaultsKeyAutoUpdateDisabled = @"WCRefineMacAutoUpdateDisabled";
 
 /// 菜单里展示的插件版本号；随功能变更手动递增。
-static NSString *const kWCRPluginVersion = @"1.0.9";
+static NSString *const kWCRPluginVersion = @"1.0.11";
 
 /// Menu items with a tag >= this value are rebuilt every time the submenu
 /// opens (original-ID rows and the option-key diagnostics entry).
@@ -80,11 +80,20 @@ static os_log_t WCRLog(void) {
 static WCRMenuController *gMenuController = nil;
 static void WCRRefreshMenu(void);
 
-static void WCRMigrateLegacyTransferPreferences(void) {
+static void WCRMigrateReceiptPreferences(void) {
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    for (NSString *key in @[@"WCRefineMacAutoRedPacketPrivate", @"WCRefineMacAutoRedPacketGroup"]) {
+        if ([defaults objectForKey:key]) [defaults removeObjectForKey:key];
+    }
+    for (NSString *key in @[kWCRRedPacketPrivateKey, kWCRRedPacketGroupKey,
+                            kWCRTransferPrivateAccountKey, kWCRTransferGroupAccountKey]) {
+        if ([defaults objectForKey:key] && [defaults dataForKey:key].length != 32) {
+            [defaults removeObjectForKey:key];
+        }
+    }
     if ([defaults objectForKey:kWCRTransferAccountKey] == nil) return;
     NSData *legacy = [defaults dataForKey:kWCRTransferAccountKey];
-    if (legacy.length) {
+    if (legacy.length == 32) {
         if ([defaults objectForKey:kWCRTransferPrivateAccountKey] == nil) {
             [defaults setObject:legacy forKey:kWCRTransferPrivateAccountKey];
         }
@@ -190,9 +199,12 @@ static NSString *WCRRecallNotifyTargetLabel(void) {
 @property(nonatomic, strong) NSBox *petHueSwatch;
 @property(nonatomic, strong) NSMenuItem *versionItem;
 @property(nonatomic, copy) NSString *versionTitlePrefix;
+@property(nonatomic, strong) NSMenuItem *topMenuItem;
 /// 记录最近一次活跃的窗口：菜单打开时 NSApp.mainWindow 可能为空，
 /// 而用户关心的恰恰是“刚才在看的那个窗口”（比如资料页）。
 @property(nonatomic, weak) NSWindow *lastActiveWindow;
+- (BOOL)attachMenuToMainMenu:(NSMenu *)mainMenu;
+- (BOOL)moveTopItemToEndOfMainMenu:(NSMenu *)mainMenu;
 - (void)ensureMenu;
 - (BOOL)antiRevokeEnabled;
 - (BOOL)applyConfiguredMode:(NSError **)error;
@@ -946,7 +958,7 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
 /// 同一个 messageFinalizer Hook（WCRMessageCapture 独占安装，各消费方经
 /// 观察者分发器取数据），任一开启就需要它，全部关闭才卸载。
 - (BOOL)syncMessageCapture:(NSError **)error {
-    WCRMigrateLegacyTransferPreferences();
+    WCRMigrateReceiptPreferences();
     BOOL groupLeaveRequested = [self groupLeaveEnabled];
     BOOL groupLeaveActive = NO;
     NSError *profileError = nil;
@@ -954,15 +966,15 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     const WCRPatchProfile *profile = WCRCurrentProcessProfile(&profileError);
 
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-    BOOL privatePackets = [defaults boolForKey:kWCRRedPacketPrivateKey];
-    BOOL groupPackets = [defaults boolForKey:kWCRRedPacketGroupKey];
+    NSData *privatePacketAccount = [defaults dataForKey:kWCRRedPacketPrivateKey];
+    NSData *groupPacketAccount = [defaults dataForKey:kWCRRedPacketGroupKey];
     NSData *privateTransferAccount = [defaults dataForKey:kWCRTransferPrivateAccountKey];
     NSData *groupTransferAccount = [defaults dataForKey:kWCRTransferGroupAccountKey];
     BOOL transferRequested = (privateTransferAccount.length || groupTransferAccount.length) &&
                              WCRTransferReceiveSupportsProfile(profile);
-    BOOL receiveRequested = (privatePackets || groupPackets || transferRequested) &&
+    BOOL receiveRequested = (privatePacketAccount.length || groupPacketAccount.length || transferRequested) &&
                             WCRAutoReceiveSupportsProfile(profile);
-    if (!receiveRequested) WCRAutoReceiveConfigure(nullptr, NO, NO, nil, nil, nil);
+    if (!receiveRequested) WCRAutoReceiveConfigure(nullptr, nil, nil, nil, nil, nil);
 
     if (groupLeaveRequested) {
         if (WCRGroupLeaveMonitorInstall(profile, &leaveError)) {
@@ -1047,10 +1059,10 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     if (receiveRequested) {
         BOOL ready = WCRMessageCaptureIsInstalled();
         if (!ready ||
-            !WCRAutoReceiveConfigure(profile, privatePackets, groupPackets,
+            !WCRAutoReceiveConfigure(profile, privatePacketAccount, groupPacketAccount,
                                      transferRequested ? privateTransferAccount : nil,
                                      transferRequested ? groupTransferAccount : nil, error)) {
-            WCRAutoReceiveConfigure(nullptr, NO, NO, nil, nil, nil);
+            WCRAutoReceiveConfigure(nullptr, nil, nil, nil, nil, nil);
             if (!groupLeaveActive && !tipNeedsCapture && !originalIDNeedsCapture &&
                 !notifyNeedsCapture) {
                 WCRMessageCaptureSetCaptureActive(NO);
@@ -1436,17 +1448,44 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
 - (void)ensureMenu {
     NSMenu *mainMenu = [NSApp mainMenu];
     if (!mainMenu) return;
+    [self attachMenuToMainMenu:mainMenu];
+    [self refreshState];
+}
 
-    NSMenuItem *existing = nil;
+- (BOOL)moveTopItemToEndOfMainMenu:(NSMenu *)mainMenu {
+    NSMenuItem *topItem = self.topMenuItem;
+    if (!mainMenu || !topItem || topItem.menu != mainMenu) return NO;
+    NSArray<NSMenuItem *> *items = mainMenu.itemArray;
+    if (items.count == 0 || items.lastObject == topItem) return NO;
+    [mainMenu removeItem:topItem];
+    [mainMenu addItem:topItem];
+    NSMutableArray<NSString *> *titles = [NSMutableArray array];
     for (NSMenuItem *item in mainMenu.itemArray) {
+        [titles addObject:item.title ?: @""];
+    }
+    os_log_info(WCRLog(), "WCRefine menu moved to end (order=%{public}@)",
+                [titles componentsJoinedByString:@","]);
+    return YES;
+}
+
+- (BOOL)attachMenuToMainMenu:(NSMenu *)mainMenu {
+    if (!mainMenu) return NO;
+
+    for (NSMenuItem *item in mainMenu.itemArray) {
+        if (item == self.topMenuItem) {
+            return [self moveTopItemToEndOfMainMenu:mainMenu];
+        }
         if ([item.title isEqualToString:@"WCRefine"]) {
-            existing = item;
-            break;
+            return NO;
         }
     }
-    if (existing) {
-        [self refreshState];
-        return;
+
+    if (self.topMenuItem) {
+        if (self.topMenuItem.menu && self.topMenuItem.menu != mainMenu) {
+            [self.topMenuItem.menu removeItem:self.topMenuItem];
+        }
+        [mainMenu addItem:self.topMenuItem];
+        return YES;
     }
 
     NSMenu *submenu = [[NSMenu alloc] initWithTitle:@"WCRefine"];
@@ -1976,6 +2015,7 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
 
     NSMenuItem *topItem = [[NSMenuItem alloc] initWithTitle:@"WCRefine" action:nil keyEquivalent:@""];
     topItem.submenu = submenu;
+    self.topMenuItem = topItem;
     [mainMenu addItem:topItem];
     [self attachAlignedRowsInMenu:submenu];
 
@@ -2000,6 +2040,7 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     });
 
     [self refreshState];
+    return YES;
 }
 
 - (void)menuWillOpen:(NSMenu *)menu {
@@ -2271,7 +2312,7 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
 }
 
 - (void)toggleAutoReceive:(NSMenuItem *)sender {
-    WCRMigrateLegacyTransferPreferences();
+    WCRMigrateReceiptPreferences();
     BOOL transfer = sender == self.transferPrivateItem || sender == self.transferGroupItem;
     NSString *key = nil;
     if (transfer) {
@@ -2282,12 +2323,12 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     }
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     id previous = [defaults objectForKey:key];
-    BOOL enable = transfer ? ![defaults dataForKey:key].length : ![defaults boolForKey:key];
+    BOOL enable = ![defaults dataForKey:key].length;
     const WCRPatchProfile *profile = WCRCurrentProcessProfile(nil);
     if (enable && !(transfer ? WCRTransferReceiveSupportsProfile(profile)
                              : WCRAutoReceiveSupportsProfile(profile))) return;
     if (enable) {
-        id value = transfer ? (id)WCRTransferAccountToken() : @YES;
+        NSData *value = WCRAutoReceiveAccountToken();
         if (!value) {
             [self showFailureTitle:@"暂时无法识别登录账号" error:[NSError errorWithDomain:@"WCRefineMac"
                 code:1 userInfo:@{NSLocalizedDescriptionKey: @"请先登录微信，待识别到本人账号后再开启。"}]];
@@ -2402,7 +2443,7 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
 }
 
 - (void)refreshState {
-    WCRMigrateLegacyTransferPreferences();
+    WCRMigrateReceiptPreferences();
     WCRUseIndependentMenuChecks(self.antiRevokeParentItem.menu);
     BOOL enabled = [self antiRevokeEnabled];
     BOOL tipEnabled = [self recallTipEnabled];
@@ -2462,6 +2503,7 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     self.templateItem.enabled = tipEnabled && supportsTip && enabled;
     const WCRPatchProfile *notifyProfile = WCRCurrentProcessProfile(nil);
     BOOL notifyAvailable = enabled && WCRRecallNotifySupportsProfile(notifyProfile);
+    BOOL originalForward = WCRRecallNotifySupportsOriginalForward(notifyProfile);
     self.recallNotifyItem.state = WCRRecallNotifyMasterEnabled() ? NSControlStateValueOn : NSControlStateValueOff;
     self.recallNotifyItem.enabled = notifyAvailable;
     // 子项在总开关关闭时仍可勾，方便先选好去向。真正发送还要总开关打开。
@@ -2469,15 +2511,16 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     self.recallNotifyTargetItem.title = [NSString stringWithFormat:@"接收会话：%@",
         WCRRecallNotifyTargetLabel()];
     NSString *targetSession = WCRRecallNotifyTargetSession();
-    self.recallNotifyTargetItem.toolTip = targetSession.length
-        ? [NSString stringWithFormat:@"接收会话：%@\n文字直发；其他支持的类型调用微信官方转发。", targetSession]
-        : @"接收会话：自己\n文字直发；其他支持的类型调用微信官方转发。";
+    self.recallNotifyTargetItem.toolTip = [NSString stringWithFormat:@"接收会话为%@。\n%@",
+        targetSession.length ? targetSession : @"自己",
+        originalForward ? @"文字直接发送，其他支持的类型调用微信转发。" : @"当前版本仅发送文字通知。"];
     self.recallNotifyTargetItem.enabled = YES;
     self.recallNotifySessionItem.state = WCRRecallNotifySessionEnabled() ? NSControlStateValueOn : NSControlStateValueOff;
     self.recallNotifyForwardItem.state = WCRRecallNotifyForwardSelfEnabled() ? NSControlStateValueOn : NSControlStateValueOff;
     self.recallNotifySelfItem.enabled = notifyAvailable;
     self.recallNotifySessionItem.enabled = notifyAvailable;
     self.recallNotifyForwardItem.enabled = notifyAvailable;
+    self.recallNotifyForwardItem.title = originalForward ? @"转发原消息给自己" : @"仅转发文字原文给自己";
     self.recallNotifyTemplateItem.enabled = notifyAvailable;
     self.recallNotifyContactsItem.state = WCRContactNameNotifyEnabled()
         ? NSControlStateValueOn : NSControlStateValueOff;
@@ -2589,8 +2632,8 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
 
     BOOL receiveSupported = WCRAutoReceiveSupportsProfile(statusProfile);
     NSUserDefaults *receiveDefaults = [NSUserDefaults standardUserDefaults];
-    BOOL privatePackets = [receiveDefaults boolForKey:kWCRRedPacketPrivateKey];
-    BOOL groupPackets = [receiveDefaults boolForKey:kWCRRedPacketGroupKey];
+    BOOL privatePackets = [receiveDefaults dataForKey:kWCRRedPacketPrivateKey].length != 0;
+    BOOL groupPackets = [receiveDefaults dataForKey:kWCRRedPacketGroupKey].length != 0;
     self.redPacketPrivateItem.state = privatePackets ? NSControlStateValueOn : NSControlStateValueOff;
     self.redPacketGroupItem.state = groupPackets ? NSControlStateValueOn : NSControlStateValueOff;
     self.redPacketPrivateItem.enabled = receiveSupported || privatePackets;
@@ -2912,9 +2955,10 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     NSAlert *alert = [[NSAlert alloc] init];
     alert.alertStyle = NSAlertStyleInformational;
     alert.messageText = @"选择接收会话";
-    alert.informativeText =
-        @"输入 wxid 或数字@chatroom。留空恢复“通知给自己”。\n"
-        @"文字撤回直接发送文字通知；其他支持的类型调用微信官方转发到该会话。";
+    alert.informativeText = [NSString stringWithFormat:@"输入 wxid 或数字@chatroom。留空恢复“通知给自己”。\n%@",
+        WCRRecallNotifySupportsOriginalForward(WCRCurrentProcessProfile(nil))
+            ? @"文字撤回直接发送文字通知，其他支持的类型调用微信转发。"
+            : @"当前版本仅发送文字通知。"];
     [alert addButtonWithTitle:@"保存"];
     [alert addButtonWithTitle:@"取消"];
 
@@ -3704,10 +3748,22 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
 static IMP gOriginalSetMainMenu = NULL;
 
 static void WCRMainMenuSet(id self, SEL _cmd, NSMenu *menu) {
+    // 在交给 AppKit 切换主菜单前同步挂好缓存的 WCRefine 菜单项，
+    // 避免 Qt 频繁重建菜单栏时出现“先消失一帧再异步插回”的闪烁与跳动。
+    static BOOL inAttach = NO;
+    BOOL attachedSynchronously = NO;
+    if (menu && gMenuController && [NSThread isMainThread] && !inAttach) {
+        inAttach = YES;
+        [gMenuController attachMenuToMainMenu:menu];
+        inAttach = NO;
+        attachedSynchronously = YES;
+    }
     if (gOriginalSetMainMenu) {
         ((void (*)(id, SEL, NSMenu *))gOriginalSetMainMenu)(self, _cmd, menu);
     }
-    WCRRefreshMenu();
+    if (!attachedSynchronously) {
+        WCRRefreshMenu();
+    }
 }
 
 static void WCRInstallMenuGuard(void) {
@@ -3716,6 +3772,24 @@ static void WCRInstallMenuGuard(void) {
         Method method = class_getInstanceMethod([NSApplication class], @selector(setMainMenu:));
         if (!method) return;
         gOriginalSetMainMenu = method_setImplementation(method, (IMP)WCRMainMenuSet);
+        // Qt 会在 setMainMenu 之后继续往主菜单里追加自己的菜单项，后加的项会把
+        // WCRefine 顶到前面。只要主菜单新增了条目，就在下一轮 runloop 把
+        // WCRefine 挪回最末（「帮助」之后）。
+        [[NSNotificationCenter defaultCenter]
+            addObserverForName:NSMenuDidAddItemNotification
+                        object:nil
+                         queue:[NSOperationQueue mainQueue]
+                    usingBlock:^(NSNotification *note) {
+            NSMenu *mainMenu = [NSApp mainMenu];
+            if (!gMenuController || !mainMenu || note.object != mainMenu) return;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                NSMenu *current = [NSApp mainMenu];
+                if (!current || !gMenuController) return;
+                if ([gMenuController moveTopItemToEndOfMainMenu:current]) {
+                    [gMenuController refreshState];
+                }
+            });
+        }];
     });
 }
 

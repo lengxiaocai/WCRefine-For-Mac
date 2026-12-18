@@ -27,9 +27,11 @@ Recall text is held in process memory only while content capture is enabled or
 needed by the recall-notification workflow. It is capped, replaced by newer
 messages and cleared when capture is disabled or the module is uninstalled.
 Recent original-ID sessions and automatic receipt IDs are also memory-only.
-They are lost when the enhanced WeChat process exits; automatic receipt keeps
-at most 1024 unique IDs per enabled session, and transfer amounts are discarded when an attempt
-finishes.
+Automatic receipt keeps up to 4,096 deduplication keys per process. Keys expire
+after 10 minutes and survive toggling a feature off and back on within that
+period. The plugin clears the parsed amount when an attempt finishes. Native
+message objects can remain in memory while callbacks finish. Exiting WeChat
+clears the in-memory queues and keys.
 
 When enabled, automatic receipt calls WeChat's own native red-packet and
 transfer services inside the WeChat process. The plugin does not contact
@@ -41,8 +43,8 @@ The plugin uses the enhanced copy's own WeChat container for:
 
 - `NSUserDefaults` preferences such as feature toggles, templates, target
   sessions, blocked-session IDs, blocked message types and pet appearance;
-- a one-way SHA-256 digest of the WeChat account ID to bind automatic transfer
-  receipt to the account that enabled it;
+- a SHA-256 digest of the WeChat account ID for each enabled automatic
+  red-packet or transfer setting;
 - a contact-name cache:
   `Library/Application Support/WCRefine/contact-names.plist`;
 - up to eight configuration backups under
@@ -56,8 +58,9 @@ bundle identifier and is intended to receive its own container.
 
 The export action writes a plist chosen by the user. It includes keys beginning
 with `WCRefineMac`, the learned contact-name cache, the current revision and the
-plugin version. Treat the exported file as personal data. It does not include
-message bodies.
+plugin version. Automatic receipt settings and account digests are excluded
+from exports, imports and configuration backups. Treat the exported file as
+personal data. It does not include message bodies.
 
 ## Logs and clipboard
 

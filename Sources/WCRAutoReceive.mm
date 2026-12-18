@@ -21,13 +21,12 @@
 #include <deque>
 #include <functional>
 #include <memory>
-#include <mutex>
 #include <new>
 #include <string>
 #include <type_traits>
 
-NSString *const kWCRRedPacketPrivateKey = @"WCRefineMacAutoRedPacketPrivate";
-NSString *const kWCRRedPacketGroupKey = @"WCRefineMacAutoRedPacketGroup";
+NSString *const kWCRRedPacketPrivateKey = @"WCRefineMacAutoRedPacketPrivateAccount";
+NSString *const kWCRRedPacketGroupKey = @"WCRefineMacAutoRedPacketGroupAccount";
 NSString *const kWCRTransferAccountKey = @"WCRefineMacAutoTransferAccount";
 NSString *const kWCRTransferPrivateAccountKey = @"WCRefineMacAutoTransferPrivateAccount";
 NSString *const kWCRTransferGroupAccountKey = @"WCRefineMacAutoTransferGroupAccount";
@@ -188,40 +187,53 @@ constexpr NativeProfile kNativeProfiles[] = {
 };
 #endif
 
-struct Runtime {
-    const NativeProfile *profile = nullptr;
-    ImageInfo image;
+struct ReceiptGate {
+    std::atomic_bool enabled{false};
+    std::atomic<uint64_t> epoch{0};
+    int64_t enabledAtMs = 0;
+
+    void set(bool active, int64_t nowMs) {
+        if (active == enabled.load(std::memory_order_acquire)) return;
+        enabledAtMs = active ? nowMs : 0;
+        epoch.fetch_add(1, std::memory_order_acq_rel);
+        enabled.store(active, std::memory_order_release);
+    }
+
+    bool accepts(uint64_t capturedEpoch, int64_t createdMs) const {
+        return enabled.load(std::memory_order_acquire) &&
+               epoch.load(std::memory_order_acquire) == capturedEpoch &&
+               createdMs > enabledAtMs;
+    }
+};
+
+struct Attempt;
+struct ReceiptQueue {
+    size_t capacity;
+    std::deque<std::shared_ptr<Attempt>> pending;
+    std::deque<std::shared_ptr<Attempt>> waiting;
+    std::shared_ptr<Attempt> current;
+
+    explicit ReceiptQueue(size_t limit) : capacity(limit) {}
+
+    void promote();
+    void enqueue(const std::shared_ptr<Attempt> &attempt);
 };
 
 std::atomic<const WCRPatchProfile *> gPatchProfile{nullptr};
 std::atomic<const NativeProfile *> gNativeProfile{nullptr};
 std::atomic<uintptr_t> gSlide{0};
 std::atomic<uint64_t> gGeneration{0};
-std::atomic<uint64_t> gPrivatePacketsEpoch{1};
-std::atomic<uint64_t> gGroupPacketsEpoch{1};
-std::atomic<uint64_t> gPrivateTransfersEpoch{1};
-std::atomic<uint64_t> gGroupTransfersEpoch{1};
-std::atomic<int64_t> gEnabledAt{0};
-std::atomic_bool gPrivateChats{false};
-std::atomic_bool gGroupChats{false};
-std::atomic_bool gPrivateTransfers{false};
-std::atomic_bool gGroupTransfers{false};
-std::mutex gTransferAccountMutex;
-NSData *gPrivateTransferAccount;
-NSData *gGroupTransferAccount;
+ReceiptGate gPrivatePackets, gGroupPackets, gPrivateTransfers, gGroupTransfers;
+NSData *gBoundAccountToken;
 NSString *gPacketStatus;
 NSString *gTransferStatus;
-NSString *gInitFailure;
 NSMutableOrderedSet<NSString *> *gSeen;
 NSMutableDictionary<NSString *, NSNumber *> *gSeenTimes;
-std::deque<std::shared_ptr<struct Attempt>> gPending;
-std::shared_ptr<struct Attempt> gCurrent;
-std::deque<std::shared_ptr<struct Attempt>> gTransferPending;
-std::shared_ptr<struct Attempt> gTransferCurrent;
-std::deque<std::shared_ptr<struct Attempt>> gRetiredAttempts;
+ReceiptQueue gPackets(kMaxPendingPackets);
+ReceiptQueue gPrivateQueue(kMaxPendingTransfers);
+ReceiptQueue gGroupQueue(kMaxPendingTransfers);
+std::deque<std::shared_ptr<Attempt>> gRetiredAttempts;
 std::atomic_bool gRuntimePrepared{false};
-std::string gConfiguredAccount;
-bool gAccountBlocked = false;
 dispatch_source_t gAccountTimer = nil;
 
 struct alignas(16) DisplayBytes {
@@ -298,15 +310,16 @@ struct MessageSnapshot {
     uint64_t serverID = 0;
     uint32_t wireType = 0;
     uint32_t created = 0;
+    int64_t createdMs = 0;
     std::string from;
     std::string to;
     std::string sender;
     std::string session;
     std::string content;
-    uint64_t privatePacketEpoch = 1;
-    uint64_t groupPacketEpoch = 1;
-    uint64_t privateTransferEpoch = 1;
-    uint64_t groupTransferEpoch = 1;
+    uint64_t privatePacketEpoch = 0;
+    uint64_t groupPacketEpoch = 0;
+    uint64_t privateTransferEpoch = 0;
+    uint64_t groupTransferEpoch = 0;
 };
 
 enum class ReceiptKind {
@@ -347,6 +360,8 @@ enum class TransferStage {
 struct Attempt {
     Receipt receipt;
     uint64_t generation = 0;
+    uint64_t epoch = 0;
+    int64_t createdMs = 0;
     uint32_t created = 0;
     std::shared_ptr<DisplayStorage> display;
     std::shared_ptr<void> service;
@@ -665,6 +680,11 @@ DisplayStorage::~DisplayStorage() {
     function(bytes);
 }
 
+bool Fresh(uint32_t created) {
+    const int64_t now = static_cast<int64_t>(std::time(nullptr));
+    return created > 0 && created <= now + 2 && now - created <= kFreshSeconds;
+}
+
 bool CopySnapshot(const void *object, MessageSnapshot &out) {
     const NativeProfile *profile = ActiveNativeProfile();
     const WCRPatchProfile *patch = gPatchProfile.load(std::memory_order_acquire);
@@ -674,10 +694,10 @@ bool CopySnapshot(const void *object, MessageSnapshot &out) {
     if (!ReadValue(object, vtable) || vtable != slide + profile->messageVtable) return false;
     const auto *base = reinterpret_cast<const uint8_t *>(object);
     out.generation = gGeneration.load(std::memory_order_acquire);
-    out.privatePacketEpoch = gPrivatePacketsEpoch.load(std::memory_order_acquire);
-    out.groupPacketEpoch = gGroupPacketsEpoch.load(std::memory_order_acquire);
-    out.privateTransferEpoch = gPrivateTransfersEpoch.load(std::memory_order_acquire);
-    out.groupTransferEpoch = gGroupTransfersEpoch.load(std::memory_order_acquire);
+    out.privatePacketEpoch = gPrivatePackets.epoch.load(std::memory_order_acquire);
+    out.groupPacketEpoch = gGroupPackets.epoch.load(std::memory_order_acquire);
+    out.privateTransferEpoch = gPrivateTransfers.epoch.load(std::memory_order_acquire);
+    out.groupTransferEpoch = gGroupTransfers.epoch.load(std::memory_order_acquire);
     if (!ReadValue(base + patch->messageTypeOffset, out.wireType)) return false;
     if (!ReadValue(base + patch->messageServerIDOffset, out.serverID) ||
         !ReadValue(base + patch->messageCreateTimeSecOffset, out.created) ||
@@ -689,11 +709,11 @@ bool CopySnapshot(const void *object, MessageSnapshot &out) {
         out.wireType != 469762097) {
         return false;
     }
-    const int64_t now = static_cast<int64_t>(std::time(nullptr));
-    const int64_t enabled = gEnabledAt.load(std::memory_order_acquire);
-    if (out.created > now + 2 || now - static_cast<int64_t>(out.created) > kFreshSeconds ||
-        static_cast<int64_t>(out.created) < enabled) {
-        return false;
+    if (!Fresh(out.created)) return false;
+    if (!patch->messageCreateTimeMsOffset ||
+        !ReadValue(base + patch->messageCreateTimeMsOffset, out.createdMs) ||
+        out.createdMs / 1000 != out.created) {
+        out.createdMs = static_cast<int64_t>(out.created) * 1000;
     }
     if (!ReadLibcppString(base + 0x18, 256, out.from) ||
         !ReadLibcppString(base + 0x30, 256, out.to) ||
@@ -806,9 +826,9 @@ BOOL ParseTransfer(NSXMLElement *packet, const MessageSnapshot &snapshot,
     NSXMLElement *payer = SingleChild(packet, @"payer_username");
     NSString *receiverName = Field(packet, @"receiver_username");
     NSString *payerField = Field(packet, @"payer_username");
-    if (!receiver || !payer ||
+    if (!receiver || !payer || !payerField ||
         ![receiverName isEqualToString:account] ||
-        !payerName.length ||
+        !payerName.length || (receipt.group && !payerField.length) ||
         (payerField.length && ![payerField isEqualToString:payerName])) return NO;
     NSString *identifier = Field(packet, @"transferid");
     if (!Digits(identifier, 10, 64) || [identifier hasPrefix:@"0"]) return NO;
@@ -968,22 +988,9 @@ bool Blocked(const Receipt &receipt) {
                 ? kWCRMessageBlockTypeTransfer : kWCRMessageBlockTypeRedPacket);
 }
 
-BOOL Fresh(const MessageSnapshot &snapshot) {
-    const int64_t now = static_cast<int64_t>(std::time(nullptr));
-    const int64_t enabled = gEnabledAt.load(std::memory_order_acquire);
-    return snapshot.created > 0 && snapshot.created <= now + 2 &&
-        now - static_cast<int64_t>(snapshot.created) <= kFreshSeconds &&
-        static_cast<int64_t>(snapshot.created) >= enabled;
-}
-
 int64_t MonotonicSeconds() {
     return std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
-}
-
-void ResetSeen() {
-    gSeen = nil;
-    gSeenTimes = nil;
 }
 
 void PruneSeen() {
@@ -1033,6 +1040,7 @@ void SetTransferStatus(const char *status) {
 
 void RetireAttempt(const std::shared_ptr<Attempt> &attempt) {
     if (!attempt) return;
+    attempt->receipt.amountCents = 0;
     std::shared_ptr<Attempt> held = attempt;
     gRetiredAttempts.push_back(held);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC),
@@ -1043,32 +1051,58 @@ void RetireAttempt(const std::shared_ptr<Attempt> &attempt) {
 }
 
 bool AnyTransfersEnabled() {
-    return gPrivateTransfers.load(std::memory_order_acquire) ||
-           gGroupTransfers.load(std::memory_order_acquire);
+    return gPrivateTransfers.enabled.load(std::memory_order_acquire) ||
+           gGroupTransfers.enabled.load(std::memory_order_acquire);
 }
 
-bool TransferEnabled(const Receipt &receipt) {
-    return receipt.group ? gGroupTransfers.load(std::memory_order_acquire)
-                         : gPrivateTransfers.load(std::memory_order_acquire);
+bool AnyPacketsEnabled() {
+    return gPrivatePackets.enabled.load(std::memory_order_acquire) ||
+           gGroupPackets.enabled.load(std::memory_order_acquire);
 }
 
-bool TransferBindingMatches(NSString *account, bool group) {
-    std::lock_guard<std::mutex> lock(gTransferAccountMutex);
-    NSData *bound = group ? gGroupTransferAccount : gPrivateTransferAccount;
-    return bound.length && ConstantTimeEqual(bound, AccountToken(account));
+const ReceiptGate &GateFor(const Receipt &receipt) {
+    if (receipt.kind == ReceiptKind::Transfer) {
+        return receipt.group ? gGroupTransfers : gPrivateTransfers;
+    }
+    return receipt.group ? gGroupPackets : gPrivatePackets;
 }
 
-bool AnyTransferBindingMatches(NSString *account) {
-    std::lock_guard<std::mutex> lock(gTransferAccountMutex);
-    NSData *token = AccountToken(account);
-    if (!token.length) return false;
-    return (gPrivateTransfers.load(std::memory_order_acquire) &&
-            gPrivateTransferAccount.length &&
-            ConstantTimeEqual(gPrivateTransferAccount, token)) ||
-           (gGroupTransfers.load(std::memory_order_acquire) &&
-            gGroupTransferAccount.length &&
-            ConstantTimeEqual(gGroupTransferAccount, token));
+ReceiptQueue &Transfers(bool group) {
+    return group ? gGroupQueue : gPrivateQueue;
 }
+
+void ReceiptQueue::promote() {
+    const auto discard = [](const auto &attempt) {
+        return !Fresh(attempt->created) ||
+               !GateFor(attempt->receipt).accepts(attempt->epoch, attempt->createdMs);
+    };
+    std::erase_if(pending, discard);
+    std::erase_if(waiting, discard);
+    while (pending.size() < capacity && !waiting.empty()) {
+        auto next = waiting.front();
+        waiting.pop_front();
+        pending.push_back(next);
+        if (!Remember(SeenKey(next->receipt))) pending.pop_back();
+    }
+}
+
+void ReceiptQueue::enqueue(const std::shared_ptr<Attempt> &attempt) {
+    promote();
+    NSString *key = SeenKey(attempt->receipt);
+    if ([gSeen containsObject:key]) return;
+    if (pending.size() < capacity) {
+        pending.push_back(attempt);
+        if (!Remember(key)) pending.pop_back();
+        return;
+    }
+    if (waiting.size() >= capacity) return;
+    for (const auto &item : waiting) {
+        if ([SeenKey(item->receipt) isEqualToString:key]) return;
+    }
+    waiting.push_back(attempt);
+}
+
+bool EnforceConfiguredAccount(const std::string &account);
 
 bool Eligible(const std::shared_ptr<Attempt> &attempt) {
     const NativeProfile *profile = ActiveNativeProfile();
@@ -1076,38 +1110,24 @@ bool Eligible(const std::shared_ptr<Attempt> &attempt) {
         return false;
     }
     const Receipt &receipt = attempt->receipt;
-    NSString *account = StringValue(receipt.account);
-    if (gAccountBlocked || gConfiguredAccount.empty() ||
-        receipt.account != gConfiguredAccount ||
-        !account.length || CurrentAccount() != receipt.account) return false;
-    if (receipt.kind == ReceiptKind::Transfer) {
-        if (!TransferEnabled(receipt) ||
-            !TransferBindingMatches(account, receipt.group)) return false;
-        const int64_t now = static_cast<int64_t>(std::time(nullptr));
-        if (now - static_cast<int64_t>(attempt->created) > kFreshSeconds ||
-            (receipt.expiresAt && now >= receipt.expiresAt)) return false;
-    } else {
-        const bool enabled = receipt.group ? gGroupChats.load(std::memory_order_acquire)
-                                           : gPrivateChats.load(std::memory_order_acquire);
-        const int64_t now = static_cast<int64_t>(std::time(nullptr));
-        if (!enabled || now - static_cast<int64_t>(attempt->created) > kFreshSeconds) {
-            return false;
-        }
-    }
-    return !Blocked(receipt);
+    const std::string account = CurrentAccount();
+    return EnforceConfiguredAccount(account) && account == receipt.account &&
+           GateFor(receipt).accepts(attempt->epoch, attempt->createdMs) &&
+           Fresh(attempt->created) && (!receipt.expiresAt || std::time(nullptr) < receipt.expiresAt) &&
+           !Blocked(receipt);
 }
 
 void CancelCurrentPacket(const char *status);
 void WCRAutoReceivePump(void);
 
-void FinishPacket(const std::shared_ptr<Attempt> &attempt, const char *status) {
+void FinishPacket(std::shared_ptr<Attempt> attempt, const char *status) {
     if (!attempt || attempt->stage == PacketStage::Done) return;
     attempt->stage = PacketStage::Done;
     attempt->subscription = {};
     RetireAttempt(attempt);
     SetPacketStatus(status);
-    if (gCurrent == attempt) {
-        gCurrent.reset();
+    if (gPackets.current == attempt) {
+        gPackets.current.reset();
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC),
                        dispatch_get_main_queue(), ^{
             WCRAutoReceivePump();
@@ -1121,7 +1141,7 @@ void SchedulePacketTimeout(const std::shared_ptr<Attempt> &attempt,
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                  kRequestTimeoutSeconds * NSEC_PER_SEC),
                    dispatch_get_main_queue(), ^{
-        if (gCurrent == held && held->stage == expectedStage) {
+        if (gPackets.current == held && held->stage == expectedStage) {
             FinishPacket(held, "请求超时，已跳过且不会重试");
         }
     });
@@ -1160,7 +1180,7 @@ void RequestPacket(const std::shared_ptr<Attempt> &attempt, bool opening,
             dispatch_async(dispatch_get_main_queue(), ^{
                 const PacketStage expected =
                     opening ? PacketStage::Opening : PacketStage::Receiving;
-                if (gCurrent == heldAttempt && heldAttempt->stage == expected) {
+                if (gPackets.current == heldAttempt && heldAttempt->stage == expected) {
                     FinishPacket(heldAttempt, "微信返回错误，已跳过且不会重试");
                 }
             });
@@ -1178,7 +1198,7 @@ void RequestPacket(const std::shared_ptr<Attempt> &attempt, bool opening,
 }
 
 void AcquirePacketService(const std::shared_ptr<Attempt> &attempt) {
-    if (gCurrent != attempt || !Eligible(attempt)) {
+    if (gPackets.current != attempt || !Eligible(attempt)) {
         FinishPacket(attempt, "红包状态已变化，已跳过");
         return;
     }
@@ -1201,12 +1221,8 @@ void AcquirePacketService(const std::shared_ptr<Attempt> &attempt) {
     }
     ++attempt->serviceRetries;
     SetPacketStatus("等待红包服务就绪");
-    if (gPending.size() >= kMaxPendingPackets) {
-        FinishPacket(attempt, "待处理红包过多，已跳过");
-        return;
-    }
-    gCurrent.reset();
-    gPending.push_back(attempt);
+    gPackets.current.reset();
+    gPackets.pending.push_back(attempt);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                  kServiceRetryDelayMilliseconds * NSEC_PER_MSEC),
                    dispatch_get_main_queue(), ^{
@@ -1215,14 +1231,12 @@ void AcquirePacketService(const std::shared_ptr<Attempt> &attempt) {
 }
 
 void WCRAutoReceivePump(void) {
-    if (gCurrent || gPending.empty() ||
-        (!gPrivateChats.load(std::memory_order_acquire) &&
-         !gGroupChats.load(std::memory_order_acquire))) {
-        return;
-    }
-    gCurrent = gPending.front();
-    gPending.pop_front();
-    std::shared_ptr<Attempt> attempt = gCurrent;
+    if (gPackets.current || !AnyPacketsEnabled()) return;
+    gPackets.promote();
+    if (gPackets.pending.empty()) return;
+    auto attempt = gPackets.pending.front();
+    gPackets.pending.pop_front();
+    gPackets.current = attempt;
     if (attempt->serviceRetries > 0) {
         AcquirePacketService(attempt);
         return;
@@ -1231,7 +1245,7 @@ void WCRAutoReceivePump(void) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                  kFirstRequestDelayMilliseconds * NSEC_PER_MSEC),
                    dispatch_get_main_queue(), ^{
-        if (gCurrent != attempt || !Eligible(attempt)) {
+        if (gPackets.current != attempt || !Eligible(attempt)) {
             FinishPacket(attempt, "红包状态已变化，已跳过");
             return;
         }
@@ -1250,7 +1264,7 @@ void HandlePacketReply(const std::shared_ptr<Attempt> &attempt,
         if (!attempt || attempt->stage == PacketStage::Done) return;
         const PacketStage expected =
             opening ? PacketStage::Opening : PacketStage::Receiving;
-        if (attempt->stage != expected || gCurrent != attempt) return;
+        if (attempt->stage != expected || gPackets.current != attempt) return;
         if (!response || !Eligible(attempt)) {
             FinishPacket(attempt, "红包状态已变化，已跳过");
             return;
@@ -1317,9 +1331,9 @@ void HandlePacketReply(const std::shared_ptr<Attempt> &attempt,
 }
 
 void CancelCurrentPacket(const char *status) {
-    if (gCurrent) {
-        auto current = gCurrent;
-        gCurrent.reset();
+    if (gPackets.current) {
+        auto current = gPackets.current;
+        gPackets.current.reset();
         if (current->stage != PacketStage::Done) {
             current->stage = PacketStage::Done;
             current->subscription = {};
@@ -1327,34 +1341,38 @@ void CancelCurrentPacket(const char *status) {
             if (status) SetPacketStatus(status);
         }
     }
-    gPending.clear();
+    gPackets.pending.clear();
+    gPackets.waiting.clear();
 }
 
-void PumpTransfer(void);
+void PumpTransfer(bool group);
 
-void FinishTransfer(const std::shared_ptr<Attempt> &attempt, const char *status) {
+void FinishTransfer(std::shared_ptr<Attempt> attempt, const char *status) {
     if (!attempt || attempt->transferStage == TransferStage::Done) return;
+    const bool group = attempt->receipt.group;
+    auto &queue = Transfers(group);
     const bool currentGeneration =
         attempt->generation == gGeneration.load(std::memory_order_acquire) &&
-        TransferEnabled(attempt->receipt);
+        GateFor(attempt->receipt).accepts(attempt->epoch, attempt->createdMs);
     attempt->transferStage = TransferStage::Done;
     attempt->subscription = {};
     RetireAttempt(attempt);
     if (currentGeneration && status) SetTransferStatus(status);
-    if (gTransferCurrent == attempt) {
-        gTransferCurrent.reset();
+    if (queue.current == attempt) {
+        queue.current.reset();
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC),
                        dispatch_get_main_queue(), ^{
-            PumpTransfer();
+            PumpTransfer(group);
         });
     }
 }
 
 void ScheduleTransferTimeout(const std::shared_ptr<Attempt> &attempt) {
-    std::shared_ptr<Attempt> held = attempt;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_SEC),
+    std::weak_ptr<Attempt> pending = attempt;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, kRequestTimeoutSeconds * NSEC_PER_SEC),
                    dispatch_get_main_queue(), ^{
-        if (gTransferCurrent == held &&
+        auto held = pending.lock();
+        if (held && Transfers(held->receipt.group).current == held &&
             held->transferStage == TransferStage::Running) {
             FinishTransfer(held, "转账确认超时，请手动查看且不会重试");
         }
@@ -1375,10 +1393,12 @@ bool TransferResponseConfirmed(const NativeProfile &profile,
         cgiCode == 0 && retcode == "0";
 }
 
-void SubmitTransfer(const std::shared_ptr<Attempt> &attempt) {
+void SubmitTransfer(std::shared_ptr<Attempt> attempt) {
+    if (!attempt || Transfers(attempt->receipt.group).current != attempt ||
+        attempt->transferStage != TransferStage::Idle) return;
     const NativeProfile *profile = ActiveNativeProfile();
     const uintptr_t slide = ActiveSlide();
-    if (!profile || !profile->transferTask || !profile->transferSubscribe || !attempt) {
+    if (!profile || !profile->transferTask || !profile->transferSubscribe) {
         FinishTransfer(attempt, "当前构建不支持后台转账");
         return;
     }
@@ -1392,16 +1412,14 @@ void SubmitTransfer(const std::shared_ptr<Attempt> &attempt) {
             if (attempt->serviceRetries < kMaxServiceRetries) {
                 ++attempt->serviceRetries;
                 SetTransferStatus("等待转账服务就绪");
-                if (gTransferPending.size() >= kMaxPendingTransfers) {
-                    FinishTransfer(attempt, "待处理转账过多，已跳过");
-                    return;
-                }
-                gTransferCurrent.reset();
-                gTransferPending.push_back(attempt);
+                const bool group = attempt->receipt.group;
+                auto &queue = Transfers(group);
+                queue.current.reset();
+                queue.pending.push_back(attempt);
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                              kServiceRetryDelayMilliseconds * NSEC_PER_MSEC),
                                dispatch_get_main_queue(), ^{
-                    PumpTransfer();
+                    PumpTransfer(group);
                 });
                 return;
             }
@@ -1422,7 +1440,7 @@ void SubmitTransfer(const std::shared_ptr<Attempt> &attempt) {
             const bool confirmed = TransferResponseConfirmed(*profile, response);
             std::shared_ptr<Attempt> heldAttempt = attempt;
             dispatch_async(dispatch_get_main_queue(), ^{
-                if (gTransferCurrent == heldAttempt &&
+                if (Transfers(heldAttempt->receipt.group).current == heldAttempt &&
                     heldAttempt->transferStage == TransferStage::Running) {
                     FinishTransfer(heldAttempt, confirmed
                         ? "已确认收款转账，请以微信结果为准"
@@ -1433,7 +1451,7 @@ void SubmitTransfer(const std::shared_ptr<Attempt> &attempt) {
         ErrorCallback failure = [attempt] {
             std::shared_ptr<Attempt> heldAttempt = attempt;
             dispatch_async(dispatch_get_main_queue(), ^{
-                if (gTransferCurrent == heldAttempt &&
+                if (Transfers(heldAttempt->receipt.group).current == heldAttempt &&
                     heldAttempt->transferStage == TransferStage::Running) {
                     FinishTransfer(heldAttempt, "转账确认失败，请手动查看且不会重试");
                 }
@@ -1443,7 +1461,7 @@ void SubmitTransfer(const std::shared_ptr<Attempt> &attempt) {
             std::shared_ptr<Attempt> heldAttempt = attempt;
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC),
                            dispatch_get_main_queue(), ^{
-                if (gTransferCurrent == heldAttempt &&
+                if (Transfers(heldAttempt->receipt.group).current == heldAttempt &&
                     heldAttempt->transferStage == TransferStage::Running) {
                     FinishTransfer(heldAttempt, "转账任务已结束，请手动查看");
                 }
@@ -1463,14 +1481,14 @@ void SubmitTransfer(const std::shared_ptr<Attempt> &attempt) {
     }
 }
 
-void PumpTransfer(void) {
-    if (gTransferCurrent || gTransferPending.empty() ||
-        !AnyTransfersEnabled()) {
-        return;
-    }
-    gTransferCurrent = gTransferPending.front();
-    gTransferPending.pop_front();
-    std::shared_ptr<Attempt> attempt = gTransferCurrent;
+void PumpTransfer(bool group) {
+    auto &queue = Transfers(group);
+    if (queue.current || !(group ? gGroupTransfers : gPrivateTransfers).enabled.load()) return;
+    queue.promote();
+    if (queue.pending.empty()) return;
+    auto attempt = queue.pending.front();
+    queue.pending.pop_front();
+    queue.current = attempt;
     if (attempt->serviceRetries > 0) {
         SubmitTransfer(attempt);
         return;
@@ -1479,24 +1497,15 @@ void PumpTransfer(void) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                  kFirstRequestDelayMilliseconds * NSEC_PER_MSEC),
                    dispatch_get_main_queue(), ^{
-        if (gTransferCurrent != attempt) return;
         SubmitTransfer(attempt);
     });
 }
 
-void ScheduleTransfer(const std::shared_ptr<Attempt> &attempt) {
-    const NativeProfile *profile = ActiveNativeProfile();
-    if (!profile || !profile->transferTask || !profile->transferSubscribe ||
-        gTransferPending.size() >= kMaxPendingTransfers) {
-        SetTransferStatus("待处理转账过多，已跳过");
-        return;
-    }
-    gTransferPending.push_back(attempt);
-    if (!gTransferCurrent) PumpTransfer();
-}
-
-void CancelPendingTransfers(void) {
-    gTransferPending.clear();
+void CancelTransfers(bool group) {
+    auto &queue = Transfers(group);
+    queue.pending.clear();
+    queue.waiting.clear();
+    if (queue.current) FinishTransfer(queue.current, nullptr);
 }
 
 void ClearAutoReceivePreferences(void) {
@@ -1508,35 +1517,17 @@ void ClearAutoReceivePreferences(void) {
     [defaults removeObjectForKey:kWCRTransferGroupAccountKey];
 }
 
-void EnforceConfiguredAccount(const std::string &account) {
-    if (account.empty() || gAccountBlocked) return;
-    if (gConfiguredAccount.empty()) {
-        gConfiguredAccount = account;
-        const bool bindingMismatch =
-            (gPrivateTransfers.load(std::memory_order_acquire) &&
-             !TransferBindingMatches(StringValue(account), false)) ||
-            (gGroupTransfers.load(std::memory_order_acquire) &&
-             !TransferBindingMatches(StringValue(account), true));
-        if (bindingMismatch) {
-            ClearAutoReceivePreferences();
-            WCRAutoReceiveConfigure(nullptr, NO, NO, nil, nil, nil);
-        }
-        return;
-    }
-    if (account == gConfiguredAccount) return;
+bool EnforceConfiguredAccount(const std::string &account) {
+    if (account.empty() || !gBoundAccountToken) return false;
+    if (ConstantTimeEqual(gBoundAccountToken, AccountToken(StringValue(account)))) return true;
     ClearAutoReceivePreferences();
-    WCRAutoReceiveConfigure(nullptr, NO, NO, nil, nil, nil);
+    WCRAutoReceiveConfigure(nullptr, nil, nil, nil, nil, nil);
+    return false;
 }
 
 void CheckAccountBinding(void) {
-    if (gAccountBlocked ||
-        (!gPrivateChats.load(std::memory_order_acquire) &&
-         !gGroupChats.load(std::memory_order_acquire) &&
-         !AnyTransfersEnabled())) {
-        return;
-    }
-    std::string account = CurrentAccount();
-    if (!account.empty()) EnforceConfiguredAccount(account);
+    if (gBoundAccountToken) EnforceConfiguredAccount(CurrentAccount());
+    PruneSeen();
 }
 
 void StartAccountMonitor(void) {
@@ -1562,23 +1553,14 @@ void HandleSnapshot(const std::shared_ptr<MessageSnapshot> &snapshot,
                     const std::shared_ptr<DisplayStorage> &display) {
     @autoreleasepool {
         if (!snapshot || snapshot->generation != gGeneration.load(std::memory_order_acquire) ||
-            !ActiveNativeProfile() || !Fresh(*snapshot)) {
+            !ActiveNativeProfile() || !Fresh(snapshot->created)) {
             return;
         }
-        const bool anyPacket = gPrivateChats.load(std::memory_order_acquire) ||
-                               gGroupChats.load(std::memory_order_acquire);
-        const bool anyTransfer = AnyTransfersEnabled();
-        if (!anyPacket && !anyTransfer) return;
+        if (!AnyPacketsEnabled() && !AnyTransfersEnabled()) return;
         std::string account = CurrentAccount();
-        if (gAccountBlocked || account.empty() ||
+        if (!EnforceConfiguredAccount(account) ||
             account == snapshot->from || account == snapshot->sender ||
             account != snapshot->to) {
-            return;
-        }
-        if (gConfiguredAccount.empty()) {
-            gConfiguredAccount = account;
-        } else if (account != gConfiguredAccount) {
-            EnforceConfiguredAccount(account);
             return;
         }
         Receipt receipt;
@@ -1595,50 +1577,20 @@ void HandleSnapshot(const std::shared_ptr<MessageSnapshot> &snapshot,
         const uint64_t capturedEpoch = transfer
             ? (group ? snapshot->groupTransferEpoch : snapshot->privateTransferEpoch)
             : (group ? snapshot->groupPacketEpoch : snapshot->privatePacketEpoch);
-        const uint64_t currentEpoch = transfer
-            ? (group ? gGroupTransfersEpoch.load(std::memory_order_acquire)
-                     : gPrivateTransfersEpoch.load(std::memory_order_acquire))
-            : (group ? gGroupPacketsEpoch.load(std::memory_order_acquire)
-                     : gPrivatePacketsEpoch.load(std::memory_order_acquire));
-        if (capturedEpoch != currentEpoch) return;
-        if (receipt.kind == ReceiptKind::Transfer) {
-            if (!anyTransfer || !TransferEnabled(receipt) ||
-                !TransferBindingMatches(StringValue(account), receipt.group)) return;
-        } else if (receipt.kind == ReceiptKind::RedPacket) {
-            if (!display ||
-                (!receipt.group && !gPrivateChats.load(std::memory_order_acquire)) ||
-                (receipt.group && !gGroupChats.load(std::memory_order_acquire))) {
-                return;
-            }
-        } else {
-            return;
-        }
-        if (Blocked(receipt)) return;
-        NSString *key = SeenKey(receipt);
-        if (gSeen && [gSeen containsObject:key]) return;
-        if (!Remember(key)) {
-            if (receipt.kind == ReceiptKind::Transfer) {
-                SetTransferStatus("去重记录已满，请重新开启自动接收");
-            } else {
-                SetPacketStatus("去重记录已满，请重新开启自动领取");
-            }
-            return;
-        }
+        if (!GateFor(receipt).accepts(capturedEpoch, snapshot->createdMs) ||
+            (!transfer && (receipt.kind != ReceiptKind::RedPacket || !display)) ||
+            Blocked(receipt)) return;
         auto attempt = std::make_shared<Attempt>();
         attempt->receipt = std::move(receipt);
-        attempt->generation = gGeneration.load(std::memory_order_acquire);
+        attempt->generation = snapshot->generation;
+        attempt->epoch = capturedEpoch;
         attempt->created = snapshot->created;
+        attempt->createdMs = snapshot->createdMs;
         attempt->display = display;
-        if (attempt->receipt.kind == ReceiptKind::Transfer) {
-            ScheduleTransfer(attempt);
-            return;
-        }
-        if (gPending.size() >= kMaxPendingPackets) {
-            SetPacketStatus("待处理红包过多，已跳过");
-            return;
-        }
-        gPending.push_back(attempt);
-        if (!gCurrent) WCRAutoReceivePump();
+        auto &queue = transfer ? Transfers(group) : gPackets;
+        queue.enqueue(attempt);
+        if (transfer) PumpTransfer(group);
+        else WCRAutoReceivePump();
     }
 }
 
@@ -1660,248 +1612,99 @@ BOOL WCRTransferReceiveSupportsProfile(const WCRPatchProfile *profile) {
     return native && native->transferTask != 0 && native->transferSubscribe != 0;
 }
 
-NSData *WCRTransferAccountToken(void) {
+NSData *WCRAutoReceiveAccountToken(void) {
+    if (!NSThread.isMainThread) return nil;
     const WCRPatchProfile *profile = WCRCurrentProcessProfile(nil);
     if (!profile || !PrepareRuntime(profile->buildVersion, profile, nil)) return nil;
-    return AccountToken(StringValue(CurrentAccount()));
+    const std::string account = CurrentAccount();
+    if (gBoundAccountToken) EnforceConfiguredAccount(account);
+    return AccountToken(StringValue(account));
 }
 
-BOOL WCRAutoReceiveConfigure(const WCRPatchProfile *profile, BOOL privatePackets,
-                             BOOL groupPackets, NSData *privateTransferAccount,
+BOOL WCRAutoReceiveConfigure(const WCRPatchProfile *profile,
+                             NSData *privatePacketAccount, NSData *groupPacketAccount,
+                             NSData *privateTransferAccount,
                              NSData *groupTransferAccount,
                              NSError **error) {
     if (!NSThread.isMainThread) {
         if (error) *error = ReceiveError(@"自动收款配置必须在主线程更新");
         return NO;
     }
-    if (!privatePackets && !groupPackets &&
-        !privateTransferAccount.length && !groupTransferAccount.length) {
-        bool alreadyDisabled = false;
-        {
-            std::lock_guard<std::mutex> lock(gTransferAccountMutex);
-            alreadyDisabled = !gPrivateChats.load(std::memory_order_acquire) &&
-                !gGroupChats.load(std::memory_order_acquire) &&
-                !gPrivateTransfers.load(std::memory_order_acquire) &&
-                !gGroupTransfers.load(std::memory_order_acquire) &&
-                gPrivateTransferAccount == nil && gGroupTransferAccount == nil &&
-                gAccountTimer == nil &&
-                !gAccountBlocked && gConfiguredAccount.empty();
-        }
-        if (alreadyDisabled) return YES;
+    NSData *token = privatePacketAccount ?: groupPacketAccount ?: privateTransferAccount ?: groupTransferAccount;
+    if (!token) {
+        if (!gBoundAccountToken) return YES;
         StopAccountMonitor();
+        gPrivatePackets.set(false, 0);
+        gGroupPackets.set(false, 0);
+        gPrivateTransfers.set(false, 0);
+        gGroupTransfers.set(false, 0);
+        gBoundAccountToken = nil;
         gGeneration.fetch_add(1, std::memory_order_acq_rel);
-        CancelCurrentPacket("自动收款已关闭");
-        CancelPendingTransfers();
-        if (gTransferCurrent) FinishTransfer(gTransferCurrent, nullptr);
-        gPrivateChats.store(false, std::memory_order_release);
-        gGroupChats.store(false, std::memory_order_release);
-        {
-            std::lock_guard<std::mutex> lock(gTransferAccountMutex);
-            gPrivateTransferAccount = nil;
-            gGroupTransferAccount = nil;
-        }
-        gPrivateTransfers.store(false, std::memory_order_release);
-        gGroupTransfers.store(false, std::memory_order_release);
-        gPrivatePacketsEpoch.fetch_add(1, std::memory_order_acq_rel);
-        gGroupPacketsEpoch.fetch_add(1, std::memory_order_acq_rel);
-        gPrivateTransfersEpoch.fetch_add(1, std::memory_order_acq_rel);
-        gGroupTransfersEpoch.fetch_add(1, std::memory_order_acq_rel);
+        CancelCurrentPacket(nullptr);
+        CancelTransfers(false);
+        CancelTransfers(true);
         gPacketStatus = nil;
         gTransferStatus = nil;
-        ResetSeen();
-        gAccountBlocked = false;
-        gConfiguredAccount.clear();
+        if (gSeen.count) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, kSeenRetentionSeconds * NSEC_PER_SEC),
+                           dispatch_get_main_queue(), ^{
+                PruneSeen();
+            });
+        }
         return YES;
     }
-    if (!profile || !WCRAutoReceiveSupportsProfile(profile)) {
+    if (!WCRAutoReceiveSupportsProfile(profile) ||
+        ((privateTransferAccount || groupTransferAccount) && !WCRTransferReceiveSupportsProfile(profile))) {
+        WCRAutoReceiveConfigure(nullptr, nil, nil, nil, nil, nil);
         if (error) *error = ReceiveError(@"当前微信构建不支持原生后台收款");
         return NO;
     }
-    const BOOL transferSupported = WCRTransferReceiveSupportsProfile(profile);
-    if (!transferSupported) {
-        privateTransferAccount = nil;
-        groupTransferAccount = nil;
-    }
-    const NativeProfile *native = ProfileForBuild(profile->buildVersion);
-    bool sameConfiguration = false;
-    if (gRuntimePrepared.load(std::memory_order_acquire) &&
-        gNativeProfile.load(std::memory_order_acquire) == native &&
-        gPrivateChats.load(std::memory_order_acquire) == privatePackets &&
-        gGroupChats.load(std::memory_order_acquire) == groupPackets) {
-        std::lock_guard<std::mutex> lock(gTransferAccountMutex);
-        const bool privateMatches = privateTransferAccount.length
-            ? (gPrivateTransfers.load(std::memory_order_acquire) &&
-               [gPrivateTransferAccount isEqualToData:privateTransferAccount])
-            : !gPrivateTransfers.load(std::memory_order_acquire);
-        const bool groupMatches = groupTransferAccount.length
-            ? (gGroupTransfers.load(std::memory_order_acquire) &&
-               [gGroupTransferAccount isEqualToData:groupTransferAccount])
-            : !gGroupTransfers.load(std::memory_order_acquire);
-        sameConfiguration = privateMatches && groupMatches;
-    }
-    if (sameConfiguration) {
-        StartAccountMonitor();
-        return YES;
-    }
-    if (!PrepareRuntime(profile->buildVersion, profile, error)) {
-        gInitFailure = error && *error ? [*error localizedDescription] : nil;
+    if (ActiveNativeProfile() != ProfileForBuild(profile->buildVersion) &&
+        !PrepareRuntime(profile->buildVersion, profile, error)) {
+        WCRAutoReceiveConfigure(nullptr, nil, nil, nil, nil, nil);
         return NO;
     }
-    NSString *currentAccount = StringValue(CurrentAccount());
-    NSData *currentToken = currentAccount.length ? AccountToken(currentAccount) : nil;
-    if (currentToken.length) {
-        const bool bindingMismatch =
-            (privateTransferAccount.length &&
-             ![privateTransferAccount isEqualToData:currentToken]) ||
-            (groupTransferAccount.length &&
-             ![groupTransferAccount isEqualToData:currentToken]);
-        if (bindingMismatch) {
-            ClearAutoReceivePreferences();
-            privatePackets = NO;
-            groupPackets = NO;
-            privateTransferAccount = nil;
-            groupTransferAccount = nil;
-            return WCRAutoReceiveConfigure(nullptr, NO, NO, nil, nil, nil);
-        }
+    const std::string account = CurrentAccount();
+    if (token.length != CC_SHA256_DIGEST_LENGTH ||
+        (privatePacketAccount && !ConstantTimeEqual(token, privatePacketAccount)) ||
+        (groupPacketAccount && !ConstantTimeEqual(token, groupPacketAccount)) ||
+        (privateTransferAccount && !ConstantTimeEqual(token, privateTransferAccount)) ||
+        (groupTransferAccount && !ConstantTimeEqual(token, groupTransferAccount)) ||
+        (!account.empty() && !ConstantTimeEqual(token, AccountToken(StringValue(account))))) {
+        ClearAutoReceivePreferences();
+        WCRAutoReceiveConfigure(nullptr, nil, nil, nil, nil, nil);
+        if (error) *error = ReceiveError(@"收款设置与当前账号不匹配，已关闭自动收款");
+        return NO;
     }
-    const bool canUpdateInPlace =
-        gRuntimePrepared.load(std::memory_order_acquire) &&
-        gNativeProfile.load(std::memory_order_acquire) == native &&
-        !gAccountBlocked && gAccountTimer != nil;
-    if (canUpdateInPlace) {
-        const bool oldPrivatePackets =
-            gPrivateChats.load(std::memory_order_acquire);
-        const bool oldGroupPackets =
-            gGroupChats.load(std::memory_order_acquire);
-        const bool oldPrivateTransfers =
-            gPrivateTransfers.load(std::memory_order_acquire);
-        const bool oldGroupTransfers =
-            gGroupTransfers.load(std::memory_order_acquire);
-        const bool privateTransferEnabled =
-            transferSupported && privateTransferAccount.length != 0;
-        const bool groupTransferEnabled =
-            transferSupported && groupTransferAccount.length != 0;
-        bool privateTokenChanged = false;
-        bool groupTokenChanged = false;
-        {
-            std::lock_guard<std::mutex> lock(gTransferAccountMutex);
-            privateTokenChanged = privateTransferEnabled
-                ? (!gPrivateTransferAccount ||
-                   ![gPrivateTransferAccount isEqualToData:privateTransferAccount])
-                : (gPrivateTransferAccount != nil);
-            groupTokenChanged = groupTransferEnabled
-                ? (!gGroupTransferAccount ||
-                   ![gGroupTransferAccount isEqualToData:groupTransferAccount])
-                : (gGroupTransferAccount != nil);
-            gPrivateTransferAccount = [privateTransferAccount copy];
-            gGroupTransferAccount = [groupTransferAccount copy];
-        }
-        const bool invalidatePrivate = oldPrivateTransfers && privateTokenChanged;
-        const bool invalidateGroup = oldGroupTransfers && groupTokenChanged;
-        gPrivateChats.store(privatePackets, std::memory_order_release);
-        gGroupChats.store(groupPackets, std::memory_order_release);
-        gPrivateTransfers.store(privateTransferEnabled, std::memory_order_release);
-        gGroupTransfers.store(groupTransferEnabled, std::memory_order_release);
-        if (oldPrivatePackets != privatePackets) {
-            gPrivatePacketsEpoch.fetch_add(1, std::memory_order_acq_rel);
-        }
-        if (oldGroupPackets != groupPackets) {
-            gGroupPacketsEpoch.fetch_add(1, std::memory_order_acq_rel);
-        }
-        if (oldPrivateTransfers != privateTransferEnabled || privateTokenChanged) {
-            gPrivateTransfersEpoch.fetch_add(1, std::memory_order_acq_rel);
-        }
-        if (oldGroupTransfers != groupTransferEnabled || groupTokenChanged) {
-            gGroupTransfersEpoch.fetch_add(1, std::memory_order_acq_rel);
-        }
-
-        if (gCurrent &&
-            !(gCurrent->receipt.group ? groupPackets : privatePackets)) {
-            FinishPacket(gCurrent, nullptr);
-        }
-        std::deque<std::shared_ptr<Attempt>> keptPackets;
-        for (const auto &pending : gPending) {
-            if (pending->receipt.group ? groupPackets : privatePackets) {
-                keptPackets.push_back(pending);
-            }
-        }
-        gPending.swap(keptPackets);
-
-        const auto invalidTransfer = [&](const std::shared_ptr<Attempt> &attempt) {
-            return attempt->receipt.group ? invalidateGroup : invalidatePrivate;
-        };
-        if (gTransferCurrent && invalidTransfer(gTransferCurrent)) {
-            FinishTransfer(gTransferCurrent, nullptr);
-        }
-        std::deque<std::shared_ptr<Attempt>> keptTransfers;
-        for (const auto &pending : gTransferPending) {
-            if (!invalidTransfer(pending)) keptTransfers.push_back(pending);
-        }
-        gTransferPending.swap(keptTransfers);
-
-        if (!gCurrent && !gPending.empty() &&
-            (gPrivateChats.load(std::memory_order_acquire) ||
-             gGroupChats.load(std::memory_order_acquire))) {
-            WCRAutoReceivePump();
-        }
-        if (!gTransferCurrent && !gTransferPending.empty() && AnyTransfersEnabled()) {
-            PumpTransfer();
-        }
-        StartAccountMonitor();
-        return YES;
+    if (gBoundAccountToken && !ConstantTimeEqual(gBoundAccountToken, token)) {
+        WCRAutoReceiveConfigure(nullptr, nil, nil, nil, nil, nil);
     }
-    gInitFailure = nil;
-    gGeneration.fetch_add(1, std::memory_order_acq_rel);
-    CancelCurrentPacket("自动处理配置已更新");
-    CancelPendingTransfers();
-    if (gTransferCurrent) FinishTransfer(gTransferCurrent, nullptr);
-    gAccountBlocked = false;
-    gConfiguredAccount = CurrentAccount();
-    gEnabledAt.store(static_cast<int64_t>(std::time(nullptr)), std::memory_order_release);
-    gPrivateChats.store(privatePackets, std::memory_order_release);
-    gGroupChats.store(groupPackets, std::memory_order_release);
-    {
-        std::lock_guard<std::mutex> lock(gTransferAccountMutex);
-        gPrivateTransferAccount = [privateTransferAccount copy];
-        gGroupTransferAccount = [groupTransferAccount copy];
+    if (!gBoundAccountToken) {
+        gGeneration.fetch_add(1, std::memory_order_acq_rel);
+        gBoundAccountToken = [token copy];
     }
-    const bool nativeTransfers =
-        native && native->transferTask && native->transferSubscribe;
-    gPrivateTransfers.store(nativeTransfers && privateTransferAccount.length != 0,
-                            std::memory_order_release);
-    gGroupTransfers.store(nativeTransfers && groupTransferAccount.length != 0,
-                          std::memory_order_release);
-    gPrivatePacketsEpoch.fetch_add(1, std::memory_order_acq_rel);
-    gGroupPacketsEpoch.fetch_add(1, std::memory_order_acq_rel);
-    gPrivateTransfersEpoch.fetch_add(1, std::memory_order_acq_rel);
-    gGroupTransfersEpoch.fetch_add(1, std::memory_order_acq_rel);
-    gPacketStatus = nil;
-    gTransferStatus = nil;
-    ResetSeen();
+    const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    gPrivatePackets.set(privatePacketAccount != nil, nowMs);
+    gGroupPackets.set(groupPacketAccount != nil, nowMs);
+    gPrivateTransfers.set(privateTransferAccount != nil, nowMs);
+    gGroupTransfers.set(groupTransferAccount != nil, nowMs);
+    if (gPackets.current && !GateFor(gPackets.current->receipt).enabled.load()) {
+        FinishPacket(gPackets.current, nullptr);
+    }
+    gPackets.promote();
+    if (!privateTransferAccount) CancelTransfers(false);
+    if (!groupTransferAccount) CancelTransfers(true);
     StartAccountMonitor();
+    WCRAutoReceivePump();
+    PumpTransfer(false);
+    PumpTransfer(true);
     return YES;
-}
-
-NSString *WCRAutoReceiveStatus(BOOL transfer) {
-    const NativeProfile *profile = ActiveNativeProfile();
-    if (!profile) return gInitFailure ?: @"正在等待原生收款接口就绪";
-    if (!transfer) {
-        if (!gPrivateChats.load() && !gGroupChats.load()) return @"自动领取已关闭";
-        return gPacketStatus ?: @"等待后台新红包";
-    }
-    if (!AnyTransfersEnabled()) return @"自动接收已关闭";
-    NSString *account = StringValue(CurrentAccount());
-    if (!account.length) return @"等待微信登录状态";
-    if (!AnyTransferBindingMatches(account)) {
-        return @"已绑定其他微信账号，已跳过转账";
-    }
-    return gTransferStatus ?: @"等待后台新转账";
 }
 
 void WCRAutoReceiveObserveFinalizedObject(const void *object, uint32_t mode) {
     if (!object || mode != 1 || !ActiveNativeProfile()) return;
-    const bool packets = gPrivateChats.load(std::memory_order_acquire) ||
-                         gGroupChats.load(std::memory_order_acquire);
+    const bool packets = AnyPacketsEnabled();
     const bool transfers = AnyTransfersEnabled();
     if (!packets && !transfers) return;
     @autoreleasepool {
@@ -1930,4 +1733,3 @@ void WCRAutoReceiveObserveFinalizedObject(const void *object, uint32_t mode) {
         }
     }
 }
-

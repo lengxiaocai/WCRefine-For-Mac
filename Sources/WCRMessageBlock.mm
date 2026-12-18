@@ -84,7 +84,7 @@ void *gPrepareTrampoline = nullptr;
 #if defined(__arm64__)
 uintptr_t gPrepareTrampolineEntry = 0;
 #endif
-StringAssignFn gStringAssign = nullptr;
+std::atomic<StringAssignFn> gStringAssign{nullptr};
 uint64_t gMessageContentOffset = kMessageContentOffset;
 uint64_t gMessagePushOffset = kMessagePushOffset;
 
@@ -492,7 +492,8 @@ static BOOL RewriteSourceAsSystemTip(void *source,
                                      NSString *seenName,
                                      NSString *session,
                                      NSString *typeKey) {
-    if (!gStringAssign) return NO;
+    auto assign = gStringAssign.load(std::memory_order_acquire);
+    if (!assign) return NO;
     const void *content = HolderString(source, kSourceContentHolderOffset);
     if (!content) return NO;
     try {
@@ -501,7 +502,7 @@ static BOOL RewriteSourceAsSystemTip(void *source,
         if (!bytes || bytes[0] == '\0') return NO;
         std::string xml = SystemTipXML(std::string(bytes), session);
         if (xml.empty()) return NO;
-        gStringAssign(const_cast<void *>(content), &xml);
+        assign(const_cast<void *>(content), &xml);
         return WriteSourceType(source, kSystemTipType);
     } catch (...) {
         return NO;
@@ -589,7 +590,7 @@ __attribute__((naked)) static void WCRMessageBlockPrepareStub(void) {
 __attribute__((visibility("hidden"))) void *gWCRMessageBlockPrepareTrampoline = nullptr;
 
 void WCRMessageBlockPrepareSource(void *source) {
-    if (!source || !gStringAssign || !WCRMessageBlockEnabled()) return;
+    if (!source || !gStringAssign.load(std::memory_order_acquire) || !WCRMessageBlockEnabled()) return;
     @autoreleasepool {
         try {
             if (!WCRMessageBlockShowTip()) return;
@@ -634,17 +635,17 @@ using WCRMessageBlockFilterFn = BOOL (*)(void *, void *);
 using WCRMessageBlockPrepareFn = void (*)(void *, void *);
 static WCRX86Hook gX86FilterHook = {};
 static WCRX86Hook gX86PrepareHook = {};
-static WCRMessageBlockFilterFn gOriginalFilter = nullptr;
-static WCRMessageBlockPrepareFn gOriginalPrepare = nullptr;
 
 static BOOL WCRMessageBlockFilterHook(void *manager, void *message) {
-    if (WCRMessageBlockShouldFilterMessageObject(message)) return YES;
-    return gOriginalFilter ? gOriginalFilter(manager, message) : NO;
+    if (gInstalled.load() && WCRMessageBlockShouldFilterMessageObject(message)) return YES;
+    auto original = gX86FilterHook.original<WCRMessageBlockFilterFn>();
+    return original ? original(manager, message) : NO;
 }
 
 static void WCRMessageBlockPrepareHook(void *message, void *source) {
-    WCRMessageBlockPrepareSource(source);
-    if (gOriginalPrepare) gOriginalPrepare(message, source);
+    if (gInstalled.load()) WCRMessageBlockPrepareSource(source);
+    auto original = gX86PrepareHook.original<WCRMessageBlockPrepareFn>();
+    if (original) original(message, source);
 }
 #endif
 
@@ -1120,7 +1121,6 @@ BOOL WCRMessageBlockInstall(const WCRPatchProfile *profile, NSError **error) {
         }
         gPrepareEntry = prepare;
         gPrepareTrampoline = gX86PrepareHook.trampoline;
-        gOriginalPrepare = reinterpret_cast<WCRMessageBlockPrepareFn>(gX86PrepareHook.trampoline);
     }
 
     auto *filterEntry = reinterpret_cast<uint8_t *>(
@@ -1131,17 +1131,15 @@ BOOL WCRMessageBlockInstall(const WCRPatchProfile *profile, NSError **error) {
                            reinterpret_cast<void *>(&WCRMessageBlockFilterHook),
                            error)) {
         if (gX86PrepareHook.installed) {
-            WCRX86HookUninstall(&gX86PrepareHook, nullptr);
+            if (!WCRX86HookUninstall(&gX86PrepareHook, error)) return NO;
             gPrepareEntry = nullptr;
             gPrepareTrampoline = nullptr;
-            gOriginalPrepare = nullptr;
         }
         gStringAssign = nullptr;
         return NO;
     }
     gEntry = filterEntry;
     gTrampoline = gX86FilterHook.trampoline;
-    gOriginalFilter = reinterpret_cast<WCRMessageBlockFilterFn>(gX86FilterHook.trampoline);
     gInstalled.store(true);
     return YES;
 #else
@@ -1196,7 +1194,6 @@ BOOL WCRMessageBlockInstall(const WCRPatchProfile *profile, NSError **error) {
 }
 
 BOOL WCRMessageBlockUninstall(NSError **error) {
-    if (!gInstalled.load()) return YES;
 #if defined(__x86_64__)
     if (gX86PrepareHook.installed &&
         !WCRX86HookUninstall(&gX86PrepareHook, error)) {
@@ -1212,9 +1209,9 @@ BOOL WCRMessageBlockUninstall(NSError **error) {
     gTrampoline = nullptr;
     gPrepareTrampoline = nullptr;
     gStringAssign = nullptr;
-    // Keep gOriginalFilter / gOriginalPrepare alive for in-flight calls.
     return YES;
 #else
+    if (!gInstalled.load()) return YES;
     if (gPrepareEntry &&
         !WCRPatchCodeBytes(gPrepareEntry, gPrepareSaved, sizeof(gPrepareSaved), error)) {
         return NO;

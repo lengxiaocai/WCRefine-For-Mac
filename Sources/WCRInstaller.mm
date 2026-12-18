@@ -91,9 +91,14 @@ static BOOL WCRCopyItem(NSURL *source, NSURL *destination, NSError **error) {
 // sandbox and the capabilities needed by the copy, but drop the provisioning
 // identifiers that AMFI rejects for an unsigned team.
 static void WCRStripRestrictedEntitlements(NSMutableDictionary<NSString *, id> *entitlements) {
+#if defined(__x86_64__)
     [entitlements removeObjectForKey:@"com.apple.application-identifier"];
     [entitlements removeObjectForKey:@"com.apple.developer.team-identifier"];
     [entitlements removeObjectForKey:@"com.apple.security.keychain-access-groups"];
+    [entitlements removeObjectForKey:@"keychain-access-groups"];
+#else
+    (void)entitlements;
+#endif
 }
 
 
@@ -256,6 +261,10 @@ BOOL WCRInstallEnhancedCopyWithOptions(NSURL *sourceApp,
             ? @(inspection.profile.displayVersion)
             : versionLabel;
         WCRReport(progress, [NSString stringWithFormat:@"已识别微信 %@（%@）", display, buildLabel]);
+    } else if (inspection.profile.buildVersion) {
+        if (error) *error = WCRInstallError(inspection.failureReason.length
+            ? inspection.failureReason : @"已登记的微信构建校验失败，已停止安装");
+        return NO;
     } else {
         WCRReport(progress, [NSString stringWithFormat:@"微信 %@（%@）未完全匹配，仍继续安装",
                                                        versionLabel, buildLabel]);
@@ -476,6 +485,33 @@ BOOL WCRInstallEnhancedCopyWithOptions(NSURL *sourceApp,
                 @"LaunchServices.framework/Support/lsregister",
                 @[@"-f", destinationPath], &operationError)) {
             WCRReport(progress, @"LaunchServices 登记未完成（首次启动后自动补上），不影响使用。");
+        }
+
+        // 管理 App 与源码命令行构建都将其他应用扩展宿主放在 dylib 同目录。
+        // 安装或登记失败时只提示，不阻断增强版微信本身的使用。
+        NSURL *sourceShare = [[[NSURL fileURLWithPath:dylibPath] URLByDeletingLastPathComponent]
+            URLByAppendingPathComponent:@"WCRefineShare.app" isDirectory:YES];
+        if ([fileManager fileExistsAtPath:sourceShare.path]) {
+            NSURL *supportURL = [[fileManager URLsForDirectory:NSApplicationSupportDirectory
+                                                    inDomains:NSUserDomainMask].firstObject
+                URLByAppendingPathComponent:@"WCRefine" isDirectory:YES];
+            NSURL *installedShare = [supportURL URLByAppendingPathComponent:@"WCRefineShare.app"
+                                                                isDirectory:YES];
+            WCRReport(progress, @"安装其他应用扩展…");
+            NSError *shareError = nil;
+            if (!WCRRunProcess(@"/usr/bin/codesign",
+                               @[@"--verify", @"--deep", @"--strict", sourceShare.path],
+                               &shareError) ||
+                ![fileManager createDirectoryAtURL:supportURL withIntermediateDirectories:YES
+                                       attributes:nil error:&shareError] ||
+                !WCRCopyItem(sourceShare, installedShare, &shareError) ||
+                !WCRRunProcess(@"/System/Library/Frameworks/CoreServices.framework/Frameworks/"
+                               @"LaunchServices.framework/Support/lsregister",
+                               @[@"-f", installedShare.path], &shareError)) {
+                WCRReport(progress, [NSString stringWithFormat:
+                    @"其他应用扩展安装未完成（%@），不影响微信主功能。",
+                    shareError.localizedDescription ?: @"未知错误"]);
+            }
         }
         WCRReport(progress, [NSString stringWithFormat:@"完成: %@", destinationPath]);
     } @catch (NSError *caught) {

@@ -1,5 +1,4 @@
 #import "WCRConfigStore.h"
-#import "WCRAutoReceive.h"
 
 #import "WCRContactName.h"
 
@@ -41,10 +40,7 @@ void WCRConfigStoreBumpRevision(void) {
 }
 
 static BOOL LocalOnlyPreference(NSString *key) {
-    return [key isEqualToString:kWCRRedPacketPrivateKey] || [key isEqualToString:kWCRRedPacketGroupKey] ||
-           [key isEqualToString:kWCRTransferAccountKey] ||
-           [key isEqualToString:kWCRTransferPrivateAccountKey] ||
-           [key isEqualToString:kWCRTransferGroupAccountKey];
+    return [key hasPrefix:@"WCRefineMacAutoRedPacket"] || [key hasPrefix:@"WCRefineMacAutoTransfer"];
 }
 
 static NSDictionary *Preferences(void) {

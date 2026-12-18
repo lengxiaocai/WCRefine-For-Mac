@@ -1,5 +1,6 @@
 #import <Foundation/Foundation.h>
 #import "WCRPatchProfiles.h"
+#include <atomic>
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -8,14 +9,20 @@ NS_ASSUME_NONNULL_BEGIN
 /// The first `length` bytes at `entry` must be whole instructions with no
 /// RIP-relative operands. They are copied into a trampoline that jumps back to
 /// `entry + length`, and `entry` is patched with a 5-byte relative jump.
-typedef struct {
+struct WCRX86Hook {
     uint8_t *entry;
     uint8_t saved[16];
     size_t length;
-    void *trampoline;
+    std::atomic<void *> trampoline;
     void *island;
+    void *callback;
     BOOL installed;
-} WCRX86Hook;
+
+    template <typename Function>
+    Function original() const {
+        return reinterpret_cast<Function>(trampoline.load(std::memory_order_acquire));
+    }
+};
 
 /// Installs a hook at `entry`. `expected` is compared over `expectedLength`
 /// bytes before writing. `length` must be between 5 and 16 and must end on an
