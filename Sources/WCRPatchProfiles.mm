@@ -1278,10 +1278,9 @@ BOOL WCRCheckDylibProfile(NSString *path,
             }
             const uint8_t *actual = slice + patchOffset;
             if (memcmp(actual, patch.expected, patch.length) == 0) continue;
-            if (memcmp(actual, patch.replacement, patch.length) == 0) {
-                *alreadyPatched = YES;
-                continue;
-            }
+            // 这些是可选功能补丁，单独出现不代表主防撤回补丁已应用。
+            // alreadyPatched 只由 profile->patchAddress 决定。
+            if (memcmp(actual, patch.replacement, patch.length) == 0) continue;
             NSMutableString *bytes = [NSMutableString string];
             for (size_t byteIndex = 0; byteIndex < patch.length; ++byteIndex) {
                 [bytes appendFormat:@"%02X", actual[byteIndex]];
