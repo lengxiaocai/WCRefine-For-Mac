@@ -1195,6 +1195,7 @@ BOOL WCRMessageBlockInstall(const WCRPatchProfile *profile, NSError **error) {
 
 BOOL WCRMessageBlockUninstall(NSError **error) {
 #if defined(__x86_64__)
+    gInstalled.store(false);
     if (gX86PrepareHook.installed &&
         !WCRX86HookUninstall(&gX86PrepareHook, error)) {
         return NO;
@@ -1203,7 +1204,6 @@ BOOL WCRMessageBlockUninstall(NSError **error) {
         !WCRX86HookUninstall(&gX86FilterHook, error)) {
         return NO;
     }
-    gInstalled.store(false);
     gEntry = nullptr;
     gPrepareEntry = nullptr;
     gTrampoline = nullptr;

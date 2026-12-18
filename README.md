@@ -108,7 +108,9 @@ make dist
 - `build/WCRefineMac.dylib`
 - `build/wcrefine-check`
 
-`make dist` 生成源码归档和通用（arm64 + x86_64）安装包，并输出 SHA-256 校验文件。为兼容既有 Apple Silicon 更新源，通用包文件名仍为 `macos-arm64.zip`；内容含 arm64 与 x86_64。需要只构建本机架构时使用 `make ARCHS=arm64 all`，Intel 使用 `make ARCHS=x86_64 all`。
+`make dist` 生成源码归档和通用（arm64 + x86_64）安装包，并输出 SHA-256 校验文件。为兼容既有 Apple Silicon 更新源，通用包文件名仍为 `macos-arm64.zip`，内容含 arm64 与 x86_64。
+
+单架构调试可使用 `make ARCHS=arm64 all` 或 `make ARCHS=x86_64 all`。安装器会检查插件是否覆盖微信主程序的所有受支持架构。给通用版微信安装时，请用 `make all` 构建通用版插件。
 
 ## 如何使用
 

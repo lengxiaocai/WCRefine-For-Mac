@@ -3255,6 +3255,10 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
             [self showFailureTitle:@"无法开启多选突破" error:error];
         } else if (!enable) {
             [self setMultiSelectLimitEnabled:YES];
+            if (![self syncMultiSelectLimit:nil]) {
+                [self setMultiSelectLimitEnabled:NO];
+                [self syncMultiSelectLimit:nil];
+            }
             [self showFailureTitle:@"无法关闭多选突破" error:error];
         }
     }
@@ -3276,6 +3280,10 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
             [self showFailureTitle:@"无法开启转发突破上限" error:error];
         } else if (!enable) {
             [self setForwardLimitEnabled:YES];
+            if (![self syncForwardLimit:nil]) {
+                [self setForwardLimitEnabled:NO];
+                [self syncForwardLimit:nil];
+            }
             [self showFailureTitle:@"无法关闭转发突破上限" error:error];
         }
     }
@@ -3297,6 +3305,10 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
             [self showFailureTitle:@"无法开启自动勾选合并" error:error];
         } else if (!enable) {
             [self setAutoMergeEnabled:YES];
+            if (![self syncAutoMerge:nil]) {
+                [self setAutoMergeEnabled:NO];
+                [self syncAutoMerge:nil];
+            }
             [self showFailureTitle:@"无法关闭自动勾选合并" error:error];
         }
     }
@@ -3339,6 +3351,10 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
             [self showFailureTitle:@"无法开启禁用消息折叠" error:error];
         } else if (!enable) {
             [self setMessageNoFoldEnabled:YES];
+            if (![self syncMessageFold:nil]) {
+                [self setMessageNoFoldEnabled:NO];
+                [self syncMessageFold:nil];
+            }
             [self showFailureTitle:@"无法关闭禁用消息折叠" error:error];
         }
     }
@@ -3382,6 +3398,10 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
         } else if (!enable) {
             [self setMessageBlockEnabled:YES];
             [self syncMessageBlock:nil];
+            if (!WCRMessageBlockIsInstalled()) {
+                [self setMessageBlockEnabled:NO];
+                [self syncMessageBlock:nil];
+            }
             [self showFailureTitle:@"无法关闭消息屏蔽" error:error];
         }
     }
