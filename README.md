@@ -1,6 +1,7 @@
 # WCRefine for Mac
 
 **Mac 微信优化增强工具** · 复制一份微信载入本地动态库，原版 App 不被改写
+
 [![macOS 12+](https://img.shields.io/badge/macOS-12%2B-000000?style=flat-square&logo=apple&logoColor=white)](#环境要求) [![arm64 / x86_64](https://img.shields.io/badge/arch-arm64%20%7C%20x86__64-555555?style=flat-square)](#兼容版本) [![License MIT](https://img.shields.io/badge/license-MIT-07C160?style=flat-square)](LICENSE) [![GitHub stars](https://img.shields.io/github/stars/plumblossom26/WCRefine-For-Mac?style=flat-square&color=07C160)](https://github.com/plumblossom26/WCRefine-For-Mac/stargazers) [![Telegram](https://img.shields.io/badge/Telegram-@WCRefine-26A5E4?style=flat-square&logo=telegram&logoColor=white)](https://t.me/WCRefine)
 
 ![WCRefine for Mac 功能示意](Resources/WCRefine-hero.png)
