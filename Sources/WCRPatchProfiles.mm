@@ -2013,6 +2013,70 @@ BOOL WCRInstallVoiceTextViewNullGuard(NSError **error) {
     return YES;
 }
 
+BOOL WCRInstallDisplayTextNullGuard(NSError **error) {
+    const WCRPatchProfile *profile = WCRProfileForMainBundle(error);
+    if (!profile) return NO;
+    if (WCRProfileCPUType(profile) != kArm64CpuType) return YES;
+    if (strcmp(profile->buildVersion, "270692") != 0) return YES;
+
+    uintptr_t slide = 0;
+    if (!WCRFindLoadedWeChatDylib(&slide)) {
+        if (error) *error = WCRError(@"wechat.dylib 尚未加载");
+        return NO;
+    }
+
+    // 取消息展示文案的函数 0x659cc0：x20 是消息 view-model，x22 = x20 + 0x120
+    // 是内嵌的 MessageData。它把 MessageData + 0x218 的 shared_ptr 当多态对象
+    // dynamic_cast 到系统消息接口，拿到 x21 后读 [x21, #0x1c4]。
+    // 转换失败或 shared_ptr 为空时 x21 = 0、w22 = 1，0x659d74 的 orr 让 w8
+    // 必为 1，tbz 不跳，直接读 [x21, #0x1c4] → 读地址 0x1c4 闪退。
+    //
+    // 不能改 0x659d74 的 orr：x21 有效但 [x21, #0x278] 为空时 w22 也是 1
+    // （群系统提示「某某退出了群聊」就是这种，[x21, #0x1c4] != 1 走 0x659df8
+    // 取模板文案）。把 orr 换成 bic 会连这种正常消息一起清掉最低位，错误跳进
+    // 0x659dcc 的自撤文案分支，整屏显示「你撤回了一条消息」。
+    // 旧版 bic 防护如果还在内存里，先恢复成原始 orr。
+    static const uint8_t orrOriginal[4] = {0x08, 0x00, 0x16, 0x2a};  // orr w8, w0, w22
+    static const uint8_t orrOldGuard[4] = {0x08, 0x00, 0x36, 0x0a};  // bic w8, w0, w22
+    uint8_t *orrSite = reinterpret_cast<uint8_t *>(slide + 0x659d74);
+    uint8_t orrCurrent[4];
+    memcpy(orrCurrent, orrSite, sizeof(orrCurrent));
+    if (memcmp(orrCurrent, orrOldGuard, sizeof(orrOldGuard)) == 0 &&
+        !WCRWriteProcessBytes(orrSite, orrOriginal, sizeof(orrOriginal), error)) {
+        return NO;
+    }
+
+    // 空指针防护只拦真正为空的路径：shared_ptr 为空（0x659ce8）或
+    // dynamic_cast 失败（0x659d04）都会跳到 0x659d50。这里原来清空两个
+    // shared_ptr 槽位、置 x21 = 0 和 w22 = 1，然后继续读 [x21, #0x1c4]。
+    // 把 0x659d50 的 16 字节改成：先清零 [sp,#0x20..#0x3f]（收尾释放不会碰
+    // 野指针），再直接跳 0x659dcc 的自撤文案分支，不再访问 x21。
+    // 有效 x21 的路径不经过这里，保持原生逻辑不变。
+    static const uint8_t nullPathOriginal[16] = {
+        0x15, 0x00, 0x80, 0xd2,  // mov x21, #0
+        0xff, 0x7f, 0x03, 0xa9,  // stp xzr, xzr, [sp, #0x30]
+        0x36, 0x00, 0x80, 0x52,  // mov w22, #1
+        0xff, 0x7f, 0x02, 0xa9,  // stp xzr, xzr, [sp, #0x20]
+    };
+    static const uint8_t nullPathApplied[16] = {
+        0xff, 0x7f, 0x03, 0xa9,  // stp xzr, xzr, [sp, #0x30]
+        0xff, 0x7f, 0x02, 0xa9,  // stp xzr, xzr, [sp, #0x20]
+        0x1d, 0x00, 0x00, 0x14,  // b 0x659dcc
+        0x1f, 0x20, 0x03, 0xd5,  // nop
+    };
+    uint8_t *site = reinterpret_cast<uint8_t *>(slide + 0x659d50);
+    uint8_t current[16];
+    memcpy(current, site, sizeof(current));
+    if (memcmp(current, nullPathApplied, sizeof(nullPathApplied)) == 0) return YES;
+    if (memcmp(current, nullPathOriginal, sizeof(nullPathOriginal)) != 0) {
+        if (error) {
+            *error = WCRError(@"消息展示文案空指针防护的指令和 270692 不一致，没有写入");
+        }
+        return NO;
+    }
+    return WCRWriteProcessBytes(site, nullPathApplied, sizeof(nullPathApplied), error);
+}
+
 BOOL WCRApplyAntiRevokePatch(NSError **error) {
     const WCRPatchProfile *profile = WCRProfileForMainBundle(error);
     if (!profile) return NO;

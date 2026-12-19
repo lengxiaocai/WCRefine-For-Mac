@@ -303,6 +303,14 @@ BOOL WCRInstallBrandSearchDumpGuard(NSError **error);
 /// 字节对不上就不写。其它构建直接返回 YES。
 BOOL WCRInstallVoiceTextViewNullGuard(NSError **error);
 
+/// 270692：取消息展示文案的 0x659cc0 把 MessageData + 0x218 的 shared_ptr
+/// dynamic_cast 后不判空就读 [x21, #0x1c4]。shared_ptr 为空或转换失败时
+/// x21 = 0，直接读 0x1c4 闪退。
+/// 在空路径 0x659d50 清零 shared_ptr 槽位后改跳 0x659dcc 的自撤文案分支；
+/// 0x659d74 的 orr w8, w0, w22 保持原样，x21 有效的系统提示（群退群等）
+/// 不受影响。字节对不上就不写。其它构建直接返回 YES。
+BOOL WCRInstallDisplayTextNullGuard(NSError **error);
+
 /// Applies or restores the memory-only patch in the current WeChat process.
 BOOL WCRApplyAntiRevokePatch(NSError **error);
 BOOL WCRRestoreAntiRevokePatch(NSError **error);

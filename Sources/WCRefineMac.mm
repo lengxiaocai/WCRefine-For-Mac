@@ -4044,6 +4044,17 @@ static BOOL WCRApplyStartupMode(NSError **error) {
             os_log_error(WCRLog(), "voice text view null guard failed: %{public}@", message);
         }
     }
+    // 拦截撤回后 type 10000 的提示消息在取展示文案时会读空的接口指针闪退。
+    // 字节对不上就不写。wechat.dylib 还没映射时下一次启动重试再装。
+    NSError *displayGuardError = nil;
+    if (!WCRInstallDisplayTextNullGuard(&displayGuardError)) {
+        NSString *message = displayGuardError.localizedDescription ?: @"";
+        if ([message containsString:@"尚未加载"]) {
+            os_log_debug(WCRLog(), "display text null guard pending: %{public}@", message);
+        } else {
+            os_log_error(WCRLog(), "display text null guard failed: %{public}@", message);
+        }
+    }
     [gMenuController syncMessageCapture:nil];
     // 头像圆角开着就安装绘制钩子。失败不清偏好。
     [gMenuController syncAvatarRound:nil];
