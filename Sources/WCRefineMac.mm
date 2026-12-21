@@ -300,11 +300,12 @@ static void WCRHideNativeMenuStateColumn(NSMenuItem *item) {
 /// SelectAny 让每一行各自勾选，不再互相覆盖。
 static void WCRUseIndependentMenuChecks(NSMenu *menu) {
     if (!menu) return;
-    if (@available(macOS 14.0, *)) {
-        if (menu.selectionMode != NSMenuSelectionModeSelectAny) {
-            menu.selectionMode = NSMenuSelectionModeSelectAny;
-        }
+
+    SEL setter = NSSelectorFromString(@"setSelectionMode:");
+    if ([menu respondsToSelector:setter]) {
+        ((void (*)(id, SEL, NSInteger))objc_msgSend)(menu, setter, 2);
     }
+
     for (NSMenuItem *item in menu.itemArray) {
         if (item.submenu && item.submenu != menu) {
             WCRUseIndependentMenuChecks(item.submenu);
