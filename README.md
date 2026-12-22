@@ -23,7 +23,7 @@
 
 能力：
 
-- **查询客户历史沟通**：`history` 读取 WCRSupport 的 `support.sqlite`，或按 `--wechat-account/--keys-file/--room` 直接查询本地微信账号数据库；也可用 `--contact` 按 wxid、微信号、备注或昵称解析 `contact.db` 后查询联系人会话。支持 `--history-file`、`--sqlite-export`、`--keyword`、`--since/--until`、`--limit`、`--json`；微信来源加 `--include-non-text` 可同时返回图片、表情、链接/文件、系统消息等摘要，加 `--resolve-images --image-dir <目录>` 可解密图片并输出可供 AI 读取的本地图片路径及原始 `.dat` 物理路径。
+- **查询客户历史沟通**：`history` 读取 WCRSupport 的 `support.sqlite`，或按 `--wechat-account/--keys-file/--room` 直接查询本地微信账号数据库；也可用 `--contact` 按 wxid、微信号、备注或昵称解析 `contact.db` 后查询联系人会话。支持 `--history-file`、`--sqlite-export`、`--keyword`、`--since/--until`、`--limit`、`--json`；微信来源加 `--include-non-text` 可同时返回图片、表情、链接/文件、系统消息等摘要。加 `--resolve-media --image-dir <目录>` 会解密图片并输出可供 AI 读取的本地路径，同时给出链接 `link_url`、已下载文件 `file_path`、视频 `video_path`/`video_thumb_path`、引用、语音与表情等结构化媒体信息。
 - **识别新增需求和需求变更**：`requirements` 读取已跟踪事项；加 `--analyze` 调用模型分析历史并合并。输出 `new_requirements` 与带 `ref/before/after` 的 `requirement_changes`。
 - **识别 Bug 反馈**：`bugs` 同样支持已跟踪事项与 `--analyze`，输出 `bug_reports`（含 `severity/environment/repro_steps`）和 `clarifying_questions`。
 - **关联本地项目**：`projects register/list/remove/match` 维护 `~/Library/Application Support/WCRSupport/projects.json`，按别名、会话、关键词或描述匹配本地路径与 Git 分支。
@@ -271,6 +271,7 @@ tccutil reset ScreenCapture com.tencent.xinWeChat
    支持 `--keyword`、`--since/--until`、`--count`；方向默认根据账号目录名推断 wxid，推断不准时用 `--self-wxid` 指定当前账号。默认只输出文字消息，正文中的群成员发送者前缀会去掉；若消息正文为 zstd 压缩，需先安装可选依赖 `python3 -m pip install --user zstandard`；未安装时会明确报错而不会静默漏消息。
    WeChat Skill 查询私聊可运行 `python3 Tools/wechat_skill.py history --wechat-account <账号> --keys-file all_keys.json --contact <wxid/微信号/备注/昵称> --json`；加 `--include-non-text` 可同时返回图片、表情、链接/文件、通话、系统消息的格式化摘要。
    图片消息可加 `--resolve-images --image-dir <目录>` 解密为标准图片（优先 `_h` 高清副本，其次 `.dat`，最后 `_t` 缩略图），输出 `image_dat_paths` 原始 `.dat` 物理路径和 `image_path` 解密后图片路径；wxgf/HEVC 会跳过并尝试缩略图。V2 图片 AES key 从本机 `app_data/net/kvcomm/key_<uin>_*.statistic` 与账号 wxid 派生并经图片模板校验，不读取进程内存。解密图片默认/指定目录权限为 0700、文件 0600，属于明文敏感数据，用完后请自行清理。
+   使用 `--resolve-media` 可一次解析图片、链接、文件、视频、语音、引用和表情：链接返回 `link_title/link_url`；文件在 `msg/file/<年月>/<文件名>` 返回 `file_path(s)`（未下载给 `file_error`）；视频在 `msg/video` 返回 `video_path(s)` 与 `video_thumb_path(s)`（缩略图为 JPG，可直接交给视觉模型；仅有缩略图时也会返回路径并提示 `video_error`）；语音仅返回时长/格式/大小元数据，不返回 `aeskey`；表情返回 `emoji_md5` 等信息。
 4. 如需把数据库全量解密为明文文件（与参考项目的 `decrypt_db.py` 对应），运行：
 
    ```bash

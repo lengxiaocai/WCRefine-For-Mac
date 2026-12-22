@@ -316,17 +316,20 @@ def load_history_from_args(args, default_limit=50):
     )
     if source_count > 1:
         raise SkillError("一次只能选择一种微信历史来源")
-    resolve_images = bool(
+    resolve_media_requested = bool(
         getattr(args, "resolve_images", False)
+        or getattr(args, "resolve_media", False)
         or getattr(args, "image_dir", None) is not None
     )
     include_non_text = bool(
-        getattr(args, "include_non_text", False) or resolve_images
+        getattr(args, "include_non_text", False) or resolve_media_requested
     )
     image_dir = None
-    if resolve_images:
+    if resolve_media_requested:
         if not getattr(args, "wechat_account", None):
-            raise SkillError("--resolve-images / --image-dir 只支持配合 --wechat-account 使用")
+            raise SkillError(
+                "--resolve-images / --resolve-media / --image-dir 只支持配合 --wechat-account 使用"
+            )
         image_dir = getattr(args, "image_dir", None) or (SUPPORT_ROOT / "images")
     if source_count:
         room = getattr(args, "room", None)
@@ -364,6 +367,7 @@ def load_history_from_args(args, default_limit=50):
                             getattr(args, "self_wxid", None),
                             include_non_text=include_non_text,
                             image_dir=image_dir,
+                            resolve_media=resolve_media_requested,
                         )
                     )
                 else:
@@ -373,6 +377,7 @@ def load_history_from_args(args, default_limit=50):
                             getattr(args, "self_wxid", None),
                             include_non_text=include_non_text,
                             image_dir=image_dir,
+                            resolve_media=resolve_media_requested,
                         )
                     )
             except (ValueError, OSError) as exc:
@@ -393,12 +398,9 @@ def load_history_from_args(args, default_limit=50):
                 for row in room_rows
             ]
             for normalized, original in zip(rows, room_rows):
-                for key in (
-                    "kind", "image_md5", "image_dat_paths", "image_source_path",
-                    "image_path", "image_format", "image_error",
-                ):
-                    if key in original:
-                        normalized[key] = original[key]
+                for key, value in original.items():
+                    if key not in ("time", "outgoing", "speaker", "text", "source"):
+                        normalized[key] = value
         elif args.history_files:
             import query_group
 
@@ -473,6 +475,12 @@ def cmd_history(args):
         ))
         if row.get("image_path"):
             print("  图片文件：%s" % row["image_path"])
+        if row.get("file_path"):
+            print("  文件路径：%s" % row["file_path"])
+        if row.get("video_thumb_path"):
+            print("  视频缩略图：%s" % row["video_thumb_path"])
+        if row.get("video_path"):
+            print("  视频文件：%s" % row["video_path"])
     return 0
 
 
@@ -1413,7 +1421,11 @@ def add_history_arguments(parser):
     )
     parser.add_argument(
         "--resolve-images", action="store_true",
-        help="解密图片消息并把可供 AI 读取的标准图片路径写入结果（隐含 --include-non-text）",
+        help="解密图片消息并输出图片路径（--resolve-media 的兼容别名）",
+    )
+    parser.add_argument(
+        "--resolve-media", action="store_true",
+        help="解析图片/链接/文件/视频/语音/表情的本地物理路径与结构化信息（隐含 --include-non-text）",
     )
     parser.add_argument(
         "--image-dir", type=Path,

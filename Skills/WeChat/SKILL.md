@@ -84,6 +84,12 @@ python3 Tools/wechat_skill.py history \
   --wechat-account "$HOME/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files/<账号>" \
   --keys-file all_keys.json --contact litang0908 \
   --include-non-text --resolve-images --image-dir private/wechat_images --json
+
+# 解析全部媒体：图片、链接、文件、视频、语音、表情
+python3 Tools/wechat_skill.py history \
+  --wechat-account "$HOME/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files/<账号>" \
+  --keys-file all_keys.json --contact litang0908 \
+  --include-non-text --resolve-media --image-dir private/wechat_images --json
 ```
 
 可用 `--keyword`、`--since YYYY-MM-DD`、`--until YYYY-MM-DD`、`--limit`
@@ -99,6 +105,19 @@ python3 Tools/wechat_skill.py history \
 `image_path`（解密后可供视觉模型读取的图片路径）和 `image_format`；若失败则带
 `image_error`。随后可直接把 `image_path` 交给宿主 AI 的图片查看能力（如看图工具/
 `read_image`/模型图片输入）识别。解密图片是明文敏感文件，用完后请清理输出目录。
+
+`--resolve-media`（`--resolve-images` 的完整版/兼容别名）还会解析非图片消息：
+
+- **链接/小程序**：`kind: "link"`，带 `link_title`、`link_url`、`app_type`。
+- **文件**：`kind: "file"`，带 `file_name`、`file_size`、`file_ext`、`file_paths`、
+  `file_path`（`msg/file/<年月>/<文件名>` 已下载的物理路径）；未下载时给 `file_error`。
+- **视频**：`kind: "video"`，带 `video_md5`、`video_paths`、`video_path`（`msg/video` 下 `.mp4`）、
+  `video_thumb_paths`、`video_thumb_path`（缩略图 JPG，可直接交给视觉模型）、
+  `video_duration`、`video_declared_size`；未下载完整视频但有缩略图时给 `video_error` 提示。
+- **引用消息**：`kind: "quote"`，带 `quote_title`、`quote_from`、`quote_content`。
+- **语音**：`kind: "voice"`，带 `voice_format`、`voice_duration_ms`、`voice_duration_seconds`、
+  `voice_size_bytes`（不返回/不打印 `aeskey`）。
+- **表情**：`kind: "emoji"`，带 `emoji_md5`、`emoji_size_bytes`。
 
 ## 2. 识别新增需求和需求变更
 
@@ -196,8 +215,9 @@ python3 Tools/wechat_skill.py reply \
 2. `requirements ... --analyze --json` 和 `bugs ... --analyze --json` 提取事项；
 3. `projects match --text "<客户描述>" --session "<会话>" --json` 关联项目；
 4. 需要代码排查/实现时，确认后调用 `orchestrate --project <项目> ...`；
-5. 需要识别图片内容时，用 `history --resolve-images --image-dir <目录> --json`
-   取得 `image_path`，再交给支持视觉输入的模型/工具识别；
+5. 需要识别图片/视频内容时，用 `history --resolve-media --image-dir <目录> --json`
+   取得 `image_path`/`video_thumb_path`，再交给支持视觉输入的模型/工具识别；
+   文件/链接可用 `file_path`、`link_url` 交给对应读取工具；
 6. `reply ... --json` 生成草稿，向用户确认后再由用户发送。
 
 ## 退出码

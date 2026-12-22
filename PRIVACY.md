@@ -146,6 +146,14 @@ the user deletes them; they are never uploaded by these tools. The tools only
 print local file paths/metadata and leave visual inspection to the user's own
 AI client.
 
+`--resolve-media` additionally reads local file names under `msg/file` and
+video/thumbnail names under `msg/video` to return physical paths and metadata
+for link/file/video/quote/voice/emoji messages. Only paths and metadata are
+printed locally; message text, URLs and filenames may themselves contain
+personal data. Voice `aeskey` fields are never returned. Video thumbnails and
+downloaded files remain in WeChat's data directory and are only referenced by
+path.
+
 ## WeChat Skill (command line)
 
 `Tools/wechat_skill.py` and `Skills/WeChat/SKILL.md` are not loaded by the

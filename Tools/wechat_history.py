@@ -299,7 +299,7 @@ def _parse_xml_root(text):
         return None
 
 
-def _format_app_message_text(content, local_type):
+def _parse_app_message_info(content, local_type):
     if not content or "<appmsg" not in content:
         return None
     root = _parse_xml_root(content)
@@ -314,6 +314,21 @@ def _format_app_message_text(content, local_type):
         app_type = int((appmsg.findtext("type") or "").strip())
     except ValueError:
         app_type = _split_msg_type(local_type)[1]
+    info = {
+        "title": title,
+        "url": url,
+        "app_type": app_type,
+    }
+    appattach = appmsg.find("appattach")
+    if appattach is not None:
+        total = (appattach.findtext("totallen") or "").strip()
+        if total.isdigit():
+            info["total_len"] = int(total)
+        file_ext = _collapse_text(
+            appattach.findtext("fileext") or appmsg.findtext("fileext") or ""
+        )
+        if file_ext:
+            info["file_ext"] = file_ext.lstrip(".")
     if app_type == 57:
         ref = appmsg.find(".//refermsg")
         ref_label = ""
@@ -325,15 +340,76 @@ def _format_app_message_text(content, local_type):
             ref_content = _collapse_text(ref.findtext("content") or "")
         if len(ref_content) > 160:
             ref_content = ref_content[:160] + "..."
-        quote_text = title or "[引用消息]"
+        info["refer_label"] = ref_label
+        info["refer_content"] = ref_content
+    return info
+
+
+def _format_app_message_text(content, local_type):
+    info = _parse_app_message_info(content, local_type)
+    if info is None:
+        return None
+    if info["app_type"] == 57:
+        quote_text = info["title"] or "[引用消息]"
+        ref_content = info.get("refer_content") or ""
         if ref_content:
+            ref_label = info.get("refer_label") or ""
             prefix = "回复 %s: " % ref_label if ref_label else "回复: "
             quote_text += "\n  ↳ %s%s" % (prefix, ref_content)
         return quote_text
-    label = _APP_MESSAGE_TYPES.get(app_type, "[链接/文件]")
+    label = _APP_MESSAGE_TYPES.get(info["app_type"], "[链接/文件]")
+    title = info["title"]
+    url = info["url"]
     if title:
         return label + " " + title + (("\n" + url) if url else "")
     return label + (("\n" + url) if url else "")
+
+
+def _parse_video_message_info(content):
+    root = _parse_xml_root(content)
+    if root is None:
+        return {}
+    node = root if root.tag == "videomsg" else root.find(".//videomsg")
+    if node is None:
+        return {}
+    info = {}
+    for attr in ("length", "playlength", "thumbwidth", "thumbheight"):
+        value = (node.get(attr) or "").strip()
+        if value.isdigit():
+            info[attr] = int(value)
+    return info
+
+
+def _parse_voice_message_info(content):
+    root = _parse_xml_root(content)
+    if root is None:
+        return {}
+    node = root if root.tag == "voicemsg" else root.find(".//voicemsg")
+    if node is None:
+        return {}
+    info = {}
+    for attr in ("length", "voicelength", "voiceformat"):
+        value = (node.get(attr) or "").strip()
+        if value.isdigit():
+            info[attr] = int(value)
+    return info
+
+
+def _parse_emoji_message_info(content):
+    root = _parse_xml_root(content)
+    if root is None:
+        return {}
+    node = root if root.tag == "emoji" else root.find(".//emoji")
+    if node is None:
+        return {}
+    info = {}
+    md5 = (node.get("md5") or "").strip().lower()
+    if re.fullmatch(r"[0-9a-f]{32}", md5):
+        info["md5"] = md5
+    length = (node.get("len") or "").strip()
+    if length.isdigit():
+        info["len"] = int(length)
+    return info
 
 
 def _format_voip_message_text(content):
@@ -406,7 +482,7 @@ def _format_non_text(local_type, content):
 
 
 def _parse_message(row, id_to_username, self_username, split_sender_prefix,
-                   include_non_text=False, image_resolver=None):
+                   include_non_text=False, media_resolver=None):
     (create_time, local_type, real_sender_id, content, content_type,
      local_id, packed_info_data) = row
     if type(create_time) is not int or not 0 <= create_time <= _MAX_UNIX_SECONDS:
@@ -434,28 +510,69 @@ def _parse_message(row, id_to_username, self_username, split_sender_prefix,
 
     outgoing = bool(self_username) and sender_username == self_username
     parsed = {"time": create_time, "outgoing": outgoing, "text": body}
-    if include_non_text and base_type == 3:
-        if image_resolver is not None:
-            parsed.update(image_resolver.resolve(local_id, packed_info_data, text))
-        else:
-            parsed["kind"] = "image"
-            try:
-                from wechat_image import extract_md5_from_packed_info
-
-                md5 = (
-                    extract_md5_from_packed_info(packed_info_data)
-                    or extract_md5_from_packed_info(text)
+    if include_non_text:
+        if base_type == 3:
+            if media_resolver is not None:
+                parsed.update(
+                    media_resolver.resolve_image(local_id, packed_info_data, text)
                 )
-            except Exception:
-                md5 = None
-            if md5:
-                parsed["image_md5"] = md5
+            else:
+                parsed["kind"] = "image"
+                try:
+                    from wechat_image import extract_md5_from_packed_info
+
+                    md5 = (
+                        extract_md5_from_packed_info(packed_info_data)
+                        or extract_md5_from_packed_info(text)
+                    )
+                except Exception:
+                    md5 = None
+                if md5:
+                    parsed["image_md5"] = md5
+        elif base_type == 49:
+            app_info = _parse_app_message_info(text, local_type)
+            if app_info is not None:
+                if media_resolver is not None:
+                    parsed.update(media_resolver.resolve_app(app_info))
+                elif app_info["app_type"] == 6:
+                    parsed["kind"] = "file"
+                    parsed["file_name"] = os.path.basename(app_info["title"])
+                elif app_info["app_type"] == 57:
+                    parsed["kind"] = "quote"
+                else:
+                    parsed["kind"] = "link"
+                    parsed["link_title"] = app_info["title"]
+                    parsed["link_url"] = app_info["url"]
+        elif base_type == 43:
+            info = _parse_video_message_info(text)
+            if media_resolver is not None:
+                parsed.update(media_resolver.resolve_video(packed_info_data, info))
+            else:
+                parsed["kind"] = "video"
+                for key, value in info.items():
+                    parsed["video_" + key] = value
+        elif base_type == 34:
+            info = _parse_voice_message_info(text)
+            if media_resolver is not None:
+                parsed.update(media_resolver.resolve_voice(info))
+            else:
+                parsed["kind"] = "voice"
+                for key, value in info.items():
+                    parsed["voice_" + key] = value
+        elif base_type == 47:
+            info = _parse_emoji_message_info(text)
+            if media_resolver is not None:
+                parsed.update(media_resolver.resolve_emoji(info))
+            else:
+                parsed["kind"] = "emoji"
+                if info.get("md5"):
+                    parsed["emoji_md5"] = info["md5"]
     return parsed
 
 
 def _iter_db_rows(db_path, db_storage, keys, target_username, self_wxid,
                   split_sender_prefix, include_non_text=False,
-                  image_resolver=None):
+                  media_resolver=None):
     table_hash = hashlib.md5(target_username.encode("utf-8")).hexdigest()
     table_name = "Msg_%s" % table_hash
     if not _MSG_TABLE_RE.fullmatch(table_name):
@@ -506,7 +623,7 @@ def _iter_db_rows(db_path, db_storage, keys, target_username, self_wxid,
                     self_username,
                     split_sender_prefix,
                     include_non_text,
-                    image_resolver,
+                    media_resolver,
                 )
                 if parsed is not None:
                     yield parsed
@@ -515,7 +632,8 @@ def _iter_db_rows(db_path, db_storage, keys, target_username, self_wxid,
 
 
 def read_wechat_room(account_path, keys, room, self_wxid=None,
-                     include_non_text=False, image_dir=None):
+                     include_non_text=False, image_dir=None,
+                     resolve_media=False):
     """流式读取账号数据库指定群的聊天消息。
 
     生成器在开始迭代时校验参数并打开数据库；每次产出
@@ -529,6 +647,7 @@ def read_wechat_room(account_path, keys, room, self_wxid=None,
         self_wxid: 可选，当前账号 wxid；用于覆盖从目录名推断的值。
         include_non_text: 是否将图片/表情/链接/系统等非文字消息格式化为占位/摘要。
         image_dir: 可选；提供时把图片消息解密到该私有目录并在结果中增加图片路径。
+        resolve_media: 同时解析链接、文件、视频、语音、表情等结构化媒体信息。
     """
     _validate_room(room)
     self_wxid = _validate_self_wxid(self_wxid)
@@ -539,10 +658,10 @@ def read_wechat_room(account_path, keys, room, self_wxid=None,
     db_storage, _account_root = _resolve_account_paths(account_path)
     message_dbs = _message_db_paths(db_storage)
     resolver = None
-    if image_dir is not None:
-        from wechat_image import ImageResolver
+    if include_non_text and (image_dir is not None or resolve_media):
+        from wechat_media import MediaResolver
 
-        resolver = ImageResolver(db_storage, room, image_dir)
+        resolver = MediaResolver(db_storage, room, image_dir)
     streams = [
         _iter_db_rows(
             db_path, db_storage, keys, room, self_wxid, True, include_non_text,
@@ -569,7 +688,8 @@ def _validate_target(target, field_name):
 
 
 def read_wechat_conversation(account_path, keys, target_username, self_wxid=None,
-                             include_non_text=False, image_dir=None):
+                             include_non_text=False, image_dir=None,
+                             resolve_media=False):
     """流式读取账号数据库中指定联系人/群的具体会话消息。
 
     与 read_wechat_room 不同，按 username/wxid 直接定位 Msg_<md5(username)>，
@@ -586,10 +706,10 @@ def read_wechat_conversation(account_path, keys, target_username, self_wxid=None
     message_dbs = _message_db_paths(db_storage)
     split_prefix = target_username.endswith("@chatroom")
     resolver = None
-    if image_dir is not None:
-        from wechat_image import ImageResolver
+    if include_non_text and (image_dir is not None or resolve_media):
+        from wechat_media import MediaResolver
 
-        resolver = ImageResolver(db_storage, target_username, image_dir)
+        resolver = MediaResolver(db_storage, target_username, image_dir)
     streams = [
         _iter_db_rows(
             db_path, db_storage, keys, target_username, self_wxid, split_prefix,
