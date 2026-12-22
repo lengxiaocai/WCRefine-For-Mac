@@ -19,6 +19,9 @@
 用法：
     python3 Tools/wechat_capture_keys.py --output private/all_keys.json
     python3 Tools/wechat_capture_keys.py --wait-for contact/contact.db --timeout 30
+    语音/媒体数据库密钥（等待期间在微信里播放一条语音）：
+    python3 Tools/wechat_capture_keys.py --output private/all_keys.json \
+        --wait-for message/media_0.db --timeout 45
 """
 
 import argparse

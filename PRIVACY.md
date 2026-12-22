@@ -154,6 +154,15 @@ personal data. Voice `aeskey` fields are never returned. Video thumbnails and
 downloaded files remain in WeChat's data directory and are only referenced by
 path.
 
+Voice resolution reads `voice_data` from the selected account's `media_*.db`
+`VoiceInfo` table; this requires capturing that database's key once via
+`Tools/wechat_capture_keys.py` while playing a voice message. Raw voice data
+(`voice_raw_path`) and any decoded WAV (`voice_path`) are written to the
+user-selected 0700 output directory as 0600 plaintext audio files. SILK
+decoding uses the optional local `pysilk` package; AMR/MP3/OGG uses local
+ffmpeg; optional `--transcribe-voice` uses local `openai-whisper` (which may
+download a model on first use). These tools never upload audio or text.
+
 ## WeChat Skill (command line)
 
 `Tools/wechat_skill.py` and `Skills/WeChat/SKILL.md` are not loaded by the

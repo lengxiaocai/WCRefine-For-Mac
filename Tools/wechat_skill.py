@@ -319,6 +319,7 @@ def load_history_from_args(args, default_limit=50):
     resolve_media_requested = bool(
         getattr(args, "resolve_images", False)
         or getattr(args, "resolve_media", False)
+        or getattr(args, "transcribe_voice", False)
         or getattr(args, "image_dir", None) is not None
     )
     include_non_text = bool(
@@ -368,6 +369,7 @@ def load_history_from_args(args, default_limit=50):
                             include_non_text=include_non_text,
                             image_dir=image_dir,
                             resolve_media=resolve_media_requested,
+                            transcribe_voice=getattr(args, "transcribe_voice", False),
                         )
                     )
                 else:
@@ -378,6 +380,7 @@ def load_history_from_args(args, default_limit=50):
                             include_non_text=include_non_text,
                             image_dir=image_dir,
                             resolve_media=resolve_media_requested,
+                            transcribe_voice=getattr(args, "transcribe_voice", False),
                         )
                     )
             except (ValueError, OSError) as exc:
@@ -481,6 +484,10 @@ def cmd_history(args):
             print("  视频缩略图：%s" % row["video_thumb_path"])
         if row.get("video_path"):
             print("  视频文件：%s" % row["video_path"])
+        if row.get("voice_path"):
+            print("  语音文件：%s" % row["voice_path"])
+        if row.get("voice_text"):
+            print("  语音转写：%s" % row["voice_text"])
     return 0
 
 
@@ -1426,6 +1433,10 @@ def add_history_arguments(parser):
     parser.add_argument(
         "--resolve-media", action="store_true",
         help="解析图片/链接/文件/视频/语音/表情的本地物理路径与结构化信息（隐含 --include-non-text）",
+    )
+    parser.add_argument(
+        "--transcribe-voice", action="store_true",
+        help="解析语音并尝试用本机 whisper 转写为文字（需安装 openai-whisper；隐含 --resolve-media）",
     )
     parser.add_argument(
         "--image-dir", type=Path,

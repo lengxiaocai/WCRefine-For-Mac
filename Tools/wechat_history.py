@@ -554,7 +554,7 @@ def _parse_message(row, id_to_username, self_username, split_sender_prefix,
         elif base_type == 34:
             info = _parse_voice_message_info(text)
             if media_resolver is not None:
-                parsed.update(media_resolver.resolve_voice(info))
+                parsed.update(media_resolver.resolve_voice(info, local_id))
             else:
                 parsed["kind"] = "voice"
                 for key, value in info.items():
@@ -633,7 +633,7 @@ def _iter_db_rows(db_path, db_storage, keys, target_username, self_wxid,
 
 def read_wechat_room(account_path, keys, room, self_wxid=None,
                      include_non_text=False, image_dir=None,
-                     resolve_media=False):
+                     resolve_media=False, transcribe_voice=False):
     """流式读取账号数据库指定群的聊天消息。
 
     生成器在开始迭代时校验参数并打开数据库；每次产出
@@ -658,10 +658,15 @@ def read_wechat_room(account_path, keys, room, self_wxid=None,
     db_storage, _account_root = _resolve_account_paths(account_path)
     message_dbs = _message_db_paths(db_storage)
     resolver = None
-    if include_non_text and (image_dir is not None or resolve_media):
+    if include_non_text and (
+        image_dir is not None or resolve_media or transcribe_voice
+    ):
         from wechat_media import MediaResolver
 
-        resolver = MediaResolver(db_storage, room, image_dir)
+        resolver = MediaResolver(
+            db_storage, room, image_dir, keys=keys,
+            transcribe_voice=transcribe_voice,
+        )
     streams = [
         _iter_db_rows(
             db_path, db_storage, keys, room, self_wxid, True, include_non_text,
@@ -689,7 +694,7 @@ def _validate_target(target, field_name):
 
 def read_wechat_conversation(account_path, keys, target_username, self_wxid=None,
                              include_non_text=False, image_dir=None,
-                             resolve_media=False):
+                             resolve_media=False, transcribe_voice=False):
     """流式读取账号数据库中指定联系人/群的具体会话消息。
 
     与 read_wechat_room 不同，按 username/wxid 直接定位 Msg_<md5(username)>，
@@ -706,10 +711,15 @@ def read_wechat_conversation(account_path, keys, target_username, self_wxid=None
     message_dbs = _message_db_paths(db_storage)
     split_prefix = target_username.endswith("@chatroom")
     resolver = None
-    if include_non_text and (image_dir is not None or resolve_media):
+    if include_non_text and (
+        image_dir is not None or resolve_media or transcribe_voice
+    ):
         from wechat_media import MediaResolver
 
-        resolver = MediaResolver(db_storage, target_username, image_dir)
+        resolver = MediaResolver(
+            db_storage, target_username, image_dir, keys=keys,
+            transcribe_voice=transcribe_voice,
+        )
     streams = [
         _iter_db_rows(
             db_path, db_storage, keys, target_username, self_wxid, split_prefix,

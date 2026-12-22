@@ -6,6 +6,12 @@
 
 import os
 import re
+import hashlib
+import shutil
+import subprocess
+import tempfile
+import wave
+import io
 from pathlib import Path
 
 import wechat_image
@@ -14,6 +20,8 @@ __all__ = ["MediaResolver", "find_local_file_paths", "resolve_video_paths"]
 
 _HEX_32_RE = re.compile(r"^[0-9a-fA-F]{32}$")
 _VIDEO_PREFIX_RE = re.compile(r"^([0-9a-fA-F]{32})(.*)$")
+_MEDIA_DB_RE = re.compile(r"media_(\d+)\.db$")
+_whisper_model = None
 
 
 def _account_paths(account_path):
@@ -23,13 +31,32 @@ def _account_paths(account_path):
 class MediaResolver:
     """为一条非文字消息解析本地物理路径与结构化媒体信息。"""
 
-    def __init__(self, account_path, target_username, image_dir=None):
+    def __init__(self, account_path, target_username, image_dir=None,
+                 keys=None, transcribe_voice=False):
         if not isinstance(target_username, str) or not target_username or "\x00" in target_username:
             raise wechat_image.WechatImageError("target_username 无效")
         self.db_storage, self.account_root = _account_paths(account_path)
         self.target_username = target_username
+        self.keys = keys if isinstance(keys, dict) else {}
+        self.output_dir = (
+            Path(os.path.expanduser(os.fspath(image_dir))).absolute()
+            if image_dir is not None else None
+        )
+        if self.output_dir is not None:
+            try:
+                common = os.path.commonpath(
+                    [str(self.account_root.resolve()), str(self.output_dir.resolve())]
+                )
+            except ValueError:
+                common = None
+            if common == str(self.account_root.resolve()):
+                raise wechat_image.WechatImageError(
+                    "语音/图片输出目录不能位于微信账号数据目录内"
+                )
+        self.transcribe_voice = bool(transcribe_voice)
         self._file_index = None
         self._video_index = None
+        self._media_dbs = None
         self.image_resolver = (
             wechat_image.ImageResolver(self.db_storage, target_username, image_dir)
             if image_dir is not None else None
@@ -180,17 +207,6 @@ class MediaResolver:
             base["video_error"] = "未找到已下载的视频文件，仅有缩略图"
         return base
 
-    def resolve_voice(self, info):
-        base = {"kind": "voice"}
-        if info.get("voiceformat") is not None:
-            base["voice_format"] = str(info["voiceformat"])
-        if info.get("voicelength") is not None:
-            base["voice_duration_ms"] = info["voicelength"]
-            base["voice_duration_seconds"] = round(info["voicelength"] / 1000.0, 1)
-        if info.get("length") is not None:
-            base["voice_size_bytes"] = info["length"]
-        return base
-
     def resolve_emoji(self, info):
         base = {"kind": "emoji"}
         md5 = info.get("md5")
@@ -199,6 +215,267 @@ class MediaResolver:
         if info.get("len") is not None:
             base["emoji_size_bytes"] = info["len"]
         return base
+
+    def _ensure_media_dbs(self):
+        if self._media_dbs is not None:
+            return self._media_dbs
+        message_dir = self.db_storage / "message"
+        found = []
+        if message_dir.is_dir():
+            for entry in os.scandir(message_dir):
+                if not _MEDIA_DB_RE.fullmatch(entry.name):
+                    continue
+                try:
+                    if entry.is_symlink() or not entry.is_file(follow_symlinks=False):
+                        continue
+                except OSError:
+                    continue
+                found.append(Path(entry.path))
+        found.sort(key=lambda p: int(_MEDIA_DB_RE.fullmatch(p.name).group(1)))
+        self._media_dbs = found
+        return found
+
+    def _fetch_voice_data(self, local_id):
+        from wechat_history import WechatHistoryError, _open_db
+
+        if local_id is None:
+            return None, "无法确定语音消息编号"
+        last_error = None
+        for db_path in self._ensure_media_dbs():
+            try:
+                rel = db_path.relative_to(self.db_storage).as_posix()
+                with _open_db(db_path, self.db_storage, self.keys) as connection:
+                    table = connection.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='VoiceInfo'"
+                    ).fetchone()
+                    if table is None:
+                        continue
+                    name_table = connection.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='Name2Id'"
+                    ).fetchone()
+                    if name_table is None:
+                        continue
+                    row = connection.execute(
+                        """SELECT VoiceInfo.voice_data, VoiceInfo.create_time
+                           FROM VoiceInfo
+                           JOIN Name2Id ON Name2Id.rowid = VoiceInfo.chat_name_id
+                           WHERE Name2Id.user_name = ? AND VoiceInfo.local_id = ?""",
+                        (self.target_username, local_id),
+                    ).fetchone()
+            except WechatHistoryError as exc:
+                message = str(exc)
+                if "密钥" in message and "media_" in message:
+                    message = (
+                        "缺少语音数据库密钥：请运行 "
+                        "python3 Tools/wechat_capture_keys.py --output private/all_keys.json "
+                        "--wait-for message/media_0.db --timeout 45，"
+                        "并在等待期间在微信中播放一条语音"
+                    )
+                last_error = message
+                continue
+            except Exception as exc:
+                last_error = str(exc)
+                continue
+            if row and row[0]:
+                return {
+                    "data": bytes(row[0]),
+                    "create_time": row[1],
+                    "media_db": rel,
+                }, None
+        if last_error:
+            return None, last_error
+        return None, "未在 media_*.db 的 VoiceInfo 中找到该语音数据"
+
+    def _write_audio(self, name, payload):
+        if self.output_dir is None:
+            raise wechat_image.WechatImageError("未设置语音输出目录")
+        self.output_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(self.output_dir, 0o700)
+        output_path = self.output_dir / name
+        fd, tmp_path = tempfile.mkstemp(
+            prefix=name + ".", suffix=".tmp", dir=str(self.output_dir)
+        )
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(payload)
+            os.replace(tmp_path, output_path)
+            os.chmod(output_path, 0o600)
+        except BaseException:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+            raise
+        return str(output_path)
+
+    def _decode_silk_to_wav_bytes(self, data):
+        try:
+            import pysilk  # type: ignore
+        except ImportError as exc:
+            raise wechat_image.WechatImageError(
+                "语音为 SILK 格式，解码需安装 pysilk（silk-python）："
+                "python3 -m pip install --user silk-python"
+            ) from exc
+        silk_data = data[1:] if data[:1] == b"\x02" else data
+        inp = io.BytesIO(silk_data)
+        out = io.BytesIO()
+        try:
+            pysilk.decode(inp, out, 24000)
+        except Exception as exc:
+            raise wechat_image.WechatImageError("SILK 语音解码失败：%s" % exc) from exc
+        pcm = out.getvalue()
+        if not pcm:
+            raise wechat_image.WechatImageError("SILK 语音解码结果为空")
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(24000)
+            wav.writeframes(pcm)
+        return buf.getvalue()
+
+    def _ffmpeg_to_wav(self, raw_path, wav_name):
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            raise wechat_image.WechatImageError("未找到 ffmpeg，无法转码该语音格式")
+        if self.output_dir is None:
+            raise wechat_image.WechatImageError("未设置语音输出目录")
+        self.output_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(self.output_dir, 0o700)
+        fd, tmp_path = tempfile.mkstemp(
+            prefix=wav_name + ".", suffix=".tmp", dir=str(self.output_dir)
+        )
+        os.close(fd)
+        try:
+            result = subprocess.run(
+                [
+                    ffmpeg, "-y", "-loglevel", "error",
+                    "-i", raw_path, "-ar", "24000", "-ac", "1", tmp_path,
+                ],
+                capture_output=True, text=True, timeout=60, check=False,
+            )
+            if result.returncode != 0 or os.path.getsize(tmp_path) <= 0:
+                raise wechat_image.WechatImageError(
+                    "ffmpeg 语音转码失败%s" % (
+                        "：" + (result.stderr or "").strip()[-200:]
+                        if result.stderr else ""
+                    )
+                )
+            output_path = self.output_dir / wav_name
+            os.chmod(tmp_path, 0o600)
+            os.replace(tmp_path, output_path)
+            os.chmod(output_path, 0o600)
+            return str(output_path)
+        except BaseException:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+            raise
+
+    def _transcribe(self, audio_path):
+        global _whisper_model
+        try:
+            import whisper  # type: ignore
+        except ImportError as exc:
+            raise wechat_image.WechatImageError(
+                "语音转写需安装 openai-whisper："
+                "python3 -m pip install --user openai-whisper"
+            ) from exc
+        if _whisper_model is None:
+            _whisper_model = whisper.load_model("base")
+        result = _whisper_model.transcribe(audio_path)
+        return {
+            "text": (result.get("text") or "").strip(),
+            "language": result.get("language", "unknown"),
+        }
+
+    def resolve_voice(self, info, local_id=None):
+        base = {"kind": "voice"}
+        if info.get("voiceformat") is not None:
+            base["voice_format"] = str(info["voiceformat"])
+        if info.get("voicelength") is not None:
+            base["voice_duration_ms"] = info["voicelength"]
+            base["voice_duration_seconds"] = round(info["voicelength"] / 1000.0, 1)
+        if info.get("length") is not None:
+            base["voice_size_bytes"] = info["length"]
+        record, error = self._fetch_voice_data(local_id)
+        if record is None:
+            base["voice_error"] = error or "无法读取语音数据"
+            return base
+        data = record["data"]
+        base["voice_media_db"] = record.get("media_db", "")
+        if record.get("create_time") is not None:
+            base["voice_create_time"] = record["create_time"]
+        base["voice_data_size"] = len(data)
+        if self.output_dir is None:
+            base["voice_error"] = "未设置语音输出目录（请使用 --image-dir 或 --resolve-media）"
+            return base
+        chat_hash = hashlib.md5(
+            self.target_username.encode("utf-8")
+        ).hexdigest()[:8]
+        stem = "voice_%s_%s" % (chat_hash, local_id)
+        format_name, payload = _detect_audio_format(data)
+        raw_ext = {
+            "silk": "silk", "amr": "amr", "wav": "wav",
+            "mp3": "mp3", "ogg": "ogg", "unknown": "bin",
+        }.get(format_name, "bin")
+        raw_path = self._write_audio(stem + "." + raw_ext, payload)
+        base["voice_raw_path"] = raw_path
+        base["voice_detected_format"] = format_name
+        wav_name = stem + ".wav"
+        if format_name == "wav":
+            wav_path = self._write_audio(wav_name, payload)
+            base["voice_path"] = wav_path
+            base["voice_playable"] = True
+            base["voice_decoder"] = "passthrough"
+        elif format_name in ("amr", "mp3", "ogg"):
+            try:
+                wav_path = self._ffmpeg_to_wav(raw_path, wav_name)
+                base["voice_path"] = wav_path
+                base["voice_playable"] = True
+                base["voice_decoder"] = "ffmpeg"
+            except (wechat_image.WechatImageError, OSError,
+                    subprocess.SubprocessError) as exc:
+                base["voice_error"] = str(exc)
+        elif format_name == "silk":
+            try:
+                wav_bytes = self._decode_silk_to_wav_bytes(data)
+                wav_path = self._write_audio(wav_name, wav_bytes)
+                base["voice_path"] = wav_path
+                base["voice_playable"] = True
+                base["voice_decoder"] = "pysilk"
+            except wechat_image.WechatImageError as exc:
+                base["voice_error"] = str(exc)
+        else:
+            base["voice_error"] = "无法识别语音数据格式"
+        if base.get("voice_path") and self.transcribe_voice:
+            try:
+                result = self._transcribe(base["voice_path"])
+                base["voice_text"] = result["text"]
+                base["voice_language"] = result["language"]
+            except Exception as exc:
+                base["voice_transcribe_error"] = str(exc)
+        return base
+
+
+def _detect_audio_format(data):
+    if data[:1] == b"\x02" and data[1:10].startswith(b"#!SILK"):
+        return "silk", data[1:]
+    if data.startswith(b"#!SILK"):
+        return "silk", data
+    if data.startswith(b"#!AMR"):
+        return "amr", data
+    if data.startswith(b"RIFF") and data[8:12] == b"WAVE":
+        return "wav", data
+    if data.startswith(b"OggS"):
+        return "ogg", data
+    if data.startswith(b"ID3") or data[:2] in (b"\xff\xfb", b"\xff\xf3"):
+        return "mp3", data
+    if data[:1] == b"\x02":
+        return "silk", data[1:]
+    return "unknown", data
 
 
 def _video_rank(name):

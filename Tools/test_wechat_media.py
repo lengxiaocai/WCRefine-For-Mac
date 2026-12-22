@@ -1,11 +1,17 @@
 """Fictional-data tests for link/file/video/voice/emoji media resolution."""
 
 import hashlib
+import io
 import json
+import sys
 import tempfile
+import types
 import unittest
+import wave
 from pathlib import Path
+from unittest import mock
 
+import wechat_media
 from test_wechat_sqlcipher import create_reserved_sqlite, insert_sql
 from wechat_history import read_wechat_conversation
 
@@ -29,6 +35,23 @@ class MediaTests(unittest.TestCase):
         self.video_file.write_bytes(b"fictional-mp4")
         self.video_thumb = video_dir / (self.video_md5 + "_thumb.jpg")
         self.video_thumb.write_bytes(b"\xff\xd8\xff-fictional-thumb")
+        wav_buf = io.BytesIO()
+        with wave.open(wav_buf, "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(24000)
+            wav.writeframes(b"\x00\x00" * 400)
+        self.voice_wav = wav_buf.getvalue()
+        create_reserved_sqlite(self.db_storage / "message" / "media_0.db", [
+            "CREATE TABLE Name2Id (rowid INTEGER PRIMARY KEY, user_name TEXT)",
+            insert_sql("Name2Id", ["rowid", "user_name"], [1, "wxid_target"]),
+            "CREATE TABLE VoiceInfo (chat_name_id INTEGER, local_id INTEGER, voice_data BLOB, create_time INTEGER)",
+            insert_sql(
+                "VoiceInfo",
+                ["chat_name_id", "local_id", "voice_data", "create_time"],
+                [1, 6, self.voice_wav, 1700000006],
+            ),
+        ])
 
         target = "wxid_target"
         table = "Msg_" + hashlib.md5(target.encode()).hexdigest()
@@ -90,9 +113,10 @@ class MediaTests(unittest.TestCase):
         )
 
     def test_media_metadata_and_paths(self):
+        out_dir = self.tmp / "media-out"
         rows = list(read_wechat_conversation(
             self.account, {}, "wxid_target",
-            include_non_text=True, resolve_media=True,
+            include_non_text=True, resolve_media=True, image_dir=out_dir,
         ))
         by_kind = {}
         for row in rows:
@@ -129,6 +153,14 @@ class MediaTests(unittest.TestCase):
         self.assertEqual(voice["voice_duration_ms"], 16614)
         self.assertEqual(voice["voice_duration_seconds"], 16.6)
         self.assertEqual(voice["voice_size_bytes"], 31259)
+        self.assertTrue(voice["voice_playable"])
+        self.assertEqual(voice["voice_decoder"], "passthrough")
+        self.assertTrue(Path(voice["voice_path"]).is_file())
+        self.assertTrue(Path(voice["voice_raw_path"]).is_file())
+        with wave.open(voice["voice_path"], "rb") as wav:
+            self.assertEqual(wav.getframerate(), 24000)
+            self.assertGreater(wav.getnframes(), 0)
+        self.assertEqual(Path(voice["voice_path"]).stat().st_mode & 0o777, 0o600)
         dumped = json.dumps(rows, ensure_ascii=False)
         self.assertNotIn("secretsecretsecret", dumped)
         self.assertNotIn("aeskey", dumped.lower())
@@ -147,6 +179,119 @@ class MediaTests(unittest.TestCase):
         self.assertEqual(video["video_paths"], [])
         self.assertEqual(video["video_thumb_path"], str(self.video_thumb))
         self.assertIn("video_error", video)
+
+    def test_voice_silk_decode_and_mock_transcription(self):
+        account = self.tmp / "xwechat_files" / "wxid_self_cafe"
+        message_dir = account / "db_storage" / "message"
+        message_dir.mkdir(parents=True)
+        table = "Msg_" + hashlib.md5(b"wxid_target").hexdigest()
+        voice_xml = (
+            '<msg><voicemsg length="321" voicelength="1200" '
+            'voiceformat="4" aeskey="shouldnotleak"/></msg>'
+        )
+        create_reserved_sqlite(message_dir / "message_0.db", [
+            "CREATE TABLE Name2Id (rowid INTEGER PRIMARY KEY, user_name TEXT)",
+            insert_sql("Name2Id", ["rowid", "user_name"], [1, "wxid_self"]),
+            insert_sql("Name2Id", ["rowid", "user_name"], [2, "wxid_target"]),
+            "CREATE TABLE %s (local_id INTEGER PRIMARY KEY, local_type INTEGER, create_time INTEGER, real_sender_id INTEGER, message_content TEXT, WCDB_CT_message_content INTEGER, packed_info_data BLOB)" % table,
+            insert_sql(
+                table,
+                ["local_id", "local_type", "create_time", "real_sender_id",
+                 "message_content", "WCDB_CT_message_content", "packed_info_data"],
+                [9, 34, 1700000100, 2, voice_xml, None, None],
+            ),
+        ])
+        create_reserved_sqlite(message_dir / "media_0.db", [
+            "CREATE TABLE Name2Id (rowid INTEGER PRIMARY KEY, user_name TEXT)",
+            insert_sql("Name2Id", ["rowid", "user_name"], [1, "wxid_target"]),
+            "CREATE TABLE VoiceInfo (chat_name_id INTEGER, local_id INTEGER, voice_data BLOB, create_time INTEGER)",
+            insert_sql(
+                "VoiceInfo",
+                ["chat_name_id", "local_id", "voice_data", "create_time"],
+                [1, 9, b"\x02#!SILK_V3fictional-silk", 1700000100],
+            ),
+        ])
+        fake_pysilk = types.ModuleType("pysilk")
+
+        def fake_decode(inp, out, rate):
+            self.assertEqual(inp.read(), b"#!SILK_V3fictional-silk")
+            self.assertEqual(rate, 24000)
+            out.write(b"\x00\x00" * 240)
+
+        fake_pysilk.decode = fake_decode
+        out_dir = self.tmp / "voice-out"
+        with mock.patch.dict(sys.modules, {"pysilk": fake_pysilk}):
+            rows = list(read_wechat_conversation(
+                account, {}, "wxid_target",
+                include_non_text=True, resolve_media=True,
+                image_dir=out_dir,
+            ))
+        voice = next(row for row in rows if row.get("kind") == "voice")
+        self.assertEqual(voice["voice_decoder"], "pysilk")
+        self.assertTrue(voice["voice_playable"])
+        self.assertTrue(Path(voice["voice_path"]).is_file())
+        with wave.open(voice["voice_path"], "rb") as wav:
+            self.assertEqual(wav.getframerate(), 24000)
+            self.assertEqual(wav.getnframes(), 240)
+        self.assertNotIn("shouldnotleak", json.dumps(voice, ensure_ascii=False))
+
+        fake_whisper = types.ModuleType("whisper")
+
+        class FakeModel:
+            def transcribe(self, path):
+                return {"text": " 虚构语音转写 ", "language": "zh"}
+
+        fake_whisper.load_model = lambda name: FakeModel()
+        with mock.patch.dict(
+            sys.modules, {"pysilk": fake_pysilk, "whisper": fake_whisper}
+        ), mock.patch.object(wechat_media, "_whisper_model", None):
+            rows = list(read_wechat_conversation(
+                account, {}, "wxid_target",
+                include_non_text=True, resolve_media=True,
+                image_dir=out_dir, transcribe_voice=True,
+            ))
+        voice = next(row for row in rows if row.get("kind") == "voice")
+        self.assertEqual(voice["voice_text"], "虚构语音转写")
+        self.assertEqual(voice["voice_language"], "zh")
+
+    def test_voice_silk_missing_decoder_reports_error(self):
+        account = self.tmp / "xwechat_files" / "wxid_self_demo"
+        message_dir = account / "db_storage" / "message"
+        message_dir.mkdir(parents=True)
+        table = "Msg_" + hashlib.md5(b"wxid_target").hexdigest()
+        voice_xml = '<msg><voicemsg length="10" voicelength="500" voiceformat="4"/></msg>'
+        create_reserved_sqlite(message_dir / "message_0.db", [
+            "CREATE TABLE Name2Id (rowid INTEGER PRIMARY KEY, user_name TEXT)",
+            insert_sql("Name2Id", ["rowid", "user_name"], [1, "wxid_self"]),
+            insert_sql("Name2Id", ["rowid", "user_name"], [2, "wxid_target"]),
+            "CREATE TABLE %s (local_id INTEGER PRIMARY KEY, local_type INTEGER, create_time INTEGER, real_sender_id INTEGER, message_content TEXT, WCDB_CT_message_content INTEGER, packed_info_data BLOB)" % table,
+            insert_sql(
+                table,
+                ["local_id", "local_type", "create_time", "real_sender_id",
+                 "message_content", "WCDB_CT_message_content", "packed_info_data"],
+                [1, 34, 1700000000, 2, voice_xml, None, None],
+            ),
+        ])
+        create_reserved_sqlite(message_dir / "media_0.db", [
+            "CREATE TABLE Name2Id (rowid INTEGER PRIMARY KEY, user_name TEXT)",
+            insert_sql("Name2Id", ["rowid", "user_name"], [1, "wxid_target"]),
+            "CREATE TABLE VoiceInfo (chat_name_id INTEGER, local_id INTEGER, voice_data BLOB, create_time INTEGER)",
+            insert_sql(
+                "VoiceInfo",
+                ["chat_name_id", "local_id", "voice_data", "create_time"],
+                [1, 1, b"\x02#!SILK_V3fictional", 1700000000],
+            ),
+        ])
+        with mock.patch.dict(sys.modules, {"pysilk": None}):
+            rows = list(read_wechat_conversation(
+                account, {}, "wxid_target",
+                include_non_text=True, resolve_media=True,
+                image_dir=self.tmp / "voice-out2",
+            ))
+        voice = next(row for row in rows if row.get("kind") == "voice")
+        self.assertIn("pysilk", voice["voice_error"])
+        self.assertTrue(Path(voice["voice_raw_path"]).is_file())
+        self.assertNotIn("voice_path", voice)
 
 
 if __name__ == "__main__":
