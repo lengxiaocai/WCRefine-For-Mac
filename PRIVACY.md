@@ -1,7 +1,17 @@
 # Privacy
 
-WCRefine for Mac is local-only software. It does not include telemetry,
+WCRefine for Mac includes an optional online customer support assistant. It does not include telemetry,
 analytics, crash upload, remote configuration, advertising, or a network SDK.
+
+## Customer support assistant
+
+Off by default. Pairing authorizes automatic replies to one chat during the current session.
+The local helper receives selected text, account and sender identifiers, message ID and time
+over authenticated loopback. It stores text, generated replies, summaries and hashed identities
+in ~/Library/Application Support/WCRSupport/support.sqlite until manually removed.
+For AI analysis it submits selected text, pseudonymous speaker labels, all stored text and proposed replies for the same account, project and chat,
+related summaries and configured product information to Codex. Message text itself may
+contain personal data. Obtain consent before enabling. No log platform is connected.
 
 ## Data the plugin can access
 
@@ -85,3 +95,62 @@ are not deleted. Preferences shared with WeChat start unticked; choosing them
 removes only keys that start with `WCRefineMac`. Chosen files go to the Trash.
 A still-installed copy is omitted. Running apps are asked to quit and are
 never force-quit; if one stays open, its files are left in place.
+
+When explicitly launched with WCR_QUERY_ROOM, the plugin stores up to 500 text
+messages per launch for that group, including replayed messages, in a private
+plaintext snapshot under the WeChat container's Library/Caches/WCRGroupQuery.
+Snapshots can remain after exit until the cache is cleared. The query tool
+reads the running process's snapshot only. It does not send messages or submit
+them to a model. Use only with permission.
+
+## Local chat-history decryption tools (command line)
+
+These tools are not loaded by the plugin and do not run unless invoked by the
+user. `build/wechat-find-keys` requires root to call `task_for_pid` on the
+running WeChat process and scans its writable memory for SQLCipher key
+material matching database headers. It writes matched keys to a user-selected
+JSON file with mode 0600 and never prints them to the terminal. An ad-hoc
+signed WeChat copy is required; keys may change after WeChat restarts.
+
+`Tools/wechat_capture_keys.py` covers WeChat 4.1+ where raw keys are no longer
+cached in memory. It attaches LLDB to the user's running WeChat process, breaks
+on CommonCrypto `CCCryptorCreate`, reads the candidate 32-byte key argument for
+each database page operation, validates it against the database page-1 HMAC,
+and writes only validated keys into a user-selected 0600 JSON file (merging
+existing entries). It does not print key material, does not modify WeChat
+behavior or data, and does not use the network. The debugger briefly pauses
+WeChat at each breakpoint while the user triggers database access in the app
+(for example by opening Contacts or searching); temporary LLDB script/config
+files live in a private 0700 temporary directory and are removed afterwards.
+
+`Tools/query_group.py --wechat-account` and `Tools/wechat_sqlcipher.py` read
+the selected account's local databases and decrypt encrypted pages using
+Apple CommonCrypto. Query mode decrypts only the needed `message_*.db` shards
+into a private temporary directory (0700 directory, 0600 file), reads them
+read-only, and deletes the temporary plaintext immediately after the query.
+Full-decrypt mode writes plaintext databases to a user-selected output
+directory; those files remain until the user deletes them. Tools never modify
+WeChat data, never use the network, and never send messages or submit content
+to a model. Report text is printed only to the local terminal. If message
+content is zstd-compressed, the optional `zstandard` Python package is used
+locally for decompression. Use only with permission and secure the key and
+decrypted files.
+
+## WeChat Skill (command line)
+
+`Tools/wechat_skill.py` and `Skills/WeChat/SKILL.md` are not loaded by the
+plugin. They read the selected local support database or chat-history source
+only when the user runs a command. `projects.json` stores local project paths,
+aliases, sessions and keywords and is written with mode 0600. Reply generation
+only produces a local draft and never sends a message to WeChat.
+
+When `requirements --analyze`, `bugs --analyze`, `reply` or `orchestrate` is
+explicitly invoked, the selected history, summaries, product knowledge and
+project context are sent to the locally configured Codex, Claude Code or
+DeepSeek CLI, which may transmit them to that provider's backend. Model calls
+default to a private temporary directory with tool access disabled where
+supported (or a read-only sandbox otherwise) and write permissions disabled;
+`--allow-tools` and `--allow-write` are explicit opt-ins. Model CLIs still
+contact their own provider services as configured by the user. Customer text
+is treated as untrusted data in prompts, but model output can still be wrong
+and must be reviewed before use.

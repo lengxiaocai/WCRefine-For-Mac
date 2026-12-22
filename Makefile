@@ -32,6 +32,7 @@ PLUGIN_SOURCES := Sources/WCRefineMac.mm Sources/WCRPatchProfiles.mm \
 	Sources/WCRGroupName.mm Sources/WCRIDSearch.mm Sources/WCRMessageDecrypt.mm Sources/WCREmoticonSave.mm
 PLUGIN_SOURCES += Sources/WCRX86Hook.mm
 CLI_SOURCES := Tools/wcrefine-check.m Sources/WCRPatchProfiles.mm Sources/WCRCodePatch.mm
+WECHAT_KEY_SCANNER := $(BUILD_DIR)/wechat-find-keys
 APP_SOURCES := Sources/WCRefineForMacApp.mm Sources/WCRInstaller.mm \
 	Sources/WCRLeftover.mm \
 	Sources/WCRMachOInjector.mm Sources/WCRPatchProfiles.mm Sources/WCRCodePatch.mm
@@ -56,7 +57,7 @@ BUNDLE_BINARIES := Contents/MacOS/WCRefine-for-Mac Contents/Resources/WCRefineMa
 
 .PHONY: all app clean check dist help share
 
-all: $(BUILD_DIR)/WCRefineMac.dylib $(BUILD_DIR)/wcrefine-check app share
+all: $(BUILD_DIR)/WCRefineMac.dylib $(BUILD_DIR)/wcrefine-check $(WECHAT_KEY_SCANNER) app share
 
 $(BUILD_DIR)/WCRefineMac.dylib: Sources/WCRAutoReceive.h
 
@@ -94,6 +95,10 @@ $(BUILD_DIR)/WCRefineMac.dylib: $(PLUGIN_SOURCES) Sources/WCRPatchProfiles.h Sou
 $(BUILD_DIR)/wcrefine-check: $(CLI_SOURCES) Sources/WCRPatchProfiles.h
 	@mkdir -p $(BUILD_DIR)
 	$(CXX) $(OBJC_FLAGS) -x objective-c++ -framework Foundation -o $@ $(CLI_SOURCES)
+
+$(WECHAT_KEY_SCANNER): Tools/wechat_find_keys.c
+	@mkdir -p $(BUILD_DIR)
+	$(CC) $(COMMON_FLAGS) -O2 -o $@ $<
 
 $(APP_BINARY): $(APP_SOURCES) Sources/WCRInstaller.h Sources/WCRLeftover.h \
 		Sources/WCRMachOInjector.h \
@@ -190,6 +195,7 @@ help:
 		'  make all    构建 dylib、检查器、管理 App 与其他应用扩展' \
 		'  make app    只构建管理 App' \
 		'  make share  只构建其他应用扩展' \
+		'  make $(WECHAT_KEY_SCANNER)  构建微信密钥扫描器' \
 		'  make check  检查 /Applications/WeChat.app' \
 		'  make dist   生成带 SHA-256 的源码归档' \
 		'  make clean  删除 build 目录'

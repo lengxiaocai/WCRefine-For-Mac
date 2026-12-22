@@ -37,6 +37,23 @@ The bundle is shipped inside the app resources and is not fetched at runtime.
 `Tools/macho_inject.py` is project code and is covered by the repository MIT
 license. It uses only the Python standard library.
 
+## WeChat local database extraction
+
+`Tools/wechat_find_keys.c`, `Tools/wechat_sqlcipher.py` and
+`Tools/wechat_history.py` adapt the SQLCipher key-scanning and decryption
+approach from [wechat-mac-extract](https://github.com/9Ashwin/wechat-mac-extract),
+which is MIT licensed:
+
+```
+Copyright (c) 2026 9Ashwin
+SPDX-License-Identifier: MIT
+```
+
+The adaptation keeps only local, read-only functionality and uses Apple's
+CommonCrypto through ctypes. `Tools/wechat_sqlcipher.py` and
+`Tools/wechat_history.py` otherwise use only the Python standard library;
+`zstandard` is an optional local dependency for compressed message bodies.
+
 ## No plugin dependency
 
 The built dylib links only Apple system frameworks and libraries. It does not

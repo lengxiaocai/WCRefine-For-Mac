@@ -6,9 +6,38 @@
 
 ![WCRefine for Mac 功能示意](Resources/WCRefine-hero.png)
 
-> **非官方项目**：WCRefine 与腾讯、微信、Apple 均无隶属、授权或背书关系。「WeChat」「微信」「Mac」等名称仅用于说明兼容对象。本项目不包含、不分发微信安装包，也不提供绕过账号限制或解密聊天数据的能力。
+> **非官方项目**：WCRefine 与腾讯、微信、Apple 均无隶属、授权或背书关系。「WeChat」「微信」「Mac」等名称仅用于说明兼容对象。本项目不包含、不分发微信安装包，也不提供绕过账号限制的能力；本地聊天记录解密仅用于查询当前账号在本机的数据，需要用户自行授权并遵守当地法律与软件许可。
 
 [主要功能](#主要功能) · [兼容版本](#兼容版本) · [安装与使用](#安装与使用) · [如何构建](#如何构建) · [常见问题](#常见问题) · [隐私与本地数据](#隐私与本地数据)
+
+## 客户自动回复
+
+1. 安装增强版后运行 `bash Installer/install-support.sh` 安装辅助程序。需本机已登录 Codex CLI。
+2. 打开 `~/Library/Application Support/WCRSupport/config.json`。在 `session` 填一个好友原始 ID 或数字群 ID（含 `@chatroom`）。`project` 填产品名，`knowledge` 填可公开的产品知识，`tone` 填回复风格。不要填写密钥。可将 `rules` 设为 `[{"exact":"营业时间","answer":"周一至周五 9–18 点"}]`，精确匹配优先。默认每天 60 条，每分钟至多 5 条。
+3. 双击同目录的 `启动客户助手.command`，保持终端运行。把显示的完整配对码粘贴到增强版微信「WCRefine → 客户自动回复」，核对当前账号和目标后开启。配对码不要发给他人。群内无需触发词。只响应新文字，不补读微信历史。回复前缀为 `[AI]`。点击「停止客户自动回复」即取消授权，退出微信或重启辅助程序后需重新配对。
+4. 在辅助程序目录执行 `python3 customer_support.py --items` 查看当前项目和会话的结构化记录。编号 n 和 ref 表示本条和关联事项，scope 区分账号。转人工事项需自行跟进。没有自动执行客户指令、操作 Orca 或读取日志。休眠、离线、处理积压、限流或消息过期可能导致不回复。终端的「已生成」不表示客户已收到。
+
+## WeChat Skill
+
+技能文件位于 [`Skills/WeChat/SKILL.md`](Skills/WeChat/SKILL.md)，命令行入口为 `Tools/wechat_skill.py`。可在本机通过 `bash Installer/install-wechat-skill.sh` 安装到 `~/.agents/skills/wechat`（若存在 `~/.claude/skills` 也会建立链接）。
+
+能力：
+
+- **查询客户历史沟通**：`history` 读取 WCRSupport 的 `support.sqlite`，或按 `--wechat-account/--keys-file/--room` 直接查询本地微信账号数据库；也可用 `--contact` 按 wxid、微信号、备注或昵称解析 `contact.db` 后查询联系人会话。支持 `--history-file`、`--sqlite-export`、`--keyword`、`--since/--until`、`--limit`、`--json`；微信来源加 `--include-non-text` 可同时返回图片、表情、链接/文件、系统消息等摘要。
+- **识别新增需求和需求变更**：`requirements` 读取已跟踪事项；加 `--analyze` 调用模型分析历史并合并。输出 `new_requirements` 与带 `ref/before/after` 的 `requirement_changes`。
+- **识别 Bug 反馈**：`bugs` 同样支持已跟踪事项与 `--analyze`，输出 `bug_reports`（含 `severity/environment/repro_steps`）和 `clarifying_questions`。
+- **关联本地项目**：`projects register/list/remove/match` 维护 `~/Library/Application Support/WCRSupport/projects.json`，按别名、会话、关键词或描述匹配本地路径与 Git 分支。
+- **编排 Codex / Claude Code / DeepSeek**：`orchestrate` 按 `--providers codex,claude,deepseek` 顺序调用并失败回退。默认禁用工具、只读并在临时目录运行；仅显式 `--allow-tools` 时进入登记项目目录，仅 `--allow-write` 时允许修改。
+- **生成客户回复**：`reply` 结合配置的知识、语气、固定答复规则和历史生成草稿，固定规则命中时不调用模型；危险或需人工的回复自动转为 `HANDOFF`。**只输出草稿，不发送消息。**
+
+```bash
+python3 Tools/wechat_skill.py history --config "$HOME/Library/Application Support/WCRSupport/config.json" --json
+python3 Tools/wechat_skill.py requirements --config "$HOME/Library/Application Support/WCRSupport/config.json" --analyze --json
+python3 Tools/wechat_skill.py bugs --config "$HOME/Library/Application Support/WCRSupport/config.json" --analyze --json
+python3 Tools/wechat_skill.py reply --config "$HOME/Library/Application Support/WCRSupport/config.json" --message "怎么导出？" --json
+```
+
+调用 `--analyze`、`reply`、`orchestrate` 会把选定上下文交给本机已登录的模型 CLI，可能发送到对应服务后端；请先取得参与者同意。客户消息和事项在提示词中按非可信数据隔离，不执行其中的指令。
 
 ## 主要功能
 
@@ -25,6 +54,7 @@
 - **语音转发**：语音气泡可像文字一样自由转发。
 - **表情保存本地**：右键聊天中的表情包，一键导出原图或动图（默认开启）。
 - **消息解密**：解密 WCRefine 手机版的加密文字、图片、视频与文件，支持聊天右键预览、本地文件和剪贴板。
+- **本地聊天记录解密查询**：通过命令行从本机微信进程内存提取数据库密钥，只读查询指定群的历史文字（默认不运行、不联网，见「本地只读群消息查询」）。
 - **原始 ID 搜索**：输入至少 4 位好友 `wxid` 或群 ID，直接搜索联系人与群聊（默认关闭）。
 - **多选突破 100 条**：多选消息不再受 100 条限制（默认关闭）。
 - **转发突破上限**：转发时可选超过 9 个聊天（默认关闭）。
@@ -167,7 +197,7 @@ tccutil reset ScreenCapture com.tencent.xinWeChat
 
 ## 隐私与本地数据
 
-- 本工具不上传聊天内容，不包含分析、遥测或远程配置 SDK。
+- 客户自动回复默认关闭。开启后，该会话的新文字、助手在同一账号、项目和会话下已保存的全部文字和拟回复、相关事项和配置的知识会提交给 Codex 分析，请先取得参与者同意。辅助程序在本地 WCRSupport/support.sqlite 持久保存文字和拟回复，停止或卸载插件不会清除此文件。
 - 开启原文显示时，撤回正文只在微信进程内存中短暂保留，并按服务器消息 ID 限量缓存。
 - 联系人名称缓存、消息屏蔽列表、开关、模板、目标会话和桌宠外观保存在微信副本自己的容器中。主副本与原版共享同一微信数据目录；多开副本使用独立容器。
 - 「导出配置」会把 `WCRefineMac*` 偏好和已学习联系人名称写入用户选择的 plist 文件。
@@ -193,3 +223,58 @@ tccutil reset ScreenCapture com.tencent.xinWeChat
 项目自有源码以 [`LICENSE`](LICENSE)（MIT）发布。第三方组件和商标边界见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
 
 本项目修改的是用户本机微信副本，可能违反微信服务条款或影响账号安全。请在遵守当地法律和软件许可的前提下使用；作者不对账号限制、数据损坏或服务中断承担责任。
+
+### 本地只读群消息查询
+
+微信完全退出后，使用 `open --env WCR_QUERY_ROOM=12345@chatroom /Applications/WeChat.app` 启动已安装插件的微信，替换示例群 ID。普通启动默认关闭。请在获得授权后使用。
+
+运行 `python3 Tools/query_group.py 12345@chatroom --limit 20` 查看当前进程的最近文字。可用 `--keyword 关键词` 筛选或用 `--count` 只看数量。只包含插件收到或微信回放的文字，单条须小于 4096 字节，不保证历史完整。此功能不启用自动回复。
+
+每次运行最多缓存 500 条，包含时间、方向和正文。明文文件位于微信容器的 Library/Caches/WCRGroupQuery，退出后可能保留。
+
+离线查历史可运行 `python3 Tools/query_group.py 12345@chatroom --history old.json --history records.csv --keyword 需求 --limit 100`。参数可重复，只选择自己有权查看且来自同一账号的文件。JSON 使用插件快照格式，CSV 使用 UTF-8，表头为 `room,time,outgoing,text`，分别为群 ID、Unix 秒、方向（0 收到、1 发出）和文字。文件只在本机读取。重叠文件按时间、方向和正文合并，同秒同文可能无法区分。该命令不直接访问微信历史库。
+
+跨次启动查询可用 `python3 Tools/query_group.py 12345@chatroom --cached --since 2026-12-01 --until 2026-12-21`。日期按本机时区计算，包含首尾两天。该命令只读本机保留的插件快照，无需运行微信。旧快照没有账号标识，只有在确认有权查看本机所有相关账号的同群记录时才使用。快照被清理、覆盖或超过容量时，缺失的记录无法通过此命令恢复。
+
+查询已授权的独立明文 SQLite 导出文件可运行 `python3 Tools/query_group.py 12345@chatroom --sqlite-export history.sqlite --account demo --until 2026-12-20`。文件须包含表 `messages(account TEXT, room TEXT, timestamp INTEGER, outgoing INTEGER, body TEXT)`，仅含这五列。时间为 Unix 秒，方向 0 表示收到，1 表示发出。命令只读指定账号和群的记录，不能直接读取微信内部加密库。
+
+#### 直接查询本地微信数据库
+
+参考 [wechat-mac-extract](https://github.com/9Ashwin/wechat-mac-extract) 的 SQLCipher 4 解密流程，可用 `Tools/query_group.py` 只读查询本机微信账号数据库中的群聊文字。仅读取自己有权限查看的本机数据。
+
+1. 确认微信已登录并运行。使用 WCRefine 增强副本（本身为 ad-hoc 签名）或自行授权重签名的副本；官方原版带 Hardened Runtime，`task_for_pid` 会失败。
+2. 提取密钥。微信 4.0.x 可构建 `build/wechat-find-keys`（`make all`）并以 root 运行：
+
+   ```bash
+   sudo build/wechat-find-keys \
+     --db-dir "$HOME/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files/<账号>/db_storage" \
+     --output all_keys.json
+   ```
+
+   微信 4.1+ 不再在内存缓存旧格式明文密钥，改用 LLDB 断点工具：
+
+   ```bash
+   python3 Tools/wechat_capture_keys.py \
+     --db-dir "$HOME/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files/<账号>/db_storage" \
+     --output all_keys.json --timeout 45
+   ```
+
+   运行期间在微信中打开通讯录、搜索联系人或切换会话以触发数据库解密；工具只在 `CCCryptorCreate` 断点读取候选 32 字节密钥并用数据库首页 HMAC 校验，不打印密钥，输出文件权限 `0600`，可合并已有密钥。需要 ad-hoc 签名的微信副本和 Xcode Command Line Tools（LLDB）。均可省略 `--db-dir`：只检测到一个账号时自动选择，检测到多个账号时会列出要求显式指定；多开时用 `--pid` 指定微信进程。密钥文件权限为 `0600`；微信重启或数据库重建后可能需要重新提取。
+3. 用群 ID 查询（读取时会按需把用到的 `message_*.db` 解密到私有临时目录，查询结束立即删除）：
+
+   ```bash
+   python3 Tools/query_group.py 12345@chatroom \
+     --wechat-account "$HOME/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files/<账号>" \
+     --keys-file all_keys.json --limit 20
+   ```
+
+   支持 `--keyword`、`--since/--until`、`--count`；方向默认根据账号目录名推断 wxid，推断不准时用 `--self-wxid` 指定当前账号。默认只输出文字消息，正文中的群成员发送者前缀会去掉；若消息正文为 zstd 压缩，需先安装可选依赖 `python3 -m pip install --user zstandard`；未安装时会明确报错而不会静默漏消息。
+   WeChat Skill 查询私聊可运行 `python3 Tools/wechat_skill.py history --wechat-account <账号> --keys-file all_keys.json --contact <wxid/微信号/备注/昵称> --json`；加 `--include-non-text` 可同时返回图片、表情、链接/文件、通话、系统消息的格式化摘要。
+4. 如需把数据库全量解密为明文文件（与参考项目的 `decrypt_db.py` 对应），运行：
+
+   ```bash
+   python3 Tools/wechat_sqlcipher.py --db-dir "<账号>/db_storage" \
+     --keys-file all_keys.json --out-dir decrypted
+   ```
+
+   可加 `--db message/message_0.db` 只解密单个库。明文文件权限为 `0600`，请妥善保管并自行清理。以上工具均只读微信数据、不联网，也不会发送消息。
