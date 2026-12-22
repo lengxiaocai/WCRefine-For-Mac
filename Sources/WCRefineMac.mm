@@ -18,6 +18,7 @@
 #import "WCRCommentRepeat.h"
 #import "WCRMessageBlock.h"
 #import "WCRMessageCapture.h"
+#import "WCRCodexReply.h"
 #import "WCRAutoReceive.h"
 #import "WCRGroupLeaveMonitor.h"
 #import "WCRScreenCapture.h"
@@ -972,6 +973,18 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     return WCRMessageCaptureSupportsProfile(WCRCurrentProcessProfile(&error));
 }
 
+- (void)toggleSupport:(NSMenuItem *)item {
+    if (WCRCodexGeneration()) WCRCodexStop();
+    else if (!WCRCodexConfigure()) return;
+    NSError *error = nil;
+    if (![self syncMessageCapture:&error] && WCRCodexGeneration()) {
+        WCRCodexStop();
+        [self syncMessageCapture:nil];
+        [self showFailureTitle:@"无法开启客户自动回复" error:error];
+    }
+    item.title = WCRCodexGeneration() ? @"停止客户自动回复" : @"客户自动回复…";
+}
+
 /// 消息收口 Hook 的统一装/卸：撤回原文捕获、原始 ID 记录与退群监控共用
 /// 同一个 messageFinalizer Hook（WCRMessageCapture 独占安装，各消费方经
 /// 观察者分发器取数据），任一开启就需要它，全部关闭才卸载。
@@ -1042,7 +1055,7 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
         WCRRecallNotifyReleaseHeldMessages();
     }
     WCRMessageCaptureSetContentCaptureEnabled(tipNeedsCapture);
-    BOOL captureNeeded = groupLeaveActive || tipNeedsCapture || originalIDNeedsCapture ||
+    BOOL captureNeeded = WCRQueryEnabled() || WCRProbeActive() || WCRCodexGeneration() || groupLeaveActive || tipNeedsCapture || originalIDNeedsCapture ||
                          notifyNeedsCapture;
     BOOL captureReady = YES;
     if (!captureNeeded && !receiveRequested) {
@@ -1529,6 +1542,11 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     NSMenu *submenu = [[NSMenu alloc] initWithTitle:@"WCRefine"];
     submenu.delegate = self;
     submenu.autoenablesItems = NO;
+
+    NSMenuItem *support = [submenu addItemWithTitle:WCRCodexGeneration() ? @"停止客户自动回复" : @"客户自动回复…"
+                                             action:@selector(toggleSupport:) keyEquivalent:@""];
+    support.target = self;
+    [submenu addItem:NSMenuItem.separatorItem];
 
     // 防撤回：二级菜单收纳主开关与提示子选项，顶层保持一行。
     NSMenu *antiRevokeMenu = [[NSMenu alloc] initWithTitle:@"消息防止撤回"];

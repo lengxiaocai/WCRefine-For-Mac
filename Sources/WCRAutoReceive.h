@@ -2,6 +2,9 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+/// 重新查询当前微信账号，不改变收款绑定。
+NSString * _Nullable WCRCurrentReplyAccount(void);
+
 FOUNDATION_EXPORT NSString *const kWCRRedPacketPrivateKey;
 FOUNDATION_EXPORT NSString *const kWCRRedPacketGroupKey;
 FOUNDATION_EXPORT NSString *const kWCRTransferAccountKey;

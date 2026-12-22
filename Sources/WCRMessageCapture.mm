@@ -1,3 +1,4 @@
+#import "WCRCodexReply.h"
 #import "WCRMessageCapture.h"
 #import "WCRCodePatch.h"
 #import "WCRLibcppString.h"
@@ -148,7 +149,10 @@ extern "C" void WCRMessageCaptureCapturePoint(void *object) {
             bool captureContent = gCaptureContent.load(std::memory_order_relaxed);
             std::string content;
             uint32_t createTimeSec = 0;
-            if (captureContent) {
+            const uint64_t codex = type == 1 ? WCRCodexGeneration() : 0;
+            const bool query = type == 1 && WCRQueryEnabled();
+            const bool probe = type == 1 && WCRProbeActive();
+            if (captureContent || codex || probe || query) {
                 if (gContentOffset != 0 &&
                     IsAddressRangeReadable(base + gContentOffset, 24)) {
                     ReadLibcppStringAt(base + gContentOffset, content);
@@ -160,6 +164,16 @@ extern "C" void WCRMessageCaptureCapturePoint(void *object) {
                 }
             }
 
+            if ((codex || probe || query) && createTimeSec && !content.empty() && content.size() < 4096 && IsAddressRangeReadable(base + 0x18, 72)) {
+                std::string from, to, sender;
+                if (ReadLibcppStringAt(base + 0x18, from) && ReadLibcppStringAt(base + 0x30, to) &&
+                    ReadLibcppStringAt(base + 0x48, sender)) {
+                    if (query) WCRQueryObserve(serverID, createTimeSec, from, to, sender, content);
+                    if (probe) WCRProbeIncoming(from, sender, content, createTimeSec);
+                    if (codex) WCRCodexObserve(codex, type, serverID, createTimeSec, from, to, sender, content);
+                }
+                if (!captureContent) content.clear();
+            }
             std::lock_guard<std::mutex> lock(gMutex);
             if (!gCaptureActive.load(std::memory_order_acquire)) return;
             if (captureContent &&

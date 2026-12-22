@@ -2017,6 +2017,15 @@ BOOL WCRAutoReceiveEnabledForKey(NSString *key) {
     return NO;
 }
 
+NSString *WCRCurrentReplyAccount(void) {
+    if (!NSThread.isMainThread) return nil;
+    if (!gRuntimePrepared.load(std::memory_order_acquire)) {
+        auto profile = WCRCurrentProcessProfile(nil);
+        if (!profile || !PrepareRuntime(profile->buildVersion, profile, nil)) return nil;
+    }
+    return StringValue(CurrentAccount());
+}
+
 NSData *WCRAutoReceiveAccountTokenWithError(NSError **error) {
     if (!NSThread.isMainThread) {
         if (error) *error = ReceiveError(@"账号识别必须在主线程执行");
