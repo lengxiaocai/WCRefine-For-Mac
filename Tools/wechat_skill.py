@@ -316,6 +316,18 @@ def load_history_from_args(args, default_limit=50):
     )
     if source_count > 1:
         raise SkillError("一次只能选择一种微信历史来源")
+    resolve_images = bool(
+        getattr(args, "resolve_images", False)
+        or getattr(args, "image_dir", None) is not None
+    )
+    include_non_text = bool(
+        getattr(args, "include_non_text", False) or resolve_images
+    )
+    image_dir = None
+    if resolve_images:
+        if not getattr(args, "wechat_account", None):
+            raise SkillError("--resolve-images / --image-dir 只支持配合 --wechat-account 使用")
+        image_dir = getattr(args, "image_dir", None) or (SUPPORT_ROOT / "images")
     if source_count:
         room = getattr(args, "room", None)
         contact = (getattr(args, "contact", None) or "").strip()
@@ -350,7 +362,8 @@ def load_history_from_args(args, default_limit=50):
                             keys,
                             resolved_contact["username"],
                             getattr(args, "self_wxid", None),
-                            getattr(args, "include_non_text", False),
+                            include_non_text=include_non_text,
+                            image_dir=image_dir,
                         )
                     )
                 else:
@@ -358,7 +371,8 @@ def load_history_from_args(args, default_limit=50):
                         read_wechat_room(
                             args.wechat_account, keys, room,
                             getattr(args, "self_wxid", None),
-                            getattr(args, "include_non_text", False),
+                            include_non_text=include_non_text,
+                            image_dir=image_dir,
                         )
                     )
             except (ValueError, OSError) as exc:
@@ -378,6 +392,13 @@ def load_history_from_args(args, default_limit=50):
                 }
                 for row in room_rows
             ]
+            for normalized, original in zip(rows, room_rows):
+                for key in (
+                    "kind", "image_md5", "image_dat_paths", "image_source_path",
+                    "image_path", "image_format", "image_error",
+                ):
+                    if key in original:
+                        normalized[key] = original[key]
         elif args.history_files:
             import query_group
 
@@ -450,6 +471,8 @@ def cmd_history(args):
             row.get("speaker") or ("我" if row["outgoing"] else "客户"),
             row["text"],
         ))
+        if row.get("image_path"):
+            print("  图片文件：%s" % row["image_path"])
     return 0
 
 
@@ -1387,6 +1410,14 @@ def add_history_arguments(parser):
     parser.add_argument(
         "--include-non-text", action="store_true",
         help="微信账号来源同时输出图片/表情/链接/文件/系统等非文字消息",
+    )
+    parser.add_argument(
+        "--resolve-images", action="store_true",
+        help="解密图片消息并把可供 AI 读取的标准图片路径写入结果（隐含 --include-non-text）",
+    )
+    parser.add_argument(
+        "--image-dir", type=Path,
+        help="解密图片输出目录（默认 ~/Library/Application Support/WCRSupport/images）",
     )
     parser.add_argument(
         "--history-file", "--history", dest="history_files", type=Path,

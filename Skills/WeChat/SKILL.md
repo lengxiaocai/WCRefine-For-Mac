@@ -78,6 +78,12 @@ python3 Tools/wechat_skill.py history \
 python3 Tools/wechat_skill.py history \
   --wechat-account "$HOME/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files/<账号>" \
   --keys-file all_keys.json --contact litang0908 --include-non-text --json
+
+# 解密图片消息并输出可供 AI 读取的本地图片路径
+python3 Tools/wechat_skill.py history \
+  --wechat-account "$HOME/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files/<账号>" \
+  --keys-file all_keys.json --contact litang0908 \
+  --include-non-text --resolve-images --image-dir private/wechat_images --json
 ```
 
 可用 `--keyword`、`--since YYYY-MM-DD`、`--until YYYY-MM-DD`、`--limit`
@@ -85,6 +91,14 @@ python3 Tools/wechat_skill.py history \
 两者不能同时使用。默认只返回文字；`--include-non-text` 会把图片/表情/链接/文件/通话/系统消息
 格式化为 `[图片]`、`[链接] 标题` 等摘要。输出每条包含 `time/outgoing/speaker/text/source`；支持记录还带
 `kind/summary/ref/proposed`。`proposed` 是此前拟稿，不代表已发送。
+
+`--resolve-images` 会把图片消息解密成标准图片（优先 `_h` 高清副本，其次 `.dat`，
+最后 `_t` 缩略图；wxgf/HEVC 会跳过并尝试缩略图）并写入 `--image-dir`（默认
+`~/Library/Application Support/WCRSupport/images`）。对应消息会增加
+`image_md5`、`image_dat_paths`（原始物理 `.dat` 路径）、`image_source_path`、
+`image_path`（解密后可供视觉模型读取的图片路径）和 `image_format`；若失败则带
+`image_error`。随后可直接把 `image_path` 交给宿主 AI 的图片查看能力（如看图工具/
+`read_image`/模型图片输入）识别。解密图片是明文敏感文件，用完后请清理输出目录。
 
 ## 2. 识别新增需求和需求变更
 
@@ -182,7 +196,9 @@ python3 Tools/wechat_skill.py reply \
 2. `requirements ... --analyze --json` 和 `bugs ... --analyze --json` 提取事项；
 3. `projects match --text "<客户描述>" --session "<会话>" --json` 关联项目；
 4. 需要代码排查/实现时，确认后调用 `orchestrate --project <项目> ...`；
-5. `reply ... --json` 生成草稿，向用户确认后再由用户发送。
+5. 需要识别图片内容时，用 `history --resolve-images --image-dir <目录> --json`
+   取得 `image_path`，再交给支持视觉输入的模型/工具识别；
+6. `reply ... --json` 生成草稿，向用户确认后再由用户发送。
 
 ## 退出码
 

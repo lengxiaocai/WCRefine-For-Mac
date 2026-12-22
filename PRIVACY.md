@@ -136,6 +136,16 @@ content is zstd-compressed, the optional `zstandard` Python package is used
 locally for decompression. Use only with permission and secure the key and
 decrypted files.
 
+Image resolution derives the V2 `.dat` AES/XOR key locally from the account's
+kvcomm cache filename (`uin`) and normalized wxid, verified against the V2
+`.dat` header ciphertext. `Tools/wechat_skill.py history --resolve-images`
+decrypts matching `_h`/`.dat`/`_t` image files into a user-selected (or default
+`~/Library/Application Support/WCRSupport/images`) directory with mode 0700 and
+files 0600. Decrypted images are plaintext sensitive files and remain until
+the user deletes them; they are never uploaded by these tools. The tools only
+print local file paths/metadata and leave visual inspection to the user's own
+AI client.
+
 ## WeChat Skill (command line)
 
 `Tools/wechat_skill.py` and `Skills/WeChat/SKILL.md` are not loaded by the

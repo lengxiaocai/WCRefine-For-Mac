@@ -406,8 +406,9 @@ def _format_non_text(local_type, content):
 
 
 def _parse_message(row, id_to_username, self_username, split_sender_prefix,
-                   include_non_text=False):
-    create_time, local_type, real_sender_id, content, content_type = row
+                   include_non_text=False, image_resolver=None):
+    (create_time, local_type, real_sender_id, content, content_type,
+     local_id, packed_info_data) = row
     if type(create_time) is not int or not 0 <= create_time <= _MAX_UNIX_SECONDS:
         raise WechatHistoryError("消息 create_time 字段无效")
     base_type, _sub_type = _split_msg_type(local_type)
@@ -432,11 +433,29 @@ def _parse_message(row, id_to_username, self_username, split_sender_prefix,
         sender_username = sender_from_content
 
     outgoing = bool(self_username) and sender_username == self_username
-    return {"time": create_time, "outgoing": outgoing, "text": body}
+    parsed = {"time": create_time, "outgoing": outgoing, "text": body}
+    if include_non_text and base_type == 3:
+        if image_resolver is not None:
+            parsed.update(image_resolver.resolve(local_id, packed_info_data, text))
+        else:
+            parsed["kind"] = "image"
+            try:
+                from wechat_image import extract_md5_from_packed_info
+
+                md5 = (
+                    extract_md5_from_packed_info(packed_info_data)
+                    or extract_md5_from_packed_info(text)
+                )
+            except Exception:
+                md5 = None
+            if md5:
+                parsed["image_md5"] = md5
+    return parsed
 
 
 def _iter_db_rows(db_path, db_storage, keys, target_username, self_wxid,
-                  split_sender_prefix, include_non_text=False):
+                  split_sender_prefix, include_non_text=False,
+                  image_resolver=None):
     table_hash = hashlib.md5(target_username.encode("utf-8")).hexdigest()
     table_name = "Msg_%s" % table_hash
     if not _MSG_TABLE_RE.fullmatch(table_name):
@@ -462,13 +481,17 @@ def _iter_db_rows(db_path, db_storage, keys, target_username, self_wxid,
                 if "WCDB_CT_message_content" in columns
                 else "NULL"
             )
+            local_expr = "local_id" if "local_id" in columns else "NULL"
+            packed_expr = (
+                "packed_info_data" if "packed_info_data" in columns else "NULL"
+            )
             sql = (
-                'SELECT create_time, local_type, %s, message_content, %s '
+                'SELECT create_time, local_type, %s, message_content, %s, %s, %s '
                 'FROM "%s" '
                 "%s"
                 "ORDER BY create_time ASC"
                 % (
-                    sender_expr, type_expr, table_name,
+                    sender_expr, type_expr, local_expr, packed_expr, table_name,
                     "" if include_non_text else "WHERE (local_type & 4294967295) = 1 ",
                 )
             )
@@ -483,6 +506,7 @@ def _iter_db_rows(db_path, db_storage, keys, target_username, self_wxid,
                     self_username,
                     split_sender_prefix,
                     include_non_text,
+                    image_resolver,
                 )
                 if parsed is not None:
                     yield parsed
@@ -491,7 +515,7 @@ def _iter_db_rows(db_path, db_storage, keys, target_username, self_wxid,
 
 
 def read_wechat_room(account_path, keys, room, self_wxid=None,
-                     include_non_text=False):
+                     include_non_text=False, image_dir=None):
     """流式读取账号数据库指定群的聊天消息。
 
     生成器在开始迭代时校验参数并打开数据库；每次产出
@@ -504,6 +528,7 @@ def read_wechat_room(account_path, keys, room, self_wxid=None,
         room: 群 ID，例如 12345@chatroom。
         self_wxid: 可选，当前账号 wxid；用于覆盖从目录名推断的值。
         include_non_text: 是否将图片/表情/链接/系统等非文字消息格式化为占位/摘要。
+        image_dir: 可选；提供时把图片消息解密到该私有目录并在结果中增加图片路径。
     """
     _validate_room(room)
     self_wxid = _validate_self_wxid(self_wxid)
@@ -513,9 +538,15 @@ def read_wechat_room(account_path, keys, room, self_wxid=None,
         raise WechatHistoryError("keys 必须是密钥映射")
     db_storage, _account_root = _resolve_account_paths(account_path)
     message_dbs = _message_db_paths(db_storage)
+    resolver = None
+    if image_dir is not None:
+        from wechat_image import ImageResolver
+
+        resolver = ImageResolver(db_storage, room, image_dir)
     streams = [
         _iter_db_rows(
-            db_path, db_storage, keys, room, self_wxid, True, include_non_text
+            db_path, db_storage, keys, room, self_wxid, True, include_non_text,
+            resolver,
         )
         for db_path in message_dbs
     ]
@@ -538,7 +569,7 @@ def _validate_target(target, field_name):
 
 
 def read_wechat_conversation(account_path, keys, target_username, self_wxid=None,
-                             include_non_text=False):
+                             include_non_text=False, image_dir=None):
     """流式读取账号数据库中指定联系人/群的具体会话消息。
 
     与 read_wechat_room 不同，按 username/wxid 直接定位 Msg_<md5(username)>，
@@ -554,10 +585,15 @@ def read_wechat_conversation(account_path, keys, target_username, self_wxid=None
     db_storage, _account_root = _resolve_account_paths(account_path)
     message_dbs = _message_db_paths(db_storage)
     split_prefix = target_username.endswith("@chatroom")
+    resolver = None
+    if image_dir is not None:
+        from wechat_image import ImageResolver
+
+        resolver = ImageResolver(db_storage, target_username, image_dir)
     streams = [
         _iter_db_rows(
             db_path, db_storage, keys, target_username, self_wxid, split_prefix,
-            include_non_text,
+            include_non_text, resolver,
         )
         for db_path in message_dbs
     ]
