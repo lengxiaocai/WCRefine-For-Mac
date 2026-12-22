@@ -133,9 +133,16 @@ class MediaTests(unittest.TestCase):
         self.assertEqual(found["file_paths"], [str(self.sample_file)])
         self.assertEqual(found["file_size"], 123)
         self.assertEqual(found["file_ext"], "txt")
+        self.assertTrue(found["file_extraction_supported"])
+        self.assertEqual(found["file_extractor"], "plain")
+        self.assertEqual(found["file_text"], "fictional")
+        self.assertTrue(Path(found["file_text_path"]).is_file())
+        self.assertEqual(Path(found["file_text_path"]).read_text(encoding="utf-8"), "fictional")
+        self.assertEqual(Path(found["file_text_path"]).stat().st_mode & 0o777, 0o600)
         missing = next(item for item in files if item["file_name"] == "不存在.zip")
         self.assertEqual(missing["file_paths"], [])
         self.assertIn("file_error", missing)
+        self.assertNotIn("file_text", missing)
 
         quote = by_kind["quote"][0]
         self.assertEqual(quote["quote_from"], "李唐")

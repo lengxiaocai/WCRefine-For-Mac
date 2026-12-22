@@ -480,6 +480,8 @@ def cmd_history(args):
             print("  图片文件：%s" % row["image_path"])
         if row.get("file_path"):
             print("  文件路径：%s" % row["file_path"])
+        if row.get("file_text_path"):
+            print("  文档正文：%s" % row["file_text_path"])
         if row.get("video_thumb_path"):
             print("  视频缩略图：%s" % row["video_thumb_path"])
         if row.get("video_path"):

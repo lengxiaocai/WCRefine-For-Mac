@@ -15,6 +15,7 @@ import io
 from pathlib import Path
 
 import wechat_image
+import wechat_doc
 
 __all__ = ["MediaResolver", "find_local_file_paths", "resolve_video_paths"]
 
@@ -22,6 +23,7 @@ _HEX_32_RE = re.compile(r"^[0-9a-fA-F]{32}$")
 _VIDEO_PREFIX_RE = re.compile(r"^([0-9a-fA-F]{32})(.*)$")
 _MEDIA_DB_RE = re.compile(r"media_(\d+)\.db$")
 _whisper_model = None
+_FILE_TEXT_PREVIEW_CHARS = 4000
 
 
 def _account_paths(account_path):
@@ -139,7 +141,7 @@ class MediaResolver:
             base["image_error"] = "未找到对应的图片 .dat 文件"
         return base
 
-    def resolve_app(self, info):
+    def resolve_app(self, info, local_id=None):
         app_type = info.get("app_type")
         base = {"app_type": app_type}
         if app_type == 6:
@@ -156,6 +158,7 @@ class MediaResolver:
             base["file_paths"] = list(paths)
             if paths:
                 base["file_path"] = paths[0]
+                base.update(self.resolve_file_document(paths[0], local_id))
             else:
                 base["file_error"] = "未找到已下载的本地文件"
             return base
@@ -179,6 +182,34 @@ class MediaResolver:
             "link_title": info.get("title") or "",
             "link_url": info.get("url") or "",
         })
+        return base
+
+    def resolve_file_document(self, file_path, local_id=None):
+        result = wechat_doc.extract_document(file_path)
+        base = {"file_extraction_supported": bool(result.get("supported"))}
+        if not result.get("supported"):
+            return base
+        if result.get("error"):
+            base["file_extract_error"] = result["error"]
+            return base
+        text = result.get("text") or ""
+        base["file_extractor"] = result.get("extractor", "")
+        base["file_text_chars"] = len(text)
+        base["file_text"] = text[:_FILE_TEXT_PREVIEW_CHARS]
+        base["file_text_truncated"] = (
+            len(text) > _FILE_TEXT_PREVIEW_CHARS or bool(result.get("truncated"))
+        )
+        if text and self.output_dir is not None:
+            chat_hash = hashlib.md5(
+                self.target_username.encode("utf-8")
+            ).hexdigest()[:8]
+            suffix = local_id if local_id is not None else hashlib.md5(
+                os.path.basename(file_path).encode("utf-8")
+            ).hexdigest()[:8]
+            name = "doc_%s_%s.txt" % (chat_hash, suffix)
+            base["file_text_path"] = self._write_audio(
+                name, text.encode("utf-8")
+            )
         return base
 
     def resolve_video(self, packed_info_data, info):

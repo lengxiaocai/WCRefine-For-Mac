@@ -111,6 +111,13 @@ python3 Tools/wechat_skill.py history \
 - **链接/小程序**：`kind: "link"`，带 `link_title`、`link_url`、`app_type`。
 - **文件**：`kind: "file"`，带 `file_name`、`file_size`、`file_ext`、`file_paths`、
   `file_path`（`msg/file/<年月>/<文件名>` 已下载的物理路径）；未下载时给 `file_error`。
+  文档类文件会自动提取正文：`file_text`（最多 4000 字预览）、`file_text_path`
+  （完整正文写到输出目录的 `.txt`，权限 0600）、`file_text_chars`、`file_text_truncated`、
+  `file_extractor`；不支持提取的类型给 `file_extraction_supported: false`，
+  提取失败给 `file_extract_error`。支持 PDF（`pdftotext`/`pypdf`）、Word `.docx`
+  （`python-docx`/`textutil`）、`.doc`/`.rtf`（`textutil`）、Excel `.xlsx`/`.xlsm`
+  （`openpyxl`）、PowerPoint `.pptx`（`python-pptx`）、`.odt`、纯文本/代码/配置类、
+  `.zip` 条目列表；超过 30MB 的文件跳过并给出错误说明。
 - **视频**：`kind: "video"`，带 `video_md5`、`video_paths`、`video_path`（`msg/video` 下 `.mp4`）、
   `video_thumb_paths`、`video_thumb_path`（缩略图 JPG，可直接交给视觉模型）、
   `video_duration`、`video_declared_size`；未下载完整视频但有缩略图时给 `video_error` 提示。

@@ -533,7 +533,7 @@ def _parse_message(row, id_to_username, self_username, split_sender_prefix,
             app_info = _parse_app_message_info(text, local_type)
             if app_info is not None:
                 if media_resolver is not None:
-                    parsed.update(media_resolver.resolve_app(app_info))
+                    parsed.update(media_resolver.resolve_app(app_info, local_id))
                 elif app_info["app_type"] == 6:
                     parsed["kind"] = "file"
                     parsed["file_name"] = os.path.basename(app_info["title"])

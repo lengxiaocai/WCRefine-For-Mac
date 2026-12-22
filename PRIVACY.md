@@ -181,3 +181,12 @@ supported (or a read-only sandbox otherwise) and write permissions disabled;
 contact their own provider services as configured by the user. Customer text
 is treated as untrusted data in prompts, but model output can still be wrong
 and must be reviewed before use.
+
+Document extraction reads downloaded files under `msg/file` and extracts text
+with local tools/libraries (`pdftotext`/`pypdf`, `textutil`, `python-docx`,
+`openpyxl`, `python-pptx`, zip listing). The first 4000 characters are returned
+as `file_text` in query output, and the full extracted text is written to a
+0600 `.txt` file (`file_text_path`) in the user-selected 0700 output directory.
+Extracted document text is plaintext sensitive data, only produced when the
+user runs a query, never uploaded by these tools, and remains until the user
+deletes the output directory.
