@@ -1,5 +1,6 @@
 #!/bin/bash
-# 安装/更新 WeChat Skill 到本机技能目录（默认 ~/.agents/skills 与 ~/.claude/skills）。
+# 安装/更新 WeChat Skill 到本机技能目录：
+# ~/.agents/skills、~/.claude/skills 与 ~/.codex/skills。
 # 使用符号链接指向本仓库 Skills/WeChat，不复制、不修改仓库外的其他技能。
 set -euo pipefail
 repo="$(cd "$(dirname "$0")/.." && pwd)"
@@ -34,5 +35,8 @@ link_skill "$HOME/.agents/skills"
 if [ -d "$HOME/.claude/skills" ]; then
     link_skill "$HOME/.claude/skills"
 fi
+link_skill "$HOME/.codex/skills"
 
-echo "WeChat Skill 安装完成。重新打开会话后可使用 /wechat 或让助手调用 WeChat Skill。"
+echo "WeChat Skill 安装完成。"
+echo "  Codex：新会话输入 \$wechat 或直接说明使用 WeChat Skill"
+echo "  Orca / Claude Code：输入 /wechat 或直接说明使用 WeChat Skill"

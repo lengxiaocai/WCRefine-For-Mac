@@ -19,7 +19,7 @@
 
 ## WeChat Skill
 
-技能文件位于 [`Skills/WeChat/SKILL.md`](Skills/WeChat/SKILL.md)，命令行入口为 `Tools/wechat_skill.py`。可在本机通过 `bash Installer/install-wechat-skill.sh` 安装到 `~/.agents/skills/wechat`（若存在 `~/.claude/skills` 也会建立链接）。
+技能文件位于 [`Skills/WeChat/SKILL.md`](Skills/WeChat/SKILL.md)，命令行入口为 `Tools/wechat_skill.py`。可在本机通过 `bash Installer/install-wechat-skill.sh` 安装到 `~/.agents/skills/wechat`、`~/.claude/skills/wechat` 与 `~/.codex/skills/wechat`。Codex 中用 `$wechat ...` 调用，Orca / Claude Code 中用 `/wechat ...` 或自然语言。
 
 能力：
 

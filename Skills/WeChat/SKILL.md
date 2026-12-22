@@ -37,6 +37,12 @@ python3 Tools/wechat_skill.py --help
 也可以执行 `Skills/WeChat/scripts/wechat_skill.py`（参数相同）。建议所有
 机器可读场景加 `--json`。
 
+调用方式：
+
+- Codex CLI：在新会话输入 `$wechat 看一下 xxx 的聊天记录`（Codex 的技能引用
+  语法是 `$wechat`，不是 `/wechat`）。
+- Orca / Claude Code：输入 `/wechat`，或直接用自然语言说明使用 WeChat Skill。
+
 数据位置：
 
 - 自动回复服务记录：`~/Library/Application Support/WCRSupport/support.sqlite`
