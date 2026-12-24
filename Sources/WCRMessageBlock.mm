@@ -137,7 +137,7 @@ bool ReadLibcppStringLimited(const void *object, size_t offset, size_t maxBytes,
         if (!allowPrefix) return false;
         length = maxBytes;
     }
-    if (!IsAddressRangeReadable(view.data, length)) return false;
+    if (view.isLong && !IsAddressRangeReadable(view.data, length)) return false;
     out.assign(view.data, length);
     return true;
 }
@@ -233,33 +233,83 @@ NSString *FirstTagText(NSString *content, NSString *tag) {
     return inner.length ? inner : nil;
 }
 
-NSString *FirstLineLabel(NSString *content) {
+NSString *TagRegion(NSString *content, NSString *tag) {
+    if (content.length == 0 || tag.length == 0) return nil;
+    NSString *openPrefix = [NSString stringWithFormat:@"<%@", tag];
+    NSString *closeTag = [NSString stringWithFormat:@"</%@>", tag];
+    NSUInteger cursor = 0;
+    while (cursor < content.length) {
+        NSRange open = [content rangeOfString:openPrefix
+                                      options:NSCaseInsensitiveSearch
+                                        range:NSMakeRange(cursor, content.length - cursor)];
+        if (open.location == NSNotFound) return nil;
+        NSUInteger after = NSMaxRange(open);
+        if (after >= content.length) return nil;
+        unichar next = [content characterAtIndex:after];
+        if (next != '>' && next != ' ' && next != '\t' && next != '\n' && next != '\r') {
+            cursor = after;
+            continue;
+        }
+        NSRange gt = [content rangeOfString:@">"
+                                    options:0
+                                      range:NSMakeRange(after, content.length - after)];
+        if (gt.location == NSNotFound) return nil;
+        NSUInteger innerStart = NSMaxRange(gt);
+        if (innerStart >= content.length) return nil;
+        NSRange close = [content rangeOfString:closeTag
+                                       options:NSCaseInsensitiveSearch
+                                         range:NSMakeRange(innerStart, content.length - innerStart)];
+        if (close.location == NSNotFound || close.location <= innerStart) return nil;
+        return [content substringWithRange:NSMakeRange(innerStart, close.location - innerStart)];
+    }
+    return nil;
+}
+
+NSString *GroupSenderPrefix(NSString *content) {
     if (content.length == 0) return nil;
-    NSRange newline = [content rangeOfCharacterFromSet:
-        [NSCharacterSet newlineCharacterSet]];
-    NSString *line = newline.location == NSNotFound
-        ? content
-        : [content substringToIndex:newline.location];
-    line = TrimmedString(line);
-    BOOL ascii = [line hasSuffix:@":"];
-    BOOL full = [line hasSuffix:@"："];
-    if (line.length < 2 || (!ascii && !full)) return nil;
-    line = TrimmedString([line substringToIndex:line.length - 1]);
-    if (line.length == 0 || line.length > 128) return nil;
-    return line;
+    NSRange newline = [content rangeOfString:@"\n"];
+    if (newline.location == NSNotFound || newline.location < 2 || newline.location > 130) {
+        return nil;
+    }
+    NSString *line = [content substringToIndex:newline.location];
+    if ([line hasSuffix:@"\r"]) {
+        line = [line substringToIndex:line.length - 1];
+    }
+    if (line.length < 2 || ![line hasSuffix:@":"]) return nil;
+    NSString *prefix = [line substringToIndex:line.length - 1];
+    if (prefix.length == 0 || prefix.length > 128) return nil;
+    if ([prefix rangeOfCharacterFromSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]].location
+        != NSNotFound) {
+        return nil;
+    }
+    if (!LooksLikeUserName(prefix) || EndsWithChatroom(prefix)) return nil;
+    return prefix;
+}
+
+NSString *PatFromUserName(NSString *content) {
+    NSString *region = TagRegion(content, @"patmsg");
+    if (region.length == 0) region = TagRegion(content, @"pat");
+    if (region.length == 0) return nil;
+    NSString *xmlFrom = FirstTagText(region, @"fromusername");
+    if (LooksLikeUserName(xmlFrom) && !EndsWithChatroom(xmlFrom)) return xmlFrom;
+    return nil;
 }
 
 NSString *NameBeforeColon(NSString *text) {
-    if (text.length == 0 || text.length > 180 || [text containsString:@"<"]) return nil;
-    NSRange ascii = [text rangeOfString:@":"];
-    NSRange full = [text rangeOfString:@"："];
+    NSString *trimmed = TrimmedString(text);
+    if (trimmed.length == 0 || trimmed.length > 180 ||
+        [trimmed hasPrefix:@"["] || [trimmed containsString:@"<"]) {
+        return nil;
+    }
+    NSRange ascii = [trimmed rangeOfString:@":"];
+    NSRange full = [trimmed rangeOfString:@"："];
     NSRange mark = ascii;
     if (full.location != NSNotFound &&
         (mark.location == NSNotFound || full.location < mark.location)) {
         mark = full;
     }
     if (mark.location == NSNotFound || mark.location == 0) return nil;
-    NSString *left = TrimmedString([text substringToIndex:mark.location]);
+    NSString *left = TrimmedString([trimmed substringToIndex:mark.location]);
     return HumanName(left) ? left : nil;
 }
 
@@ -280,50 +330,52 @@ struct MessageParty {
     NSString *seenName;
 };
 
-MessageParty IdentifySender(NSString *from, NSString *to, NSString *content, NSString *push) {
+MessageParty IdentifySender(NSString *from,
+                            NSString *to,
+                            NSString *content,
+                            NSString *push,
+                            bool system) {
     MessageParty party{nil, nil};
-    NSString *label = FirstLineLabel(content);
-    if (LooksLikeUserName(label) && !EndsWithChatroom(label)) party.userName = label;
-    else if (HumanName(label)) party.seenName = label;
-    if (party.userName.length == 0) {
-        NSString *xmlFrom = FirstTagText(content, @"fromusername");
-        if (LooksLikeUserName(xmlFrom) && !EndsWithChatroom(xmlFrom)) party.userName = xmlFrom;
-    }
-    if (party.userName.length == 0 && from.length > 0 && !EndsWithChatroom(from)) {
-        party.userName = from;
-    }
     (void)to;
-    if (party.seenName.length == 0) party.seenName = NameBeforeColon(push);
-    if (party.seenName.length == 0) {
-        NSString *card = FirstTagText(content, @"displayname");
-        if (!HumanName(card)) card = FirstTagText(content, @"nickname");
-        if (HumanName(card)) party.seenName = card;
+    const bool fromChatroom = EndsWithChatroom(from);
+    if (from.length > 0 && !fromChatroom) {
+        party.userName = from;
+    } else if (fromChatroom) {
+        if (!system) {
+            party.userName = GroupSenderPrefix(content);
+        } else if (IsPatContent(content)) {
+            party.userName = PatFromUserName(content);
+        }
     }
-    if (party.seenName.length == 0) {
+    if (fromChatroom && party.seenName.length == 0) {
+        party.seenName = NameBeforeColon(push);
+    }
+    if (system && IsPatContent(content) && party.seenName.length == 0) {
         NSRange patted = [content rangeOfString:@"拍了拍"];
         if (patted.location != NSNotFound && patted.location > 0 && patted.location <= 64) {
             NSString *left = TrimmedString([content substringToIndex:patted.location]);
             left = [left stringByTrimmingCharactersInSet:
                 [NSCharacterSet characterSetWithCharactersInString:@"\"'“”「」"]];
-            if (HumanName(left)) party.seenName = left;
+            if (![left isEqualToString:@"你"] &&
+                ![left containsString:@"<"] &&
+                ![left containsString:@">"] &&
+                HumanName(left)) {
+                party.seenName = left;
+            }
         }
     }
     return party;
 }
 
-void RememberParty(NSString *session, MessageParty party, NSString *content) {
-    if (party.userName.length > 0 && HumanName(party.seenName)) {
-        // 群里见到的是群名片。私聊见到的是昵称。备注只留给选择器手填。
-        if (EndsWithChatroom(session)) {
-            WCRContactNameRemember(party.userName, nil, party.seenName, nil, nil);
-        } else {
-            WCRContactNameRemember(party.userName, nil, nil, party.seenName, nil);
-        }
+void RememberParty(NSString *session, NSString *content) {
+    // 群名只信非卡片消息里的 chatroomname，不再读会命中视频号话题的 topic，
+    // 也不再把启发式解析的个人名称写入 WCRContactName。
+    if (!EndsWithChatroom(session) || content.length == 0) return;
+    if ([content rangeOfString:@"<appmsg" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+        [content rangeOfString:@"<finderFeed" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+        return;
     }
-    // 群名只信消息里写明的 chatroomname / topic。推送摘要不是群名。
-    if (!EndsWithChatroom(session)) return;
     NSString *room = FirstTagText(content, @"chatroomname");
-    if (!HumanName(room)) room = FirstTagText(content, @"topic");
     if (HumanName(room)) WCRContactNameRemember(session, nil, room, nil, nil);
 }
 
@@ -354,7 +406,7 @@ bool PatFromSelf(NSString *content, MessageParty party) {
     return content.length > 0 && [content containsString:@"你拍了拍"];
 }
 
-/// 命中返回 YES，并写出提示要用的会话、发送者和类型。未命中也会记下见过的名字。
+/// 命中返回 YES，并写出提示要用的会话、发送者和类型。未命中也会记下见过的群名。
 bool ShouldDropInbound(uint32_t type,
                        NSString *from,
                        NSString *to,
@@ -366,12 +418,12 @@ bool ShouldDropInbound(uint32_t type,
     bool system = type == kSystemTipType || type == kSystemCommandType;
     if (system && !IsPatContent(content)) return false;
 
-    MessageParty party = IdentifySender(from, to, content, push);
+    MessageParty party = IdentifySender(from, to, content, push, system);
     NSString *selfUser = WCROriginalIDSelfWXID();
     if (SentBySelf(party.userName, selfUser) || PatFromSelf(content, party)) return false;
 
     NSString *session = WCRMessageBlockResolveSession(from, to, selfUser);
-    RememberParty(session, party, content);
+    RememberParty(session, content);
     if (session.length == 0 || !WCRMessageBlockIsSessionBlocked(session)) return false;
 
     NSString *typeKey = system
@@ -632,7 +684,7 @@ void WCRMessageBlockPrepareSource(void *source) {
 
 #if defined(__x86_64__)
 using WCRMessageBlockFilterFn = BOOL (*)(void *, void *);
-using WCRMessageBlockPrepareFn = void (*)(void *, void *);
+using WCRMessageBlockPrepareFn = void *(*)(void *, void *);
 static WCRX86Hook gX86FilterHook = {};
 static WCRX86Hook gX86PrepareHook = {};
 
@@ -642,10 +694,10 @@ static BOOL WCRMessageBlockFilterHook(void *manager, void *message) {
     return original ? original(manager, message) : NO;
 }
 
-static void WCRMessageBlockPrepareHook(void *message, void *source) {
+static void *WCRMessageBlockPrepareHook(void *message, void *source) {
     if (gInstalled.load()) WCRMessageBlockPrepareSource(source);
     auto original = gX86PrepareHook.original<WCRMessageBlockPrepareFn>();
-    if (original) original(message, source);
+    return original ? original(message, source) : message;
 }
 #endif
 
@@ -1222,8 +1274,7 @@ BOOL WCRMessageBlockUninstall(NSError **error) {
     gInstalled.store(false);
     gEntry = nullptr;
     gPrepareEntry = nullptr;
-    gWCRMessageBlockTrampoline = nullptr;
-    gWCRMessageBlockPrepareTrampoline = nullptr;
+    // 跳板指针留给仍在桩内执行的线程完成回跳，不在卸载时清零。
     gStringAssign = nullptr;
     return YES;
 #endif

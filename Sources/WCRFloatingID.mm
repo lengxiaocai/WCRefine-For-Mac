@@ -2,6 +2,7 @@
 
 #import <AppKit/AppKit.h>
 #import <WebKit/WebKit.h>
+#import <objc/message.h>
 #import <os/log.h>
 
 #import "WCROriginalID.h"
@@ -9,7 +10,7 @@
 #include <dlfcn.h>
 #include <math.h>
 
-static NSWindow *WCRLargestChatWindow(void);
+static NSWindow *WCRLargestChatWindow(NSWindow *excludingWindow);
 
 // 小宠物默认停在聊天窗口右下角，避开顶栏和输入框。拖动后记住相对
 // 窗口左上角的位置，双击清除，回到右下角。
@@ -78,6 +79,7 @@ static CGFloat WCRFloatingFontSizeValue(void) {
 }
 
 static CGFloat WCRClampHue(CGFloat value) {
+    if (!isfinite(value)) return kWCRDefaultPetHue;
     if (value < 0.0) return 0.0;
     if (value > 360.0) return 360.0;
     return value;
@@ -157,6 +159,7 @@ static NSURL *WCRPetDirectory(void) {
 @property(nonatomic, assign) BOOL pressing;
 @property(nonatomic, assign) NSRect bodyBounds;
 @property(nonatomic, assign) BOOL bodyBoundsValid;
+@property(nonatomic, assign) uint64_t hudGeneration;
 - (void)copySessionID:(NSString *)sessionID;
 - (void)installChrome;
 - (void)loadPetIfNeeded;
@@ -199,10 +202,24 @@ static CGPoint gLastCursor = {NAN, NAN};
 // 菜单追踪里抽默认模式会重入定时器。挡住再抽一次。
 static BOOL gHuePumping = NO;
 static CFAbsoluteTime gHuePumpedAt = 0;
+static CGFloat gLastAppliedPetHue = NAN;
 static void WCRFloatingApplyFront(void);
 static void WCRFloatingReposition(void);
+static void WCRFloatingRepositionExcluding(NSWindow *excludingWindow);
 static void WCRPushCursor(void);
 static void WCRUpdateMousePassthrough(void);
+
+static void WCRFloatingPushHueToPet(CGFloat hue, BOOL force) {
+    if (![NSThread isMainThread]) return;
+    if (!gPanel || !gBadge || !gBadge.webView || !gPetReady) return;
+    hue = WCRClampHue(hue);
+    if (!force && !isnan(gLastAppliedPetHue) && fabs(gLastAppliedPetHue - hue) < 0.05) {
+        return;
+    }
+    gLastAppliedPetHue = hue;
+    NSString *script = [NSString stringWithFormat:@"window.wcrSetHue(%.2f)", hue];
+    [gBadge evalPet:script];
+}
 
 @implementation WCRFloatingIDBadgeView
 
@@ -283,14 +300,20 @@ static void WCRUpdateMousePassthrough(void);
 }
 
 - (void)evalPet:(NSString *)script {
+    if (![NSThread isMainThread]) return;
     if (!gPetReady || script.length == 0 || !self.webView) return;
-    [self.webView evaluateJavaScript:script completionHandler:^(id result, NSError *error) {
-        (void)result;
-        if (error) {
-            os_log_error(WCRFloatingLog(), "pet js: %{public}@",
-                         error.localizedDescription ?: @"unknown");
-        }
-    }];
+    @try {
+        [self.webView evaluateJavaScript:script completionHandler:^(id result, NSError *error) {
+            (void)result;
+            if (error) {
+                os_log_error(WCRFloatingLog(), "pet js: %{public}@",
+                             error.localizedDescription ?: @"unknown");
+            }
+        }];
+    } @catch (NSException *exception) {
+        os_log_error(WCRFloatingLog(), "pet js exception: %{public}@",
+                     exception.reason ?: exception.name ?: @"unknown");
+    }
 }
 
 - (void)updateBodyBounds:(NSDictionary *)body {
@@ -425,8 +448,7 @@ static void WCRUpdateMousePassthrough(void);
         [defaults removeObjectForKey:kWCRFloatingOffsetTopKey];
         [defaults removeObjectForKey:kWCRFloatingOffsetRightKey];
         [self showHUD:@"位置已重置"];
-        [[NSNotificationCenter defaultCenter]
-            postNotificationName:NSWindowDidMoveNotification object:nil];
+        WCRFloatingReposition();
     }
 }
 
@@ -451,7 +473,7 @@ static void WCRUpdateMousePassthrough(void);
     self.pressing = NO;
     if (self.dragged) {
         [self evalPet:@"window.wcrSetDragging(false,false)"];
-        NSWindow *target = WCRLargestChatWindow();
+        NSWindow *target = WCRLargestChatWindow(nil);
         NSWindow *selfWindow = self.window;
         if (target && selfWindow) {
             NSRect targetFrame = target.frame;
@@ -485,13 +507,14 @@ static void WCRUpdateMousePassthrough(void);
 }
 
 - (void)showHUD:(NSString *)text {
+    uint64_t gen = ++self.hudGeneration;
     self.hudText = text;
     WCRFloatingApplyFront();
     [NSTimer scheduledTimerWithTimeInterval:1.5
                                     repeats:NO
                                       block:^(NSTimer *timer) {
         (void)timer;
-        if (self.hudText != text) return;
+        if (self.hudGeneration != gen) return;
         self.hudText = nil;
         WCRFloatingApplyFront();
     }];
@@ -507,8 +530,7 @@ static void WCRUpdateMousePassthrough(void);
             gPetReady = YES;
             os_log_info(WCRFloatingLog(), "floating pet mounted");
             [self evalPet:@"window.wcrResize()"];
-            [self evalPet:[NSString stringWithFormat:@"window.wcrSetHue(%.2f)",
-                                                     WCRFloatingHueValue()]];
+            WCRFloatingPushHueToPet(WCRFloatingHueValue(), YES);
             return;
         }
         gPetReady = NO;
@@ -537,15 +559,27 @@ static void WCRUpdateMousePassthrough(void);
                  error.localizedDescription ?: @"unknown");
 }
 
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
+    if (webView != gBadge.webView) return;
+    gPetReady = NO;
+    gLastAppliedPetHue = NAN;
+    os_log_error(WCRFloatingLog(), "floating pet web content terminated; reloading");
+    [webView reload];
+}
+
 @end
 
 #pragma mark - 面板控制
 
-static NSWindow *WCRLargestChatWindow(void) {
+static NSWindow *WCRLargestChatWindow(NSWindow *excludingWindow) {
     NSWindow *target = nil;
     CGFloat bestArea = 0;
     for (NSWindow *window in NSApp.windows) {
-        if (window == gPanel || !window.visible || window.isMiniaturized) continue;
+        if (window == gPanel || window == excludingWindow ||
+            !window.visible || window.isMiniaturized ||
+            window.level != NSNormalWindowLevel || window.alphaValue <= 0.01) {
+            continue;
+        }
         NSRect frame = window.frame;
         if (frame.size.width < kWCRMinChatWindowWidth ||
             frame.size.height < kWCRMinChatWindowHeight) {
@@ -560,10 +594,30 @@ static NSWindow *WCRLargestChatWindow(void) {
     return target;
 }
 
+static void WCRFloatingHideAndClearBadge(void) {
+    if (gBadge) {
+        gBadge.currentID = nil;
+        gBadge.hudText = nil;
+        if (gBadge.hudLabel) {
+            gBadge.hudLabel.hidden = YES;
+            gBadge.hudLabel.stringValue = @"";
+        }
+    }
+    if (gAttachedWindow && gPanel) {
+        [gAttachedWindow removeChildWindow:gPanel];
+        gAttachedWindow = nil;
+    }
+    [gPanel orderOut:nil];
+}
+
 static void WCRFloatingReposition(void) {
+    WCRFloatingRepositionExcluding(nil);
+}
+
+static void WCRFloatingRepositionExcluding(NSWindow *excludingWindow) {
     if (!gPanel) return;
 
-    NSWindow *target = WCRLargestChatWindow();
+    NSWindow *target = WCRLargestChatWindow(excludingWindow);
     if (!target) {
         if (gAttachedWindow) {
             [gAttachedWindow removeChildWindow:gPanel];
@@ -604,7 +658,10 @@ static void WCRFloatingReposition(void) {
     if (!gBadge.dragged) {
         [gPanel setFrameOrigin:origin];
     }
-    if (!gPanel.visible) [gPanel orderFront:nil];
+    if (!gPanel.visible) {
+        [gPanel orderFront:nil];
+        WCRFloatingPushHueToPet(WCRFloatingHueValue(), YES);
+    }
 }
 
 // 把屏幕上的鼠标换成宠物画布的坐标。画布原点在左上，眼睛用这个方向看。
@@ -624,11 +681,13 @@ static void WCRUpdateMousePassthrough(void) {
 }
 
 static void WCRPushCursor(void) {
-    if (!gPanel || !gBadge) return;
-    WCRUpdateMousePassthrough();
-    if (!gPetReady || !gPanel.visible || !gBadge.webView) return;
+    if (!gPanel || !gBadge || !gPanel.visible) return;
     NSPoint screen = NSEvent.mouseLocation;
-    if (hypot(screen.x - gLastCursor.x, screen.y - gLastCursor.y) < 0.5) return;
+    BOOL cursorMoved = isnan(gLastCursor.x) || isnan(gLastCursor.y) ||
+                       hypot(screen.x - gLastCursor.x, screen.y - gLastCursor.y) >= 0.5;
+    if (!cursorMoved && !gBadge.pressing && !gBadge.dragged) return;
+    WCRUpdateMousePassthrough();
+    if (!gPetReady || !gBadge.webView || !cursorMoved) return;
     gLastCursor = screen;
     // mouseLocation 是屏幕坐标。网页要的是画布左上角那套坐标。
     NSPoint windowPoint = [gPanel convertPointFromScreen:screen];
@@ -753,7 +812,10 @@ BOOL WCRFloatingIDSetEnabled(BOOL enabled) {
         [gCursorTimer invalidate];
         gCursorTimer = nil;
         gPetReady = NO;
+        gLastAppliedPetHue = NAN;
         gLastCursor = NSMakePoint(NAN, NAN);
+        [gBadge.webView.configuration.userContentController
+            removeScriptMessageHandlerForName:kWCRPetBoundsMessageName];
         gBadge.webView.navigationDelegate = nil;
         [gBadge.webView stopLoading];
         [gPanel orderOut:nil];
@@ -813,7 +875,14 @@ BOOL WCRFloatingIDSetEnabled(BOOL enabled) {
     gCloseObserver = [center addObserverForName:NSWindowWillCloseNotification
                                          object:nil
                                           queue:queue
-                                     usingBlock:repositionBlock];
+                                     usingBlock:^(NSNotification *note) {
+        NSWindow *closing = [note.object isKindOfClass:[NSWindow class]] ? note.object : nil;
+        if (closing && closing == gAttachedWindow) {
+            [gAttachedWindow removeChildWindow:gPanel];
+            gAttachedWindow = nil;
+        }
+        WCRFloatingRepositionExcluding(closing);
+    }];
     gFrontObserver = [center addObserverForName:WCROriginalIDFrontDidChangeNotification
                                          object:nil
                                           queue:queue
@@ -871,6 +940,10 @@ void WCRFloatingIDSetFontSize(CGFloat size) {
             os_log_info(WCRFloatingLog(), "floating id size=%.0f", round(size));
         }
     }
+    if (![NSThread isMainThread]) {
+        WCRFloatingApplyAppearance();
+        return;
+    }
     if (!gPanel) return;
     if (fabs(NSWidth(gPanel.frame) - WCRPetSide()) <= 0.5) return;
     WCRFloatingApplyAppearance();
@@ -900,6 +973,7 @@ NSColor *WCRFloatingIDHueColor(CGFloat hue) {
                                alpha:1.0];
 }
 
+
 void WCRFloatingIDSetHue(CGFloat hue) {
     hue = WCRClampHue(hue);
     CGFloat previous = WCRFloatingHueValue();
@@ -909,12 +983,16 @@ void WCRFloatingIDSetHue(CGFloat hue) {
             os_log_info(WCRFloatingLog(), "floating id hue=%.0f", round(hue));
         }
     }
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            WCRFloatingPushHueToPet(hue, YES);
+        });
+        return;
+    }
     if (!gBadge || !gPetReady) return;
     // 菜单追踪不提交网页的新帧，所以只改色相的话要等松手才看得到。
-    // 脚本每次都交出去。追踪模式里再抽一小段默认模式，把刚画好的帧贴上来。
-    NSString *script = [NSString stringWithFormat:@"window.wcrSetHue(%.2f)", hue];
-    [gBadge evalPet:script];
-    if (gHuePumping || ![NSThread isMainThread]) return;
+    WCRFloatingPushHueToPet(hue, YES);
+    if (gHuePumping) return;
     CFStringRef mode = CFRunLoopCopyCurrentMode(CFRunLoopGetMain());
     BOOL tracking = mode && CFStringCompare(mode, kCFRunLoopDefaultMode, 0) != kCFCompareEqualTo;
     if (mode) CFRelease(mode);

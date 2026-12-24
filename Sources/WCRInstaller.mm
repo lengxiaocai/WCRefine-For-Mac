@@ -398,6 +398,14 @@ BOOL WCRInstallEnhancedCopyWithOptions(NSURL *sourceApp,
         if (bundleIdentifier.length > 0) {
             info[@"CFBundleName"] = info[@"CFBundleDisplayName"];
         }
+        // 在增强版副本 Info.plist 中关闭 Sparkle 自动更新与安装启动服务，
+        // 避免后台更新覆盖增强副本；不修改 Sparkle.framework 本体以保持深度签名校验通过。
+        info[@"SUEnableAutomaticChecks"] = @NO;
+        info[@"SUAutomaticallyUpdate"] = @NO;
+        info[@"SUAllowsAutomaticUpdates"] = @NO;
+        info[@"SUEnableInstallerLauncherService"] = @NO;
+        [info removeObjectForKey:@"SUPublicEDKey"];
+        [info removeObjectForKey:@"SUFeedURL"];
         if (![info writeToFile:infoPath atomically:YES]) {
             @throw WCRInstallError(@"无法写入副本 Info.plist");
         }

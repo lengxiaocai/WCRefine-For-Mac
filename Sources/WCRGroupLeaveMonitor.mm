@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -46,6 +47,8 @@ constexpr size_t kMaxContentBytes = 65536;
 constexpr size_t kMaxScanBytes = 0x200;
 constexpr char kChatroomSuffix[] = "@chatroom";
 constexpr size_t kChatroomSuffixLength = 9;
+constexpr char kImChatroomSuffix[] = "@im.chatroom";
+constexpr size_t kImChatroomSuffixLength = 12;
 // 同一次退群的灰字、XML、群助手卡片可能隔几分钟才到齐。按消息自己的时间去重。
 constexpr double kLeaveDedupSeconds = 600.0;
 
@@ -53,6 +56,7 @@ NSString *const kTemplateDefaultsKey = @"WCRefineMacGroupLeaveTemplate";
 constexpr size_t kMaxTemplateBytes = 1000;
 // 与撤回提示同一枚零宽字符。已经改写过的正文带上它，第二次经过收口就跳过。
 constexpr const char *kLeaveSentinel = "\xE2\x80\x8B";
+
 
 namespace {
 
@@ -188,7 +192,7 @@ bool ReadLibcppStringAt(const void *object, std::string &out) {
         return true;
     }
     if (view.length > kMaxContentBytes ||
-        !IsAddressRangeReadable(view.data, view.length)) {
+        (view.isLong && !IsAddressRangeReadable(view.data, view.length))) {
         return false;
     }
     out.assign(view.data, view.length);
@@ -196,9 +200,14 @@ bool ReadLibcppStringAt(const void *object, std::string &out) {
 }
 
 bool EndsWithChatroom(const std::string &value) {
-    return value.size() > kChatroomSuffixLength &&
-           value.compare(value.size() - kChatroomSuffixLength,
-                         kChatroomSuffixLength, kChatroomSuffix) == 0;
+    if (value.size() > kChatroomSuffixLength &&
+        value.compare(value.size() - kChatroomSuffixLength,
+                      kChatroomSuffixLength, kChatroomSuffix) == 0) {
+        return true;
+    }
+    return value.size() > kImChatroomSuffixLength &&
+           value.compare(value.size() - kImChatroomSuffixLength,
+                         kImChatroomSuffixLength, kImChatroomSuffix) == 0;
 }
 
 std::string FindChatroomIDInMessage(const void *message) {
@@ -488,13 +497,14 @@ std::string JoinWithSeparator(const std::vector<std::string> &values) {
 }
 
 std::string FormatEpoch(double epoch) {
-    @autoreleasepool {
-        NSDateFormatter *formatter = [[NSDateFormatter alloc] init];
-        formatter.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
-        formatter.dateFormat = @"yyyy-MM-dd HH:mm:ss";
-        NSString *text = [formatter stringFromDate:[NSDate dateWithTimeIntervalSince1970:epoch]] ?: @"";
-        return text.UTF8String ?: "";
-    }
+    time_t sec = static_cast<time_t>(epoch);
+    struct tm localTm = {};
+    if (!localtime_r(&sec, &localTm)) return "";
+    char buf[32] = {};
+    snprintf(buf, sizeof(buf), "%04d-%02d-%02d %02d:%02d:%02d",
+             localTm.tm_year + 1900, localTm.tm_mon + 1, localTm.tm_mday,
+             localTm.tm_hour, localTm.tm_min, localTm.tm_sec);
+    return std::string(buf);
 }
 
 double EpochFromPayload(const std::string &content, void *message) {

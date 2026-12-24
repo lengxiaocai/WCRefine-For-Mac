@@ -10,6 +10,8 @@ static NSString *const kNotifyKey = @"WCRefineMacNotifyContactsEnabled";
 static NSString *const kNotifyIDsKey = @"WCRefineMacNotifyContactIDs";
 static const NSUInteger kMaxRecords = 512;
 static const NSUInteger kMaxNotify = 8;
+constexpr NSInteger kContactNameSchemaVersion = 2;
+
 
 static os_log_t NameLog(void) {
     static os_log_t log;
@@ -21,6 +23,9 @@ static os_log_t NameLog(void) {
 }
 
 static std::mutex gLock;
+static std::mutex gSaveLock;
+static uint64_t gSaveVersion = 0;
+static uint64_t gLastWrittenVersion = 0;
 static NSMutableDictionary<NSString *, NSMutableDictionary<NSString *, id> *> *gRecords;
 static std::atomic<int> gStyle{WCRContactNameStyleAuto};
 static std::atomic<bool> gStyleReady{false};
@@ -78,39 +83,71 @@ static BOOL UserNameOK(NSString *userName) {
     return SessionLocalOK(userName);
 }
 
-static void LoadLocked(void) {
-    if (gLoaded.load(std::memory_order_acquire) || gTesting) {
-        if (!gRecords) gRecords = [NSMutableDictionary dictionary];
-        return;
-    }
-    gRecords = [NSMutableDictionary dictionary];
+static BOOL IsChatroomKey(NSString *key) {
+    return [key hasSuffix:@"@chatroom"] || [key hasSuffix:@"@im.chatroom"];
+}
+
+struct PendingSave {
+    NSMutableDictionary *records;
+    uint64_t version;
+};
+
+static PendingSave SnapshotForSaveLocked(void);
+static void SaveLocked(const PendingSave &snapshot);
+
+static void EnsureLoaded(void) {
+    if (gLoaded.load(std::memory_order_acquire) || gTesting) return;
+    NSMutableDictionary<NSString *, NSMutableDictionary<NSString *, id> *> *loaded =
+        [NSMutableDictionary dictionary];
     NSDictionary *stored = [NSDictionary dictionaryWithContentsOfFile:StorePath()];
-    NSDictionary *records = [stored isKindOfClass:[NSDictionary class]] ? stored[@"records"] : nil;
+    const BOOL hasStoredFile = [stored isKindOfClass:[NSDictionary class]];
+    NSInteger schemaVersion = 0;
+    if (hasStoredFile && [stored[@"schemaVersion"] isKindOfClass:[NSNumber class]]) {
+        schemaVersion = [stored[@"schemaVersion"] integerValue];
+    }
+    const BOOL needsMigration = hasStoredFile && schemaVersion < kContactNameSchemaVersion;
+    NSDictionary *records = hasStoredFile ? stored[@"records"] : nil;
     if ([records isKindOfClass:[NSDictionary class]]) {
         [records enumerateKeysAndObjectsUsingBlock:^(id key, id obj, BOOL *stop) {
             (void)stop;
             if (![key isKindOfClass:[NSString class]] || !UserNameOK(key)) return;
             if (![obj isKindOfClass:[NSDictionary class]]) return;
+            NSArray<NSString *> *fields =
+                (needsMigration && !IsChatroomKey((NSString *)key))
+                    ? @[@"remark", @"alias"]
+                    : @[@"remark", @"groupNickname", @"nickname", @"alias"];
             NSMutableDictionary *row = [NSMutableDictionary dictionary];
-            for (NSString *field in @[@"remark", @"groupNickname", @"nickname", @"alias"]) {
+            for (NSString *field in fields) {
                 NSString *text = NonEmpty(obj[field]);
                 if (text) row[field] = text;
             }
+            if (row.count == 0) return;
             if ([obj[@"updated"] isKindOfClass:[NSNumber class]]) row[@"updated"] = obj[@"updated"];
-            if (row.count) gRecords[key] = row;
+            loaded[key] = row;
         }];
     }
-    gLoaded.store(true, std::memory_order_release);
+    PendingSave migrationSnapshot{nil, 0};
+    {
+        std::lock_guard<std::mutex> lock(gLock);
+        if (gLoaded.load(std::memory_order_relaxed) || gTesting) {
+            if (!gRecords) gRecords = [NSMutableDictionary dictionary];
+            return;
+        }
+        gRecords = loaded;
+        gLoaded.store(true, std::memory_order_release);
+        if (needsMigration) {
+            migrationSnapshot = SnapshotForSaveLocked();
+        }
+    }
+    SaveLocked(migrationSnapshot);
 }
 
-static void SaveLocked(void) {
-    if (gTesting || !HostIsWeChat()) return;
-    NSString *path = StorePath();
-    NSString *directory = [path stringByDeletingLastPathComponent];
-    [[NSFileManager defaultManager] createDirectoryAtPath:directory
-                              withIntermediateDirectories:YES
-                                               attributes:nil
-                                                    error:nil];
+static void LoadLocked(void) {
+    if (!gRecords) gRecords = [NSMutableDictionary dictionary];
+}
+
+static PendingSave SnapshotForSaveLocked(void) {
+    if (gTesting || !HostIsWeChat()) return {nil, 0};
     NSMutableDictionary *records = [NSMutableDictionary dictionaryWithCapacity:gRecords.count];
     [gRecords enumerateKeysAndObjectsUsingBlock:^(NSString *key, NSMutableDictionary *obj, BOOL *stop) {
         (void)stop;
@@ -119,11 +156,35 @@ static void SaveLocked(void) {
             NSString *text = NonEmpty(obj[field]);
             if (text) row[field] = text;
         }
+        if (row.count == 0) return;
         if ([obj[@"updated"] isKindOfClass:[NSNumber class]]) row[@"updated"] = obj[@"updated"];
-        if (row.count) records[key] = row;
+        records[key] = row;
     }];
-    NSDictionary *document = @{@"records": records};
-    if (![document writeToFile:path atomically:YES]) {
+    return {records, ++gSaveVersion};
+}
+
+static void SaveLocked(const PendingSave &snapshot) {
+    if (!snapshot.records) return;
+    NSMutableDictionary *filtered = [NSMutableDictionary dictionaryWithCapacity:snapshot.records.count];
+    [snapshot.records enumerateKeysAndObjectsUsingBlock:^(NSString *key, NSDictionary *obj, BOOL *stop) {
+        (void)stop;
+        filtered[key] = obj;
+    }];
+    std::lock_guard<std::mutex> saveLock(gSaveLock);
+    if (snapshot.version < gLastWrittenVersion) return;
+    NSString *path = StorePath();
+    NSString *directory = [path stringByDeletingLastPathComponent];
+    [[NSFileManager defaultManager] createDirectoryAtPath:directory
+                              withIntermediateDirectories:YES
+                                               attributes:nil
+                                                    error:nil];
+    NSDictionary *document = @{
+        @"schemaVersion": @(kContactNameSchemaVersion),
+        @"records": filtered,
+    };
+    if ([document writeToFile:path atomically:YES]) {
+        gLastWrittenVersion = snapshot.version;
+    } else {
         os_log_error(NameLog(), "contact name cache write failed");
     }
 }
@@ -143,11 +204,11 @@ static void TrimLocked(void) {
     }
 }
 
-static void MergeLocked(NSString *userName,
-                        NSString *remark,
-                        NSString *groupNickname,
-                        NSString *nickname,
-                        NSString *alias) {
+static PendingSave MergeLocked(NSString *userName,
+                               NSString *remark,
+                               NSString *groupNickname,
+                               NSString *nickname,
+                               NSString *alias) {
     LoadLocked();
     NSMutableDictionary *row = gRecords[userName];
     if (!row) row = [NSMutableDictionary dictionary];
@@ -161,12 +222,12 @@ static void MergeLocked(NSString *userName,
         row[keys[index]] = text;
         changed = YES;
     }
-    if (!changed && gRecords[userName]) return;
-    if (row.count == 0) return;
+    if (!changed && gRecords[userName]) return {nil, 0};
+    if (row.count == 0) return {nil, 0};
     row[@"updated"] = @([[NSDate date] timeIntervalSince1970]);
     gRecords[userName] = row;
     TrimLocked();
-    SaveLocked();
+    return SnapshotForSaveLocked();
 }
 
 static NSString *First(NSArray<NSString *> *values) {
@@ -248,6 +309,7 @@ NSString *WCRContactNameResolve(NSString *userName,
     NSString *nick = NonEmpty(nickname);
     NSString *alias = nil;
     if (who) {
+        EnsureLoaded();
         std::lock_guard<std::mutex> lock(gLock);
         LoadLocked();
         NSDictionary *row = gRecords[who];
@@ -266,79 +328,104 @@ void WCRContactNameRemember(NSString *userName,
                             NSString *alias) {
     NSString *who = NonEmpty(userName);
     if (!UserNameOK(who) || gTesting || !HostIsWeChat()) return;
-    std::lock_guard<std::mutex> lock(gLock);
-    MergeLocked(who, remark, groupNickname, nickname, alias);
+    EnsureLoaded();
+    PendingSave snapshot;
+    {
+        std::lock_guard<std::mutex> lock(gLock);
+        snapshot = MergeLocked(who, remark, groupNickname, nickname, alias);
+    }
+    SaveLocked(snapshot);
 }
 
 NSString *WCRContactNameDisplay(NSString *userName) {
     NSString *who = NonEmpty(userName);
     if (!who) return @"";
+    EnsureLoaded();
     std::lock_guard<std::mutex> lock(gLock);
     LoadLocked();
     NSDictionary *row = gRecords[who];
     return First(@[
         NonEmpty(row[@"remark"]) ?: @"",
-        NonEmpty(row[@"groupNickname"]) ?: @"",
         NonEmpty(row[@"nickname"]) ?: @"",
+        NonEmpty(row[@"groupNickname"]) ?: @"",
         NonEmpty(row[@"alias"]) ?: @"",
         who,
     ]);
 }
 
 NSArray<NSDictionary<NSString *, NSString *> *> *WCRContactNameRecords(void) {
-    std::lock_guard<std::mutex> lock(gLock);
-    LoadLocked();
-    NSMutableArray *rows = [NSMutableArray arrayWithCapacity:gRecords.count];
-    [gRecords enumerateKeysAndObjectsUsingBlock:^(NSString *key, NSMutableDictionary *obj, BOOL *stop) {
-        (void)stop;
-        NSMutableDictionary<NSString *, NSString *> *row = [NSMutableDictionary dictionary];
-        row[@"userName"] = key;
-        for (NSString *field in @[@"remark", @"groupNickname", @"nickname", @"alias"]) {
-            NSString *text = NonEmpty(obj[field]);
-            if (text) row[field] = text;
-        }
-        [rows addObject:row];
-    }];
-    [rows sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
-        // 这里已经拿着 gLock。Display 会再锁一次，不能从比较器里调用。
+    EnsureLoaded();
+    NSMutableArray *rows;
+    {
+        std::lock_guard<std::mutex> lock(gLock);
+        LoadLocked();
+        rows = [NSMutableArray arrayWithCapacity:gRecords.count];
+        [gRecords enumerateKeysAndObjectsUsingBlock:^(NSString *key, NSMutableDictionary *obj, BOOL *stop) {
+            (void)stop;
+            NSMutableDictionary<NSString *, NSString *> *row = [NSMutableDictionary dictionary];
+            row[@"userName"] = key;
+            for (NSString *field in @[@"remark", @"groupNickname", @"nickname", @"alias"]) {
+                NSString *text = NonEmpty(obj[field]);
+                if (text) row[field] = text;
+            }
+            [rows addObject:row];
+        }];
+    }
+    NSMutableArray<NSDictionary<NSString *, NSString *> *> *visible =
+        [NSMutableArray arrayWithCapacity:rows.count];
+    for (NSDictionary<NSString *, NSString *> *row in rows) {
+        [visible addObject:row];
+    }
+    [visible sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        // 保持无锁排序。Display 会再锁一次，不能从比较器里调用。
         NSString *left = First(@[
             NonEmpty(a[@"remark"]) ?: @"",
-            NonEmpty(a[@"groupNickname"]) ?: @"",
             NonEmpty(a[@"nickname"]) ?: @"",
+            NonEmpty(a[@"groupNickname"]) ?: @"",
             NonEmpty(a[@"alias"]) ?: @"",
             NonEmpty(a[@"userName"]) ?: @"",
         ]);
         NSString *right = First(@[
             NonEmpty(b[@"remark"]) ?: @"",
-            NonEmpty(b[@"groupNickname"]) ?: @"",
             NonEmpty(b[@"nickname"]) ?: @"",
+            NonEmpty(b[@"groupNickname"]) ?: @"",
             NonEmpty(b[@"alias"]) ?: @"",
             NonEmpty(b[@"userName"]) ?: @"",
         ]);
         return [left localizedStandardCompare:right];
     }];
-    return rows;
+    return visible;
 }
 
 void WCRContactNameReplaceRecords(NSArray<NSDictionary<NSString *, NSString *> *> *records) {
-    std::lock_guard<std::mutex> lock(gLock);
-    gLoaded.store(true, std::memory_order_release);
-    gRecords = [NSMutableDictionary dictionary];
+    NSMutableArray<NSDictionary *> *filtered = [NSMutableArray arrayWithCapacity:records.count];
     for (id item in records) {
         if (![item isKindOfClass:[NSDictionary class]]) continue;
         NSString *who = NonEmpty(((NSDictionary *)item)[@"userName"]);
         if (!UserNameOK(who)) continue;
-        NSMutableDictionary *row = [NSMutableDictionary dictionary];
-        for (NSString *field in @[@"remark", @"groupNickname", @"nickname", @"alias"]) {
-            NSString *text = NonEmpty(((NSDictionary *)item)[field]);
-            if (text) row[field] = text;
-        }
-        if (row.count == 0) continue;
-        row[@"updated"] = @([[NSDate date] timeIntervalSince1970]);
-        gRecords[who] = row;
+        [filtered addObject:(NSDictionary *)item];
     }
-    TrimLocked();
-    SaveLocked();
+    PendingSave snapshot;
+    {
+        std::lock_guard<std::mutex> lock(gLock);
+        gLoaded.store(true, std::memory_order_release);
+        gRecords = [NSMutableDictionary dictionary];
+        for (NSDictionary *item in filtered) {
+            NSString *who = NonEmpty(item[@"userName"]);
+            if (!UserNameOK(who)) continue;
+            NSMutableDictionary *row = [NSMutableDictionary dictionary];
+            for (NSString *field in @[@"remark", @"groupNickname", @"nickname", @"alias"]) {
+                NSString *text = NonEmpty(item[field]);
+                if (text) row[field] = text;
+            }
+            if (row.count == 0) continue;
+            row[@"updated"] = @([[NSDate date] timeIntervalSince1970]);
+            gRecords[who] = row;
+        }
+        TrimLocked();
+        snapshot = SnapshotForSaveLocked();
+    }
+    SaveLocked(snapshot);
 }
 
 BOOL WCRContactNameNotifyEnabled(void) {
@@ -392,5 +479,5 @@ void WCRContactNameRememberForTesting(NSString *userName,
     if (!UserNameOK(who)) return;
     std::lock_guard<std::mutex> lock(gLock);
     gTesting = YES;
-    MergeLocked(who, remark, groupNickname, nickname, alias);
+    (void)MergeLocked(who, remark, groupNickname, nickname, alias);
 }

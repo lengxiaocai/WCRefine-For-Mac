@@ -6,6 +6,7 @@
 #import "WCRRecallNotify.h"
 #import "WCRContactName.h"
 #import "WCRGroupName.h"
+#import "WCROriginalID.h"
 
 #import <Foundation/Foundation.h>
 #import <mach/mach.h>
@@ -20,6 +21,8 @@
 #include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <ctime>
+#include <deque>
 #include <mutex>
 #include <map>
 #include <set>
@@ -63,10 +66,12 @@ static ParseRevokeXMLFn gOriginalParseRevokeXML = nullptr;
 static WCRPatchProfile gProfile = {};
 static std::mutex gSeenMutex;
 static std::set<std::string> gSeenEvents;
+static std::deque<std::string> gSeenOrder;
 // dedupKey -> 已渲染的提示文本。同一撤回事件被微信再次解析时用它恢复提示，
 // 而不是拿被污染的二次 XML 重新渲染。
 static std::mutex gTipCacheMutex;
 static std::map<std::string, std::string> gTipCache;
+static std::deque<std::string> gTipCacheOrder;
 static NSMutableArray<NSDictionary<NSString *, NSString *> *> *gHistory = nil;
 static dispatch_once_t gHistoryOnce;
 
@@ -76,9 +81,11 @@ bool LooksLikeOurTip(const std::string &text) {
     return text.find("已拦截一条撤回消息") != std::string::npos;
 }
 
+bool LooksLikeRevokeXML(const std::string &xml);
+
 // 调用方会先把整段 XML 拷进 +0x1D0。短语出现在 XML 里不等于灰字已经是纯文本提示。
 bool SlotAlreadyShowsTip(const std::string &slot) {
-    if (slot.find('<') != std::string::npos) return false;
+    if (LooksLikeRevokeXML(slot) || slot.find("<sysmsg") != std::string::npos) return false;
     return LooksLikeOurTip(slot);
 }
 
@@ -176,12 +183,12 @@ std::string DecodeXMLEntities(std::string value) {
     return value;
 }
 
+size_t FindTagInnerStart(const std::string &xml, const char *tag, size_t from);
+
 std::string TagValue(const std::string &xml, const std::string &tag) {
-    std::string open = "<" + tag + ">";
-    std::string close = "</" + tag + ">";
-    size_t start = xml.find(open);
+    size_t start = FindTagInnerStart(xml, tag.c_str(), 0);
     if (start == std::string::npos) return "";
-    start += open.size();
+    std::string close = "</" + tag + ">";
     size_t end = xml.find(close, start);
     if (end == std::string::npos) return "";
     std::string value = xml.substr(start, end - start);
@@ -218,29 +225,28 @@ bool IsSelfRecall(const std::string &tip) {
 
 std::string DisplayNameFromTip(const std::string &tip) {
     std::string display = tip;
-    size_t marker = display.find("撤回");
-    if (marker != std::string::npos) display = display.substr(0, marker);
-    else {
-        marker = display.find(" recalled ");
-        if (marker != std::string::npos) display = display.substr(0, marker);
+    static const char *markers[] = {
+        "撤回", "收回", "回收", " recalled ", " unsent ",
+    };
+    for (const char *m : markers) {
+        size_t pos = display.find(m);
+        if (pos != std::string::npos) {
+            display = display.substr(0, pos);
+            break;
+        }
     }
     return StripOuterQuotes(display);
 }
 
 bool LooksLikeSelfRecall(const std::string &xml, const std::string &replaceMsg) {
+    (void)xml;
     if (IsSelfRecall(replaceMsg)) return true;
     std::string display = DisplayNameFromTip(replaceMsg);
     if (display == "你" || display == "You") return true;
     // 新版微信自己的撤回可能不带 replacemsg（或把文案放在别的展示标签里），
     // 原生会回退成「你撤回了一条消息」并保留「重新编辑」。没有替换文案时
     // 按自己的撤回处理，交给微信原生渲染，不能拿空名字渲染成「未知用户」。
-    if (Trim(replaceMsg).empty()) {
-        for (const char *tag : {"content", "msgcontent", "content_template", "template"}) {
-            std::string value = TagValue(xml, tag);
-            if (!value.empty() && IsSelfRecall(value)) return true;
-        }
-        return true;
-    }
+    if (Trim(replaceMsg).empty()) return true;
     return false;
 }
 
@@ -304,8 +310,12 @@ bool UsableBody(const std::string &value, const std::string &session) {
     if (LooksLikeOurTip(value)) return false;
     if (LooksLikeRawMessageXML(value)) return false;
     if (value.find("撤回了一条消息") != std::string::npos) return false;
+    if (value.find("撤回了一條訊息") != std::string::npos) return false;
+    if (value.find("收回了一条消息") != std::string::npos) return false;
+    if (value.find("收回了一則訊息") != std::string::npos) return false;
     if (value.find("撤回了一条群公告") != std::string::npos) return false;
     if (value.find("recalled a message") != std::string::npos) return false;
+    if (value.find("unsent a message") != std::string::npos) return false;
     if (value.find("<revokemsg") != std::string::npos) return false;
     if (value.find("<sysmsg") != std::string::npos) return false;
     return true;
@@ -337,27 +347,51 @@ std::string XMLBody(const std::string &xml) {
     return FirstTagValue(xml, {"content", "msgcontent"});
 }
 
-bool ReadLibcppStringAt(const void *object, std::string &out) {
+bool ReadLibcppStringAt(const void *object, std::string &out, bool headerVerified = false) {
     const auto *bytes = reinterpret_cast<const uint8_t *>(object);
-    if (!IsAddressRangeReadable(bytes, 24)) return false;
+    if (!headerVerified && !IsAddressRangeReadable(bytes, 24)) return false;
     WCRLibcppStringView view = WCRInspectLibcppString(bytes);
     if (!view.valid || !view.data) return false;
     if (view.length == 0) {
         out.clear();
         return true;
     }
-    if (view.length > 4096 || !IsAddressRangeReadable(view.data, view.length)) return false;
+    if (view.length > 4096) return false;
+    if (view.isLong && !IsAddressRangeReadable(view.data, view.length)) return false;
     out.assign(view.data, view.length);
     return true;
 }
 
-std::string ScanMessageForUserID(void *message, const std::string &session) {
+std::string CurrentSelfUserID() {
+    NSString *raw = WCROriginalIDSelfWXID();
+    if (!raw.length) return "";
+    const char *utf8 = raw.UTF8String;
+    return utf8 ? Trim(std::string(utf8)) : "";
+}
+
+std::string ScanMessageForUserID(void *message,
+                                 const std::string &session,
+                                 const std::string &selfID) {
     if (!message) return "";
     const auto *base = reinterpret_cast<const uint8_t *>(message);
+    const bool spanReadable = IsAddressRangeReadable(base, 0x1C0 + 24);
+    const bool isGroup = IsGroupSession(session);
+    std::string effectiveSelf = selfID;
+    if (isGroup && effectiveSelf.empty()) {
+        for (size_t endpointOffset : {size_t{0x18}, size_t{0x30}}) {
+            std::string endpoint;
+            if (!ReadLibcppStringAt(base + endpointOffset, endpoint, spanReadable)) continue;
+            if (endpoint.empty() || endpoint == session || IsGroupSession(endpoint)) continue;
+            effectiveSelf = endpoint;
+            break;
+        }
+    }
     for (size_t offset = 0; offset < 0x1C0; offset += 8) {
+        if (isGroup && (offset == 0x18 || offset == 0x30)) continue;
         std::string value;
-        if (!ReadLibcppStringAt(base + offset, value)) continue;
-        if (value == session) continue;
+        if (!ReadLibcppStringAt(base + offset, value, spanReadable)) continue;
+        if (value == session || IsGroupSession(value)) continue;
+        if (!effectiveSelf.empty() && value == effectiveSelf) continue;
         if (value.rfind("wxid_", 0) == 0 || value.rfind("openid_", 0) == 0) {
             return value;
         }
@@ -368,18 +402,37 @@ std::string ScanMessageForUserID(void *message, const std::string &session) {
 std::string UserIDFromXML(const std::string &xml,
                           const std::string &session,
                           const std::string &tip,
-                          void *message) {
+                          void *message,
+                          const std::string &selfID) {
     static const std::vector<std::string> tags = {
         "fromusername", "fromusr", "fromuser", "username", "wxid", "sender",
     };
-    std::string value = FirstTagValue(xml, tags);
+    auto validUser = [&](const std::string &value) {
+        if (value.empty()) return false;
+        if (IsGroupSession(value)) return false;
+        if (!selfID.empty() && value == selfID) return false;
+        return true;
+    };
+    auto findIn = [&](const std::string &region) -> std::string {
+        for (const auto &tag : tags) {
+            std::string value = TagValue(region, tag);
+            if (validUser(value)) return value;
+        }
+        return "";
+    };
+    std::string inner = RevokeInnerXML(xml);
+    if (!inner.empty()) {
+        std::string value = findIn(inner);
+        if (!value.empty()) return value;
+    }
+    std::string value = findIn(xml);
     if (!value.empty()) return value;
-    if (!session.empty() && !IsGroupSession(session)) {
+    if (!session.empty() && !IsGroupSession(session) && validUser(session)) {
         return session;
     }
     value = WxidFromText(tip);
-    if (!value.empty()) return value;
-    return ScanMessageForUserID(message, session);
+    if (validUser(value)) return value;
+    return ScanMessageForUserID(message, session, selfID);
 }
 
 std::string GroupIDFromSession(const std::string &session) {
@@ -387,16 +440,16 @@ std::string GroupIDFromSession(const std::string &session) {
 }
 
 std::string FormatTime(const std::string &xml) {
-    std::string raw = TagValue(xml, "createtime");
-    NSTimeInterval timestamp = raw.empty() ? [[NSDate date] timeIntervalSince1970] : strtod(raw.c_str(), nullptr);
-    if (timestamp <= 0) timestamp = [[NSDate date] timeIntervalSince1970];
-    @autoreleasepool {
-        NSDateFormatter *formatter = [[NSDateFormatter alloc] init];
-        formatter.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
-        formatter.dateFormat = @"HH:mm:ss";
-        NSString *text = [formatter stringFromDate:[NSDate dateWithTimeIntervalSince1970:timestamp]] ?: @"";
-        return text.UTF8String ?: "";
-    }
+    std::string raw = FirstTagValue(xml, {"createtime", "revoketime"});
+    double ts = raw.empty() ? 0.0 : strtod(raw.c_str(), nullptr);
+    if (ts > 1000000000000.0) ts /= 1000.0;
+    time_t sec = ts > 0.0 ? static_cast<time_t>(ts) : time(nullptr);
+    struct tm localTm = {};
+    if (!localtime_r(&sec, &localTm)) return "";
+    char buf[16] = {};
+    snprintf(buf, sizeof(buf), "%02d:%02d:%02d",
+             localTm.tm_hour, localTm.tm_min, localTm.tm_sec);
+    return std::string(buf);
 }
 
 std::string TruncateUTF8(std::string value, size_t maxBytes) {
@@ -433,12 +486,18 @@ RevokeFields ParseRevokeFields(const std::string &xml,
         std::string outer = Trim(FirstTagValue(xml, {"content", "msgcontent"}));
         if (LooksLikeAccount(outer)) fields.session = outer;
     }
-    fields.userID = UserIDFromXML(xml, fields.session, originalTip, message);
+    std::string selfID;
+    @autoreleasepool {
+        selfID = CurrentSelfUserID();
+    }
+    fields.userID = UserIDFromXML(xml, fields.session, originalTip, message, selfID);
     fields.groupID = GroupIDFromSession(fields.session);
     fields.display = DisplayNameFromTip(originalTip);
     if (fields.display.empty()) fields.display = "未知用户";
     @autoreleasepool {
+        const bool isSelfUser = !selfID.empty() && fields.userID == selfID;
         const bool skip = IsSelfRecall(originalTip) || fields.userID.empty() ||
+                          isSelfUser ||
                           fields.display == "你" || fields.display == "未知用户";
         if (!skip) {
             NSString *who = [NSString stringWithUTF8String:fields.userID.c_str()];
@@ -473,9 +532,14 @@ NSString *RenderTipText(const RevokeFields &fields) {
 
     NSString *contentValue = @"";
     if (WCRTipContentEnabled() && content.length > 0) {
-        contentValue = content.length > 20
-            ? [[content substringToIndex:20] stringByAppendingString:@"..."]
-            : content;
+        if (content.length > 20) {
+            NSRange seq = [content rangeOfComposedCharacterSequenceAtIndex:20];
+            NSUInteger cut = seq.location < 20 ? seq.location : 20;
+            if (cut == 0) cut = NSMaxRange(seq);
+            contentValue = [[content substringToIndex:cut] stringByAppendingString:@"..."];
+        } else {
+            contentValue = content;
+        }
     }
 
     NSString *tpl = WCRRecallTipStoredTemplate();
@@ -550,8 +614,17 @@ NSString *RenderTipText(const RevokeFields &fields) {
 
 void CacheTip(const std::string &key, const std::string &tip) {
     std::lock_guard<std::mutex> lock(gTipCacheMutex);
-    if (gTipCache.size() >= kMaxTipCacheSize) gTipCache.clear();
+    auto it = gTipCache.find(key);
+    if (it != gTipCache.end()) {
+        it->second = tip;
+        return;
+    }
+    while (gTipCache.size() >= kMaxTipCacheSize && !gTipCacheOrder.empty()) {
+        gTipCache.erase(gTipCacheOrder.front());
+        gTipCacheOrder.pop_front();
+    }
     gTipCache[key] = tip;
+    gTipCacheOrder.push_back(key);
 }
 
 std::string CachedTip(const std::string &key) {
@@ -598,8 +671,14 @@ void RecordEvent(NSString *user,
 
 bool ShouldRecordUniqueEvent(const std::string &key) {
     std::lock_guard<std::mutex> lock(gSeenMutex);
-    if (gSeenEvents.size() > 512) gSeenEvents.clear();
-    return gSeenEvents.insert(key).second;
+    if (gSeenEvents.find(key) != gSeenEvents.end()) return false;
+    while (gSeenEvents.size() >= 512 && !gSeenOrder.empty()) {
+        gSeenEvents.erase(gSeenOrder.front());
+        gSeenOrder.pop_front();
+    }
+    gSeenEvents.insert(key);
+    gSeenOrder.push_back(key);
+    return true;
 }
 
 std::string EscapeXMLText(const std::string &value) {

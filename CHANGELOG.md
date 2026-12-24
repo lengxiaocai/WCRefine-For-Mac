@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.14 - 2026-12-25
+
+- 兼容最新版微信 [4.2.2.12（270860，Apple Silicon / Intel 通用版）](https://dldir1v6.qq.com/weixin/Universal/Mac/WeChatMac_4.2.2.dmg)（[精确版本下载](https://dldir1v6.qq.com/weixin/Universal/Mac/xWeChatMac_universal_4.2.2.12_270860.dmg)）
+
 ## 1.0.13 - 2026-12-18
 
 ### 新增

@@ -19,8 +19,11 @@
 #import "WCRMessageBlock.h"
 #import "WCRMessageCapture.h"
 #import "WCRAutoReceive.h"
+#import "WCRRedPacketGroupFilter.h"
+#import "WCRTransferGroupFilter.h"
 #import "WCRGroupLeaveMonitor.h"
 #import "WCRScreenCapture.h"
+#import "WCRWindowObserverGuard.h"
 #import "WCRAutoUpdate.h"
 #import "WCRSessionSelect.h"
 #import "WCRRecallNotify.h"
@@ -61,7 +64,7 @@ static NSString *const kWCRDefaultsKeyScreenCaptureBypassEnabled = @"WCRefineMac
 static NSString *const kWCRDefaultsKeyAutoUpdateDisabled = @"WCRefineMacAutoUpdateDisabled";
 
 /// 菜单里展示的插件版本号；随功能变更手动递增。
-static NSString *const kWCRPluginVersion = @"1.0.13";
+static NSString *const kWCRPluginVersion = @"1.0.14";
 
 /// Menu items with a tag >= this value are rebuilt every time the submenu
 /// opens (original-ID rows and the option-key diagnostics entry).
@@ -174,9 +177,23 @@ static NSString *WCRRecallNotifyTargetLabel(void) {
 @property(nonatomic, strong) NSMenuItem *redPacketParentItem;
 @property(nonatomic, strong) NSMenuItem *redPacketPrivateItem;
 @property(nonatomic, strong) NSMenuItem *redPacketGroupItem;
+@property(nonatomic, strong) NSMenuItem *redPacketGroupFilterParentItem;
+@property(nonatomic, strong) NSMenuItem *redPacketGroupFilterAllItem;
+@property(nonatomic, strong) NSMenuItem *redPacketGroupFilterAllowItem;
+@property(nonatomic, strong) NSMenuItem *redPacketGroupFilterDenyItem;
+@property(nonatomic, strong) NSMenuItem *redPacketGroupFilterPickerItem;
+@property(nonatomic, strong) NSMenuItem *redPacketGroupFilterCurrentItem;
+@property(nonatomic, strong) NSMenuItem *redPacketGroupFilterClearItem;
 @property(nonatomic, strong) NSMenuItem *transferParentItem;
 @property(nonatomic, strong) NSMenuItem *transferPrivateItem;
 @property(nonatomic, strong) NSMenuItem *transferGroupItem;
+@property(nonatomic, strong) NSMenuItem *transferGroupFilterParentItem;
+@property(nonatomic, strong) NSMenuItem *transferGroupFilterAllItem;
+@property(nonatomic, strong) NSMenuItem *transferGroupFilterAllowItem;
+@property(nonatomic, strong) NSMenuItem *transferGroupFilterDenyItem;
+@property(nonatomic, strong) NSMenuItem *transferGroupFilterPickerItem;
+@property(nonatomic, strong) NSMenuItem *transferGroupFilterCurrentItem;
+@property(nonatomic, strong) NSMenuItem *transferGroupFilterClearItem;
 @property(nonatomic, strong) NSMenuItem *autoReceivePacketDelayItem;
 @property(nonatomic, strong) NSMenuItem *autoReceiveTransferDelayItem;
 @property(nonatomic, strong) NSMenuItem *autoReceivePacketReplyItem;
@@ -223,6 +240,7 @@ static NSString *WCRRecallNotifyTargetLabel(void) {
 @property(nonatomic, weak) NSWindow *lastActiveWindow;
 - (BOOL)attachMenuToMainMenu:(NSMenu *)mainMenu;
 - (BOOL)moveTopItemToEndOfMainMenu:(NSMenu *)mainMenu;
+- (void)restoreSystemMenusForMainMenu:(NSMenu *)mainMenu;
 - (void)ensureMenu;
 - (BOOL)antiRevokeEnabled;
 - (BOOL)applyConfiguredMode:(NSError **)error;
@@ -362,6 +380,7 @@ static CGFloat WCRMenuTitleColumnWidth(NSMenu *menu) {
     NSDictionary *attributes = @{NSFontAttributeName : font};
     CGFloat column = 0;
     for (NSMenuItem *item in menu.itemArray) {
+        if (item.isHidden) continue;
         if (item.isSeparatorItem || item.title.length == 0) continue;
         if (![item.view isKindOfClass:[WCRPersistentMenuItemRow class]]) continue;
         if (!WCRMenuRowAlignsCheck((WCRPersistentMenuItemRow *)item.view)) continue;
@@ -374,6 +393,7 @@ static CGFloat WCRMenuTitleColumnWidth(NSMenu *menu) {
 static void WCRAlignMenuCheckColumn(NSMenu *menu) {
     CGFloat column = WCRMenuTitleColumnWidth(menu);
     for (NSMenuItem *item in menu.itemArray) {
+        if (item.isHidden) continue;
         if (![item.view isKindOfClass:[WCRPersistentMenuItemRow class]]) continue;
         [(WCRPersistentMenuItemRow *)item.view applyTitleColumn:column];
     }
@@ -454,8 +474,28 @@ static void WCRAlignMenuCheckColumn(NSMenu *menu) {
     return YES;
 }
 
+- (void)viewWillMoveToWindow:(NSWindow *)newWindow {
+    [super viewWillMoveToWindow:newWindow];
+    if (!newWindow && self.hovered) {
+        self.hovered = NO;
+    }
+}
+
 - (void)mouseEntered:(NSEvent *)event {
     (void)event;
+    NSMenu *menu = self.item.menu;
+    if (menu) {
+        for (NSMenuItem *sibling in menu.itemArray) {
+            if (sibling == self.item) continue;
+            if ([sibling.view isKindOfClass:[WCRPersistentMenuItemRow class]]) {
+                WCRPersistentMenuItemRow *other = (WCRPersistentMenuItemRow *)sibling.view;
+                if (other.hovered || sibling.isHighlighted) {
+                    other.hovered = NO;
+                    [other setNeedsDisplay:YES];
+                }
+            }
+        }
+    }
     self.hovered = YES;
     [self setNeedsDisplay:YES];
 }
@@ -621,7 +661,18 @@ static void WCRAlignMenuCheckColumn(NSMenu *menu) {
     NSMenuItem *item = self.item;
     if (!item) return;
 
-    BOOL active = item.enabled && (self.hovered || item.isHighlighted);
+    BOOL anySiblingHovered = NO;
+    if (!self.hovered && item.isHighlighted && item.menu) {
+        for (NSMenuItem *sibling in item.menu.itemArray) {
+            if (sibling != item &&
+                [sibling.view isKindOfClass:[WCRPersistentMenuItemRow class]] &&
+                ((WCRPersistentMenuItemRow *)sibling.view).hovered) {
+                anySiblingHovered = YES;
+                break;
+            }
+        }
+    }
+    BOOL active = item.enabled && (self.hovered || (item.isHighlighted && !anySiblingHovered));
     if (active) {
         [[NSColor selectedContentBackgroundColor] setFill];
         NSBezierPath *highlight = [NSBezierPath
@@ -1067,10 +1118,11 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     }
     WCRMessageCaptureSetPreCaptureActive(captureNeeded && captureReady);
 
-    // 当前窗口置顶：270135 的 OnSelectedSession。原始 ID 和消息屏蔽都需要
-    // 知道当前会话；消息屏蔽关闭后才允许随原始 ID 一起卸掉。
+    // 当前窗口置顶：270135 的 OnSelectedSession。原始 ID、消息屏蔽以及群聊
+    // 自动收款范围选择都需要知道当前会话；全部关闭后才允许卸掉。
     // wechat.dylib 还没映射时跟收口 Hook 一样失败，启动重试会再装。
-    BOOL sessionSelectNeeded = originalIDNeedsCapture || [self messageBlockEnabled];
+    BOOL sessionSelectNeeded = originalIDNeedsCapture || [self messageBlockEnabled] ||
+                               groupPacketAccount.length > 0 || groupTransferAccount.length > 0;
     if (!sessionSelectNeeded) {
         NSError *sessionError = nil;
         if (!WCRSessionSelectUninstall(&sessionError)) {
@@ -1467,12 +1519,14 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
 - (void)refreshAlignedRowsInMenu:(NSMenu *)menu {
     if (!menu) return;
     for (NSMenuItem *item in menu.itemArray) {
+        if (item.isHidden) continue;
         if ([item.view isKindOfClass:[WCRPersistentMenuItemRow class]]) {
             [(WCRPersistentMenuItemRow *)item.view reflectItemState];
         }
     }
     WCRAlignMenuCheckColumn(menu);
     for (NSMenuItem *item in menu.itemArray) {
+        if (item.isHidden) continue;
         if (item.submenu && item.submenu != menu) {
             [self refreshAlignedRowsInMenu:item.submenu];
         }
@@ -1487,16 +1541,60 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     NSMenu *mainMenu = [NSApp mainMenu];
     if (!mainMenu) return;
     [self attachMenuToMainMenu:mainMenu];
+    [self restoreSystemMenusForMainMenu:mainMenu];
     [self refreshState];
+}
+
+- (void)restoreSystemMenusForMainMenu:(NSMenu *)mainMenu {
+    if (!mainMenu) return;
+    NSMenu *helpMenu = nil;
+    NSMenu *windowsMenu = nil;
+    for (NSMenuItem *item in mainMenu.itemArray) {
+        if (item == self.topMenuItem || !item.submenu) continue;
+        NSString *title = item.submenu.title.length ? item.submenu.title : item.title;
+        if (!helpMenu && ([title isEqualToString:@"帮助"] || [title isEqualToString:@"Help"] ||
+                          [title isEqualToString:@"說明"])) {
+            helpMenu = item.submenu;
+        }
+        if (!windowsMenu && ([title isEqualToString:@"窗口"] || [title isEqualToString:@"Window"] ||
+                             [title isEqualToString:@"視窗"])) {
+            windowsMenu = item.submenu;
+        }
+    }
+    // 微信（Qt）未显式设置 NSApp.helpMenu / NSApp.windowsMenu；
+    // WCRefine 排在菜单栏末尾时，AppKit 会按位置启发式把最后一项（WCRefine）当成
+    // 系统 Help 菜单塞入无法点击的「搜索」框，并把倒数第二项（「帮助」）当成窗口菜单。
+    // 显式绑定回微信原生的「帮助」与「窗口」菜单（尚未建好时先挂独立空菜单占位），
+    // 即可去掉 WCRefine 顶部多余的系统搜索框并恢复原生菜单归属。
+    if (helpMenu) {
+        if (NSApp.helpMenu != helpMenu) {
+            NSApp.helpMenu = helpMenu;
+        }
+    } else if (!NSApp.helpMenu || NSApp.helpMenu == self.topMenuItem.submenu) {
+        static NSMenu *sDetachedHelpMenu = nil;
+        if (!sDetachedHelpMenu) {
+            sDetachedHelpMenu = [[NSMenu alloc] initWithTitle:@""];
+        }
+        NSApp.helpMenu = sDetachedHelpMenu;
+    }
+    if (windowsMenu &&
+        (NSApp.windowsMenu == nil || NSApp.windowsMenu == helpMenu ||
+         NSApp.windowsMenu == self.topMenuItem.submenu)) {
+        NSApp.windowsMenu = windowsMenu;
+    }
 }
 
 - (BOOL)moveTopItemToEndOfMainMenu:(NSMenu *)mainMenu {
     NSMenuItem *topItem = self.topMenuItem;
     if (!mainMenu || !topItem || topItem.menu != mainMenu) return NO;
     NSArray<NSMenuItem *> *items = mainMenu.itemArray;
-    if (items.count == 0 || items.lastObject == topItem) return NO;
+    if (items.count == 0 || items.lastObject == topItem) {
+        [self restoreSystemMenusForMainMenu:mainMenu];
+        return NO;
+    }
     [mainMenu removeItem:topItem];
     [mainMenu addItem:topItem];
+    [self restoreSystemMenusForMainMenu:mainMenu];
     NSMutableArray<NSString *> *titles = [NSMutableArray array];
     for (NSMenuItem *item in mainMenu.itemArray) {
         [titles addObject:item.title ?: @""];
@@ -1826,6 +1924,39 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     self.redPacketGroupItem = [self persistentMenuItemWithTitle:@"群聊红包"
                                                          action:@selector(toggleAutoReceive:)
                                                            menu:packetMenu];
+    NSMenu *packetGroupFilterMenu = [[NSMenu alloc] initWithTitle:@"群聊生效范围"];
+    packetGroupFilterMenu.delegate = self;
+    packetGroupFilterMenu.autoenablesItems = NO;
+    self.redPacketGroupFilterAllItem = [self persistentMenuItemWithTitle:@"全部群聊生效"
+                                                                  action:@selector(selectRedPacketGroupFilterMode:)
+                                                                    menu:packetGroupFilterMenu];
+    self.redPacketGroupFilterAllItem.representedObject = @(WCRRedPacketGroupFilterModeAll);
+    self.redPacketGroupFilterAllowItem = [self persistentMenuItemWithTitle:@"仅指定群聊生效"
+                                                                    action:@selector(selectRedPacketGroupFilterMode:)
+                                                                      menu:packetGroupFilterMenu];
+    self.redPacketGroupFilterAllowItem.representedObject = @(WCRRedPacketGroupFilterModeAllowList);
+    self.redPacketGroupFilterDenyItem = [self persistentMenuItemWithTitle:@"排除指定群聊"
+                                                                   action:@selector(selectRedPacketGroupFilterMode:)
+                                                                     menu:packetGroupFilterMenu];
+    self.redPacketGroupFilterDenyItem.representedObject = @(WCRRedPacketGroupFilterModeDenyList);
+    [packetGroupFilterMenu addItem:[NSMenuItem separatorItem]];
+    self.redPacketGroupFilterPickerItem = [[NSMenuItem alloc] initWithTitle:@"选择指定群聊…"
+                                                                     action:@selector(presentRedPacketGroupFilterPicker:)
+                                                              keyEquivalent:@""];
+    self.redPacketGroupFilterPickerItem.target = self;
+    [packetGroupFilterMenu addItem:self.redPacketGroupFilterPickerItem];
+    self.redPacketGroupFilterCurrentItem = [self persistentMenuItemWithTitle:@"当前群聊加入名单"
+                                                                      action:@selector(toggleCurrentGroupRedPacketFilter:)
+                                                                        menu:packetGroupFilterMenu];
+    self.redPacketGroupFilterClearItem = [[NSMenuItem alloc] initWithTitle:@"清空指定群聊"
+                                                                    action:@selector(clearRedPacketGroupFilter:)
+                                                             keyEquivalent:@""];
+    self.redPacketGroupFilterClearItem.target = self;
+    [packetGroupFilterMenu addItem:self.redPacketGroupFilterClearItem];
+    self.redPacketGroupFilterParentItem = [packetMenu addItemWithTitle:packetGroupFilterMenu.title
+                                                                action:nil
+                                                         keyEquivalent:@""];
+    self.redPacketGroupFilterParentItem.submenu = packetGroupFilterMenu;
     [packetMenu addItem:[NSMenuItem separatorItem]];
     self.autoReceivePacketDelayItem = [[NSMenuItem alloc] initWithTitle:@"领取延迟…"
                                                                 action:@selector(promptAutoReceiveDelay:)
@@ -1852,6 +1983,39 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     self.transferGroupItem = [self persistentMenuItemWithTitle:@"群聊转账"
                                                        action:@selector(toggleAutoReceive:)
                                                          menu:transferMenu];
+    NSMenu *transferGroupFilterMenu = [[NSMenu alloc] initWithTitle:@"群聊生效范围"];
+    transferGroupFilterMenu.delegate = self;
+    transferGroupFilterMenu.autoenablesItems = NO;
+    self.transferGroupFilterAllItem = [self persistentMenuItemWithTitle:@"全部群聊生效"
+                                                                 action:@selector(selectTransferGroupFilterMode:)
+                                                                   menu:transferGroupFilterMenu];
+    self.transferGroupFilterAllItem.representedObject = @(WCRTransferGroupFilterModeAll);
+    self.transferGroupFilterAllowItem = [self persistentMenuItemWithTitle:@"仅指定群聊生效"
+                                                                   action:@selector(selectTransferGroupFilterMode:)
+                                                                     menu:transferGroupFilterMenu];
+    self.transferGroupFilterAllowItem.representedObject = @(WCRTransferGroupFilterModeAllowList);
+    self.transferGroupFilterDenyItem = [self persistentMenuItemWithTitle:@"排除指定群聊"
+                                                                  action:@selector(selectTransferGroupFilterMode:)
+                                                                    menu:transferGroupFilterMenu];
+    self.transferGroupFilterDenyItem.representedObject = @(WCRTransferGroupFilterModeDenyList);
+    [transferGroupFilterMenu addItem:[NSMenuItem separatorItem]];
+    self.transferGroupFilterPickerItem = [[NSMenuItem alloc] initWithTitle:@"选择指定群聊…"
+                                                                    action:@selector(presentTransferGroupFilterPicker:)
+                                                             keyEquivalent:@""];
+    self.transferGroupFilterPickerItem.target = self;
+    [transferGroupFilterMenu addItem:self.transferGroupFilterPickerItem];
+    self.transferGroupFilterCurrentItem = [self persistentMenuItemWithTitle:@"当前群聊加入名单"
+                                                                     action:@selector(toggleCurrentGroupTransferFilter:)
+                                                                       menu:transferGroupFilterMenu];
+    self.transferGroupFilterClearItem = [[NSMenuItem alloc] initWithTitle:@"清空指定群聊"
+                                                                   action:@selector(clearTransferGroupFilter:)
+                                                            keyEquivalent:@""];
+    self.transferGroupFilterClearItem.target = self;
+    [transferGroupFilterMenu addItem:self.transferGroupFilterClearItem];
+    self.transferGroupFilterParentItem = [transferMenu addItemWithTitle:transferGroupFilterMenu.title
+                                                                 action:nil
+                                                          keyEquivalent:@""];
+    self.transferGroupFilterParentItem.submenu = transferGroupFilterMenu;
     [transferMenu addItem:[NSMenuItem separatorItem]];
     self.autoReceiveTransferDelayItem = [[NSMenuItem alloc] initWithTitle:@"领取延迟…"
                                                                   action:@selector(promptAutoReceiveDelay:)
@@ -2095,6 +2259,7 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     topItem.submenu = submenu;
     self.topMenuItem = topItem;
     [mainMenu addItem:topItem];
+    [self restoreSystemMenusForMainMenu:mainMenu];
     [self attachAlignedRowsInMenu:submenu];
 
     os_log_info(WCRLog(), "WCRefine menu installed (items=%lu)", (unsigned long)mainMenu.numberOfItems);
@@ -2504,6 +2669,62 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     [self refreshState];
 }
 
+- (void)selectRedPacketGroupFilterMode:(NSMenuItem *)sender {
+    if (![sender.representedObject isKindOfClass:[NSNumber class]]) return;
+    WCRRedPacketGroupFilterMode mode =
+        (WCRRedPacketGroupFilterMode)[sender.representedObject integerValue];
+    WCRRedPacketGroupFilterSetMode(mode);
+    [self refreshState];
+}
+
+- (void)presentRedPacketGroupFilterPicker:(id)sender {
+    (void)sender;
+    WCRRedPacketGroupFilterPresentPicker();
+}
+
+- (void)toggleCurrentGroupRedPacketFilter:(id)sender {
+    (void)sender;
+    NSString *front = WCROriginalIDFrontValue();
+    if (!WCRRedPacketGroupFilterValidGroupID(front)) return;
+    BOOL selected = WCRRedPacketGroupFilterContainsSession(front);
+    WCRRedPacketGroupFilterSetSessionSelected(front, !selected);
+    [self refreshState];
+}
+
+- (void)clearRedPacketGroupFilter:(id)sender {
+    (void)sender;
+    WCRRedPacketGroupFilterReplaceSessions(@[]);
+    [self refreshState];
+}
+
+- (void)selectTransferGroupFilterMode:(NSMenuItem *)sender {
+    if (![sender.representedObject isKindOfClass:[NSNumber class]]) return;
+    WCRTransferGroupFilterMode mode =
+        (WCRTransferGroupFilterMode)[sender.representedObject integerValue];
+    WCRTransferGroupFilterSetMode(mode);
+    [self refreshState];
+}
+
+- (void)presentTransferGroupFilterPicker:(id)sender {
+    (void)sender;
+    WCRTransferGroupFilterPresentPicker();
+}
+
+- (void)toggleCurrentGroupTransferFilter:(id)sender {
+    (void)sender;
+    NSString *front = WCROriginalIDFrontValue();
+    if (!WCRTransferGroupFilterValidGroupID(front)) return;
+    BOOL selected = WCRTransferGroupFilterContainsSession(front);
+    WCRTransferGroupFilterSetSessionSelected(front, !selected);
+    [self refreshState];
+}
+
+- (void)clearTransferGroupFilter:(id)sender {
+    (void)sender;
+    WCRTransferGroupFilterReplaceSessions(@[]);
+    [self refreshState];
+}
+
 - (void)toggleGroupLeave:(NSMenuItem *)sender {
     BOOL enable = !WCRMenuItemChecked(sender);
     [self setGroupLeaveEnabled:enable];
@@ -2792,6 +3013,42 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     self.redPacketGroupItem.enabled = receiveSupported;
     self.redPacketParentItem.state = (privatePackets || groupPackets) ? NSControlStateValueOn : NSControlStateValueOff;
     self.redPacketParentItem.enabled = receiveSupported;
+    NSString *frontGroup = WCROriginalIDFrontValue();
+    BOOL frontIsRedPacketGroup = WCRRedPacketGroupFilterValidGroupID(frontGroup);
+    WCRRedPacketGroupFilterMode packetFilterMode = WCRRedPacketGroupFilterCurrentMode();
+    NSUInteger packetFilterCount = WCRRedPacketGroupFilterVisibleSessionCount();
+    self.redPacketGroupFilterParentItem.enabled = receiveSupported;
+    self.redPacketGroupFilterParentItem.state =
+        (packetFilterMode != WCRRedPacketGroupFilterModeAll)
+            ? NSControlStateValueOn : NSControlStateValueOff;
+    self.redPacketGroupFilterParentItem.title =
+        [NSString stringWithFormat:@"群聊生效范围（%@）", WCRRedPacketGroupFilterSummaryText()];
+    self.redPacketGroupFilterParentItem.toolTip =
+        (packetFilterMode == WCRRedPacketGroupFilterModeAllowList && packetFilterCount == 0)
+            ? @"当前为仅指定群聊生效，但尚未选择任何群聊（不会领取群聊红包）"
+            : [NSString stringWithFormat:@"当前模式：%@", WCRRedPacketGroupFilterSummaryText()];
+    self.redPacketGroupFilterAllItem.enabled = receiveSupported;
+    self.redPacketGroupFilterAllItem.state =
+        (packetFilterMode == WCRRedPacketGroupFilterModeAll)
+            ? NSControlStateValueOn : NSControlStateValueOff;
+    self.redPacketGroupFilterAllowItem.enabled = receiveSupported;
+    self.redPacketGroupFilterAllowItem.state =
+        (packetFilterMode == WCRRedPacketGroupFilterModeAllowList)
+            ? NSControlStateValueOn : NSControlStateValueOff;
+    self.redPacketGroupFilterDenyItem.enabled = receiveSupported;
+    self.redPacketGroupFilterDenyItem.state =
+        (packetFilterMode == WCRRedPacketGroupFilterModeDenyList)
+            ? NSControlStateValueOn : NSControlStateValueOff;
+    self.redPacketGroupFilterPickerItem.enabled = receiveSupported;
+    BOOL frontInPacketFilter = frontIsRedPacketGroup &&
+                               WCRRedPacketGroupFilterContainsSession(frontGroup);
+    self.redPacketGroupFilterCurrentItem.enabled = receiveSupported && frontIsRedPacketGroup;
+    self.redPacketGroupFilterCurrentItem.state = frontInPacketFilter
+        ? NSControlStateValueOn : NSControlStateValueOff;
+    self.redPacketGroupFilterCurrentItem.title = frontInPacketFilter
+        ? @"当前群聊移出名单" : @"当前群聊加入名单";
+    self.redPacketGroupFilterClearItem.enabled = receiveSupported && packetFilterCount > 0;
+
     BOOL transferSupported = WCRTransferReceiveSupportsProfile(statusProfile);
     BOOL privateTransfers = transferSupported && WCRAutoReceiveEnabledForKey(kWCRTransferPrivateAccountKey);
     BOOL groupTransfers = transferSupported && WCRAutoReceiveEnabledForKey(kWCRTransferGroupAccountKey);
@@ -2802,6 +3059,40 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     self.transferParentItem.state = (privateTransfers || groupTransfers)
         ? NSControlStateValueOn : NSControlStateValueOff;
     self.transferParentItem.enabled = transferSupported;
+    BOOL frontIsTransferGroup = WCRTransferGroupFilterValidGroupID(frontGroup);
+    WCRTransferGroupFilterMode transferFilterMode = WCRTransferGroupFilterCurrentMode();
+    NSUInteger transferFilterCount = WCRTransferGroupFilterVisibleSessionCount();
+    self.transferGroupFilterParentItem.enabled = transferSupported;
+    self.transferGroupFilterParentItem.state =
+        (transferFilterMode != WCRTransferGroupFilterModeAll)
+            ? NSControlStateValueOn : NSControlStateValueOff;
+    self.transferGroupFilterParentItem.title =
+        [NSString stringWithFormat:@"群聊生效范围（%@）", WCRTransferGroupFilterSummaryText()];
+    self.transferGroupFilterParentItem.toolTip =
+        (transferFilterMode == WCRTransferGroupFilterModeAllowList && transferFilterCount == 0)
+            ? @"当前为仅指定群聊生效，但尚未选择任何群聊（不会接收群聊转账）"
+            : [NSString stringWithFormat:@"当前模式：%@", WCRTransferGroupFilterSummaryText()];
+    self.transferGroupFilterAllItem.enabled = transferSupported;
+    self.transferGroupFilterAllItem.state =
+        (transferFilterMode == WCRTransferGroupFilterModeAll)
+            ? NSControlStateValueOn : NSControlStateValueOff;
+    self.transferGroupFilterAllowItem.enabled = transferSupported;
+    self.transferGroupFilterAllowItem.state =
+        (transferFilterMode == WCRTransferGroupFilterModeAllowList)
+            ? NSControlStateValueOn : NSControlStateValueOff;
+    self.transferGroupFilterDenyItem.enabled = transferSupported;
+    self.transferGroupFilterDenyItem.state =
+        (transferFilterMode == WCRTransferGroupFilterModeDenyList)
+            ? NSControlStateValueOn : NSControlStateValueOff;
+    self.transferGroupFilterPickerItem.enabled = transferSupported;
+    BOOL frontInTransferFilter = frontIsTransferGroup &&
+                                 WCRTransferGroupFilterContainsSession(frontGroup);
+    self.transferGroupFilterCurrentItem.enabled = transferSupported && frontIsTransferGroup;
+    self.transferGroupFilterCurrentItem.state = frontInTransferFilter
+        ? NSControlStateValueOn : NSControlStateValueOff;
+    self.transferGroupFilterCurrentItem.title = frontInTransferFilter
+        ? @"当前群聊移出名单" : @"当前群聊加入名单";
+    self.transferGroupFilterClearItem.enabled = transferSupported && transferFilterCount > 0;
 
     // 自动功能总入口：任一子功能开启就点亮。
     BOOL anyAutomationOn = voiceAutoPrivateOn || voiceAutoGroupOn || autoMergeOn ||
@@ -3957,11 +4248,15 @@ static void WCRMainMenuSet(id self, SEL _cmd, NSMenu *menu) {
     if (menu && gMenuController && [NSThread isMainThread] && !inAttach) {
         inAttach = YES;
         [gMenuController attachMenuToMainMenu:menu];
+        [gMenuController restoreSystemMenusForMainMenu:menu];
         inAttach = NO;
         attachedSynchronously = YES;
     }
     if (gOriginalSetMainMenu) {
         ((void (*)(id, SEL, NSMenu *))gOriginalSetMainMenu)(self, _cmd, menu);
+    }
+    if (menu && gMenuController && [NSThread isMainThread]) {
+        [gMenuController restoreSystemMenusForMainMenu:menu];
     }
     if (!attachedSynchronously) {
         WCRRefreshMenu();
@@ -3991,6 +4286,9 @@ static void WCRInstallMenuGuard(void) {
             if (gMenuReordering) return;
             NSMenu *mainMenu = [NSApp mainMenu];
             if (!gMenuController || !mainMenu || note.object != mainMenu) return;
+            gMenuReordering = YES;
+            [gMenuController restoreSystemMenusForMainMenu:mainMenu];
+            gMenuReordering = NO;
             NSUInteger generation = ++gMenuReorderGeneration;
             dispatch_async(dispatch_get_main_queue(), ^{
                 // 有更新的代次入队，本代不再排位，交给最后一代统一处理。
@@ -4044,6 +4342,20 @@ static BOOL WCRApplyStartupMode(NSError **error) {
             os_log_error(WCRLog(), "voice text view null guard failed: %{public}@", message);
         }
     }
+    // 拦截撤回后 type 10000 的提示消息在取展示文案时会读空的接口指针闪退。
+    // 字节对不上就不写。wechat.dylib 还没映射时下一次启动重试再装。
+    NSError *displayGuardError = nil;
+    if (!WCRInstallDisplayTextNullGuard(&displayGuardError)) {
+        NSString *message = displayGuardError.localizedDescription ?: @"";
+        if ([message containsString:@"尚未加载"]) {
+            os_log_debug(WCRLog(), "display text null guard pending: %{public}@", message);
+        } else {
+            os_log_error(WCRLog(), "display text null guard failed: %{public}@", message);
+        }
+    }
+    // 子窗口控制器的 subscriber 悬空时，关闭按钮 / 代理回调会跳非法地址闪退。
+    // WindowObserver 类随 wechat.dylib 注册，没找到时下一次启动重试再装。
+    WCRWindowObserverGuardInstall();
     [gMenuController syncMessageCapture:nil];
     // 头像圆角开着就安装绘制钩子。失败不清偏好。
     [gMenuController syncAvatarRound:nil];
@@ -4187,10 +4499,24 @@ __attribute__((constructor)) static void WCRefineMacInitialize(void) {
             // 更新钩子要早于 Sparkle 的 startUpdater。默认开：
             // 后台检查、自动下载和菜单里的「检查更新」都不执行。
             // 不拦安全模式，也不拦 crashpad 的崩溃日志。
-            WCRAutoUpdateInstall();
             WCRAutoUpdateSetEnabled([gMenuController autoUpdateDisabled]);
+            WCRAutoUpdateInstall();
             NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
             NSOperationQueue *mainQueue = [NSOperationQueue mainQueue];
+            [center addObserverForName:WCRRedPacketGroupFilterDidChangeNotification
+                                object:nil
+                                 queue:mainQueue
+                            usingBlock:^(NSNotification *note) {
+                (void)note;
+                [gMenuController refreshState];
+            }];
+            [center addObserverForName:WCRTransferGroupFilterDidChangeNotification
+                                object:nil
+                                 queue:mainQueue
+                            usingBlock:^(NSNotification *note) {
+                (void)note;
+                [gMenuController refreshState];
+            }];
             [center addObserverForName:WCRNotifyContactsDidChangeNotification
                                 object:nil
                                  queue:mainQueue

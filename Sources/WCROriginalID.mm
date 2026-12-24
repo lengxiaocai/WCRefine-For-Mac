@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -16,6 +17,7 @@
 
 NSString *const WCROriginalIDFrontDidChangeNotification =
     @"WCROriginalIDFrontDidChangeNotification";
+
 
 namespace {
 
@@ -79,17 +81,20 @@ bool ReadLibcppStringAt(const void *object, std::string &out) {
     if (!view.valid || !view.data || view.length == 0 || view.length > kMaxValueBytes) {
         return false;
     }
-    if (!IsAddressRangeReadable(view.data, view.length)) return false;
+    if (view.isLong && !IsAddressRangeReadable(view.data, view.length)) return false;
     out.assign(view.data, view.length);
     return true;
 }
 
 bool IsIDCharset(const std::string &value) {
-    const std::string imSuffix = "@im.chatroom";
+    static const char *kDotSuffixes[] = {"@im.chatroom", "@kefu.openim", "@im.wxwork"};
     size_t limit = value.size();
-    if (value.size() > imSuffix.size() &&
-        value.compare(value.size() - imSuffix.size(), imSuffix.size(), imSuffix) == 0) {
-        limit = value.size() - imSuffix.size();
+    for (const char *suffix : kDotSuffixes) {
+        size_t len = strlen(suffix);
+        if (value.size() > len && value.compare(value.size() - len, len, suffix) == 0) {
+            limit = value.size() - len;
+            break;
+        }
     }
     for (size_t i = 0; i < limit; ++i) {
         unsigned char c = static_cast<unsigned char>(value[i]);
@@ -108,7 +113,8 @@ std::string KindForValue(const std::string &value) {
     };
     if (endsWith("@chatroom") || endsWith("@im.chatroom")) return "群";
     if (startsWith("gh_")) return "公众号";
-    if (endsWith("@openim")) return "企业微信";
+    if (endsWith("@kefu.openim")) return "客服";
+    if (endsWith("@openim") || endsWith("@im.wxwork")) return "企业微信";
     return "用户";
 }
 
@@ -162,30 +168,36 @@ void RecordSession(const std::string &value, const std::string &kind) {
 // 微信沙盒里 NSHomeDirectory 就是容器根。登录目录名即自己的 wxid，
 // 这样私聊不用先等一条群消息才能和自己区分开。多个账号目录则不猜。
 void EnsureSelfFromLogin(void) {
-    static std::once_flag once;
-    std::call_once(once, [] {
-        @autoreleasepool {
-            NSString *login = [NSHomeDirectory() stringByAppendingPathComponent:
-                @"Documents/xwechat_files/all_users/login"];
-            NSArray<NSString *> *names =
-                [[NSFileManager defaultManager] contentsOfDirectoryAtPath:login error:nil];
-            NSString *found = nil;
-            NSFileManager *files = [NSFileManager defaultManager];
-            for (NSString *name in names) {
-                if (name.length == 0 || [name hasPrefix:@"."]) continue;
-                BOOL isDir = NO;
-                NSString *path = [login stringByAppendingPathComponent:name];
-                if (![files fileExistsAtPath:path isDirectory:&isDir] || !isDir) continue;
-                if (found) return;
-                found = name;
-            }
-            if (found.length == 0 || found.length > kMaxValueBytes) return;
-            std::string value(found.UTF8String ?: "");
-            if (value.empty() || !IsIDCharset(value)) return;
-            std::lock_guard<std::mutex> lock(gMutex);
-            if (gSelfID.empty()) gSelfID = std::move(value);
+    {
+        std::lock_guard<std::mutex> lock(gMutex);
+        if (!gSelfID.empty()) return;
+        static std::chrono::steady_clock::time_point lastCheck{};
+        static bool checkedOnce = false;
+        const auto now = std::chrono::steady_clock::now();
+        if (checkedOnce && (now - lastCheck) < std::chrono::seconds(1)) return;
+        lastCheck = now;
+        checkedOnce = true;
+    }
+    @autoreleasepool {
+        NSString *login = [NSHomeDirectory() stringByAppendingPathComponent:
+            @"Documents/xwechat_files/all_users/login"];
+        NSFileManager *files = [NSFileManager defaultManager];
+        NSArray<NSString *> *names = [files contentsOfDirectoryAtPath:login error:nil];
+        NSString *found = nil;
+        for (NSString *name in names) {
+            if (name.length == 0 || [name hasPrefix:@"."]) continue;
+            BOOL isDir = NO;
+            NSString *path = [login stringByAppendingPathComponent:name];
+            if (![files fileExistsAtPath:path isDirectory:&isDir] || !isDir) continue;
+            if (found) return;
+            found = name;
         }
-    });
+        if (found.length == 0 || found.length > kMaxValueBytes) return;
+        std::string value(found.UTF8String ?: "");
+        if (value.empty() || !IsIDCharset(value)) return;
+        std::lock_guard<std::mutex> lock(gMutex);
+        if (gSelfID.empty()) gSelfID = std::move(value);
+    }
 }
 
 }  // namespace
@@ -223,16 +235,16 @@ void WCRObserveMessageObject(const void *object) {
     bool toIsGroup = endsWithChatroom(toUsr);
     if (fromIsGroup != toIsGroup) {
         // 群消息：群 ID 即会话；另一端是自己的 wxid，顺手学习（后续私聊用）。
-        const std::string &groupID = fromIsGroup ? fromUsr : toUsr;
-        RecordSession(groupID, "群");
-        // 群名依赖微信线程局部存储(TLS)里的库上下文，只在微信自己的调用栈有效。
-        NSString *groupSession = [NSString stringWithUTF8String:groupID.c_str()];
-        WCRGroupNameLearn(groupSession);
         const std::string &other = fromIsGroup ? toUsr : fromUsr;
         if (!other.empty() && !endsWithChatroom(other)) {
             std::lock_guard<std::mutex> lock(gMutex);
             if (gSelfID != other) gSelfID = other;
         }
+        const std::string &groupID = fromIsGroup ? fromUsr : toUsr;
+        NSString *groupSession = [NSString stringWithUTF8String:groupID.c_str()];
+        RecordSession(groupID, "群");
+        // 群名依赖微信线程局部存储(TLS)里的库上下文，只在微信自己的调用栈有效。
+        WCRGroupNameLearn(groupSession);
         return;
     }
 
@@ -274,8 +286,8 @@ extern "C" void WCROriginalIDNoteSelectedUsername(const void *username) {
         std::string value;
         if (!ReadLibcppStringAt(username, value)) return;
         if (value.empty() || value.size() > kMaxValueBytes || !IsIDCharset(value)) return;
-        TouchFront(value, KindForValue(value));
         NSString *session = [NSString stringWithUTF8String:value.c_str()];
+        TouchFront(value, KindForValue(value));
         WCRGroupNameLearn(session);
         WCRPostFrontChanged();
     } @catch (...) {
@@ -289,7 +301,8 @@ NSString *WCROriginalIDFrontValue(void) {
         front = gFront;
     }
     if (front.empty()) return @"";
-    return [NSString stringWithUTF8String:front.c_str()] ?: @"";
+    NSString *value = [NSString stringWithUTF8String:front.c_str()] ?: @"";
+    return value;
 }
 
 NSArray<NSDictionary<NSString *, NSString *> *> *WCROriginalIDRecentSessions(void) {
@@ -314,6 +327,7 @@ NSArray<NSDictionary<NSString *, NSString *> *> *WCROriginalIDRecentSessions(voi
     NSDateFormatter *otherDay = [[NSDateFormatter alloc] init];
     otherDay.dateFormat = @"M/d HH:mm";
     for (const auto &record : snapshot) {
+        NSString *value = [NSString stringWithUTF8String:record.value.c_str()] ?: @"";
         NSDate *date = [NSDate dateWithTimeIntervalSince1970:record.lastSeen];
         NSString *seen = [[NSCalendar currentCalendar] isDateInToday: date]
             ? [today stringFromDate:date]
@@ -321,7 +335,7 @@ NSArray<NSDictionary<NSString *, NSString *> *> *WCROriginalIDRecentSessions(voi
         BOOL isFront = !front.empty() && record.value == front;
         [result addObject:@{
             @"kind": [NSString stringWithUTF8String:record.kind.c_str()] ?: @"ID",
-            @"value": [NSString stringWithUTF8String:record.value.c_str()] ?: @"",
+            @"value": value,
             @"lastSeen": seen ?: @"",
             @"epoch": [NSString stringWithFormat:@"%ld", (long)record.lastSeen],
             @"front": isFront ? @"1" : @"0",

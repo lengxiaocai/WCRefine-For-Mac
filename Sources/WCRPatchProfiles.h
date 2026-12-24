@@ -28,6 +28,7 @@ typedef struct {
     uint8_t replacement[12];
 } WCRX86Patch;
 
+
 typedef struct {
     const char *shortVersion;
     const char *buildVersion;
@@ -288,7 +289,8 @@ BOOL WCRHostBundleIdentifierAllowed(NSString *bundleIdentifier, BOOL selfTest);
 BOOL WCRInstallNullProfileGuard(NSError **error);
 
 /// 270604：公众号搜索的上报在 0x2ff880 调用 nlohmann::json::dump
-/// （补丁窗口 0x2ff868）。270690 的窗口在 0x3058e8，270691 在 0x305a28。
+/// （补丁窗口 0x2ff868）。270690 的窗口在 0x3058e8，270691/270692 在 0x305a28，
+/// 270860 在 0x336168。
 /// w4=0 是 error_handler::strict。log_buffer 里的历史词若含非法 UTF-8，
 /// dump 抛 type_error，调用方没有 catch，进程 abort。
 /// 这 28 字节只出现一次。把 mov w4,#0 改成 mov w4,#1（replace），
@@ -298,10 +300,19 @@ BOOL WCRInstallBrandSearchDumpGuard(NSError **error);
 /// 270690：搜索聊天记录里的语音条，转写视图还没建出来时
 /// onVoiceTextUpdated（0x4fe5d8）和 onVoiceTranscribing（0x4fe3bc）
 /// 的 cbz 在 +0x4c0 为空时仍跳进去读 +0x538，空指针闪退。
-/// 270691 同一对回调在 0x4fe718 和 0x4fe4fc，cbz 的跳转目标没变。
+/// 270691/270692 同一对回调在 0x4fe718 和 0x4fe4fc；270860 字段整体后移 +0x18，
+/// 回调在 0x536518 和 0x5362d4，cbz 相对跳转目标编码不变。
 /// 两处各 24 字节只出现一次。把 cbz 改跳到清理并返回。
 /// 字节对不上就不写。其它构建直接返回 YES。
 BOOL WCRInstallVoiceTextViewNullGuard(NSError **error);
+
+/// 270692 / 270860：取消息展示文案的 0x659cc0（270860 为 0x6d6980）把 MessageData + 0x218
+/// 的 shared_ptr dynamic_cast 后不判空就读 [x21, #0x1c4]。shared_ptr 为空或转换失败时
+/// x21 = 0，直接读 0x1c4 闪退。
+/// 在空路径 0x659d50（270860 为 0x6d6a10）清零 shared_ptr 槽位后改跳自撤文案分支；
+/// orr w8, w0, w22 保持原样，x21 有效的系统提示（群退群等）
+/// 不受影响。字节对不上就不写。其它构建直接返回 YES。
+BOOL WCRInstallDisplayTextNullGuard(NSError **error);
 
 /// Applies or restores the memory-only patch in the current WeChat process.
 BOOL WCRApplyAntiRevokePatch(NSError **error);
