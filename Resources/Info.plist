@@ -27,7 +27,7 @@
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSHumanReadableCopyright</key>
-    <string>Copyright © 2026 WCRefine. MIT License.</string>
+    <string>Copyright © 2026 WCRefine. MITNC-1.0 License.</string>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
 </dict>

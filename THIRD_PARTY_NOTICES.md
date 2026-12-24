@@ -34,8 +34,8 @@ The bundle is shipped inside the app resources and is not fetched at runtime.
 
 ## Python helper
 
-`Tools/macho_inject.py` is project code and is covered by the repository MIT
-license. It uses only the Python standard library.
+`Tools/macho_inject.py` is project code and is covered by the repository
+MITNC-1.0 license. It uses only the Python standard library.
 
 ## No plugin dependency
 

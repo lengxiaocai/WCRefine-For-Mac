@@ -2,7 +2,7 @@
 
 **Mac 微信优化增强工具** · 复制一份微信载入本地动态库，原版 App 不被改写
 
-[![macOS 12+](https://img.shields.io/badge/macOS-12%2B-000000?style=flat-square&logo=apple&logoColor=white)](#环境要求) [![arm64 / x86_64](https://img.shields.io/badge/arch-arm64%20%7C%20x86__64-555555?style=flat-square)](#兼容版本) [![License MIT](https://img.shields.io/badge/license-MIT-07C160?style=flat-square)](LICENSE) [![GitHub stars](https://img.shields.io/github/stars/plumblossom26/WCRefine-For-Mac?style=flat-square&color=07C160)](https://github.com/plumblossom26/WCRefine-For-Mac/stargazers) [![Telegram](https://img.shields.io/badge/Telegram-@WCRefine-26A5E4?style=flat-square&logo=telegram&logoColor=white)](https://t.me/WCRefine)
+[![macOS 12+](https://img.shields.io/badge/macOS-12%2B-000000?style=flat-square&logo=apple&logoColor=white)](#环境要求) [![arm64 / x86_64](https://img.shields.io/badge/arch-arm64%20%7C%20x86__64-555555?style=flat-square)](#兼容版本) [![License MITNC-1.0](https://img.shields.io/badge/license-MITNC--1.0-07C160?style=flat-square)](LICENSE) [![GitHub stars](https://img.shields.io/github/stars/plumblossom26/WCRefine-For-Mac?style=flat-square&color=07C160)](https://github.com/plumblossom26/WCRefine-For-Mac/stargazers) [![Telegram](https://img.shields.io/badge/Telegram-@WCRefine-26A5E4?style=flat-square&logo=telegram&logoColor=white)](https://t.me/WCRefine)
 
 ![WCRefine for Mac 功能示意](Resources/WCRefine-hero.png)
 
@@ -190,6 +190,6 @@ tccutil reset ScreenCapture com.tencent.xinWeChat
 
 ## 许可与边界
 
-项目自有源码以 [`LICENSE`](LICENSE)（MIT）发布。第三方组件和商标边界见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
+项目自有源码以 [`LICENSE`](LICENSE)（MITNC-1.0）发布。第三方组件和商标边界见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
 
 本项目修改的是用户本机微信副本，可能违反微信服务条款或影响账号安全。请在遵守当地法律和软件许可的前提下使用；作者不对账号限制、数据损坏或服务中断承担责任。
