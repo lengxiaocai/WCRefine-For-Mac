@@ -64,36 +64,71 @@ const avatar = (name, id) =>
 const faces = new Map(),
   loadingFaces = new Map(),
   faceObservers = new WeakMap();
+async function requestFace(id) {
+  const r = await api("avatar", { id });
+  if (r.blob) return [URL.createObjectURL(r.blob)];
+  if (!r.tiles) return [];
+  const photos = [];
+  // Leave browser connections available for live events and the active chat.
+  for (let start = 0; start < r.tiles; start += 3) {
+    const batch = Array.from({ length: Math.min(3, r.tiles - start) }, (_, i) =>
+      api("avatar", { id, tile: start + i }).catch(() => null),
+    );
+    for (const part of await Promise.all(batch)) if (part?.blob) photos.push(URL.createObjectURL(part.blob));
+  }
+  return photos;
+}
+function forgetFace(id) {
+  const entry = faces.get(id);
+  if (entry) entry.urls.forEach((url) => URL.revokeObjectURL(url));
+  faces.delete(id);
+}
 async function loadFace(el) {
   const id = el.dataset.avatar;
   if (!id || !el.isConnected) return;
+  if (faces.has(id) && faces.get(id).expires <= Date.now()) forgetFace(id);
   if (!faces.has(id)) {
     if (!loadingFaces.has(id)) {
-      const promise = api("avatar", { id })
-        .then((r) => {
-          const url = r.blob ? URL.createObjectURL(r.blob) : "";
-          faces.set(id, url);
-          if (faces.size > 300) {
-            const oldest = faces.keys().next().value;
-            if (faces.get(oldest)) URL.revokeObjectURL(faces.get(oldest));
-            faces.delete(oldest);
-          }
-          return url;
+      const promise = requestFace(id)
+        .then((urls) => {
+          const ttl = urls.length === 1 ? 1800000 : urls.length ? 600000 : 30000;
+          faces.set(id, { urls, expires: Date.now() + ttl });
+          if (faces.size > 300) forgetFace(faces.keys().next().value);
         })
-        .catch(() => "")
+        .catch(() => {})
         .finally(() => loadingFaces.delete(id));
       loadingFaces.set(id, promise);
     }
     await loadingFaces.get(id);
   }
-  if (el.isConnected && faces.get(id)) {
-    const img = new Image();
-    img.alt = "";
-    img.src = faces.get(id);
-    img.onload = () => {
-      if (el.isConnected) el.replaceChildren(img);
-    };
+  const urls = faces.get(id)?.urls;
+  if (!el.isConnected || !urls?.length) return;
+  const pictures = await Promise.all(
+    urls.map(async (url) => {
+      const img = new Image();
+      img.alt = "";
+      img.src = url;
+      try {
+        await img.decode();
+        return img;
+      } catch {
+        return null;
+      }
+    }),
+  );
+  const ready = pictures.filter(Boolean);
+  if (!el.isConnected || !ready.length) return;
+  if (ready.length === 1) {
+    el.replaceChildren(ready[0]);
+    return;
   }
+  const grid = document.createElement("span");
+  grid.className = "face-grid " + (ready.length <= 4 ? "two" : "three");
+  grid.setAttribute("role", "img");
+  grid.setAttribute("aria-label", "群成员组合头像");
+  grid.title = "由本群成员头像组合";
+  grid.append(...ready);
+  el.replaceChildren(grid);
 }
 function watchAvatars(root) {
   if (!root) return;
@@ -112,7 +147,7 @@ function watchAvatars(root) {
   );
   faceObservers.set(root, obs);
   root.querySelectorAll("[data-avatar]").forEach((el) => {
-    if (faces.has(el.dataset.avatar)) loadFace(el);
+    if (faces.get(el.dataset.avatar)?.expires > Date.now()) loadFace(el);
     else obs.observe(el);
   });
 }
@@ -565,7 +600,7 @@ async function reload(force = false) {
   try {
     const before = data;
     if (force) {
-      for (const [id, url] of faces) if (!url) faces.delete(id);
+      for (const [id, entry] of faces) if (!entry.urls.length || entry.urls.length > 1) forgetFace(id);
     }
     data = await api("overview", { refresh: force });
     if (!sid) sid = data.sessions[0]?.id || "";

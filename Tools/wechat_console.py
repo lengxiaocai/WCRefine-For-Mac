@@ -73,6 +73,7 @@ class Console:
         self.resolvers = OrderedDict()
         self.names, self.recent = {}, {}
         self.avatars = {}
+        self.group_tiles = {}
         self.visible = set()
         self.avatar_slots = threading.BoundedSemaphore(4)
         self.refresh_at = 0
@@ -110,7 +111,24 @@ class Console:
                         names[u]=r or n or a or u
                         if small or big:
                             avatars[u]=small or big
-                self.names,self.avatars=names,avatars
+                # Some rooms have no standalone URL. Keep only a bounded set of
+                # actual members, in a stable order, for the browser's group grid.
+                tiles = {}
+                if "id" in cols and {"room_id","member_id"} <= history._table_columns(db,"chatroom_member"):
+                    for room,member in db.execute("""
+                        SELECT g.username,m.username FROM chatroom_member AS membership
+                        JOIN contact AS g ON g.id=membership.room_id
+                        JOIN contact AS m ON m.id=membership.member_id
+                        WHERE g.username LIKE '%@chatroom'
+                        ORDER BY membership.room_id,membership.member_id
+                    """):
+                        url = avatars.get(member)
+                        if not url or member.endswith("@chatroom"):
+                            continue
+                        group = tiles.setdefault(room, [])
+                        if len(group)<9 and url not in group:
+                            group.append(url)
+                self.names,self.avatars,self.group_tiles=names,avatars,tiles
             latest = {}
             for path in history._message_db_paths(self.root):
                 with history._open_db(path, self.root, keys) as db:
@@ -320,12 +338,23 @@ class Console:
     def handle(self, action, request):
         if action == "avatar":
             uid=clean(request,"id",256,True)
-            url=self.avatars.get(uid)
-            if url and uid in self.visible:
+            if uid not in self.visible:
+                return {"missing":True}
+            group=self.group_tiles.get(uid,())
+            tile=request.get("tile")
+            if tile is not None:
+                if type(tile) is not int or not 0<=tile<len(group):
+                    return {"missing":True}
+                url=group[tile]
+            else:
+                url=self.avatars.get(uid)
+            if url:
                 with self.avatar_slots:
                     result=cards.official_image(url,cards.AVATAR_HOSTS,512*1024)
                 if result:
                     return result
+            if group and tile is None:
+                return {"tiles":len(group)}
             return {"missing":True}
         if action == "changes":
             return self.wait_for_change(clean(request,"cursor",256,True))

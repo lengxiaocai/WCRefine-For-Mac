@@ -7,6 +7,7 @@ import sqlite3
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 import urllib.request
 import urllib.error
 
@@ -161,6 +162,35 @@ class ConsoleTests(unittest.TestCase):
         self.assertNotEqual(old,latest)
         self.model.handle("report",dict(session=ROOM,content="保存记录"))
         self.assertTrue(self.model.wait_for_change(latest,0.02)["changed"])
+
+    def group_fixture(self):
+        with console.connect(self.args.wechat_account/"contact/contact.db",True) as contact:
+            contact.executescript("""
+                ALTER TABLE contact ADD COLUMN id INTEGER;
+                UPDATE contact SET id=rowid;
+                ALTER TABLE contact ADD COLUMN small_head_url TEXT;
+                CREATE TABLE chatroom_member(room_id INTEGER, member_id INTEGER);
+            """)
+            for i in range(10):
+                contact.execute("INSERT INTO contact(username,id,small_head_url) VALUES(?,?,?)",
+                                ("member%d"%i,10+i,"https://wx.qlogo.cn/p/%d"%i))
+                contact.execute("INSERT INTO chatroom_member VALUES(1,?)",(10+i,))
+        self.model.overview(True)
+
+    def test_group_grid_is_scoped_and_official_avatar_wins(self):
+        self.group_fixture()
+        def avatar(**kwargs):
+            return self.model.handle("avatar",dict(id=ROOM,**kwargs))
+        self.assertEqual(avatar(),{"tiles":9})
+        self.assertEqual(avatar(tile=9),{"missing":True})
+        self.assertEqual(avatar(tile=-1),{"missing":True})
+        self.assertEqual(self.model.handle("avatar",dict(id="member0")),{"missing":True})
+        with mock.patch.object(console.cards,"official_image",return_value={"payload":b"img"}) as fetch:
+            self.assertIn("payload",avatar(tile=0))
+            self.assertEqual(fetch.call_args.args[0],"https://wx.qlogo.cn/p/0")
+            self.model.avatars[ROOM]="https://wx.qlogo.cn/group"
+            self.assertIn("payload",avatar())
+            self.assertEqual(fetch.call_args.args[0],"https://wx.qlogo.cn/group")
 
     def test_ledger(self):
         task=dict(session=ROOM,title="核对报表",category="需求",status="待处理",source="message_0.db#1")

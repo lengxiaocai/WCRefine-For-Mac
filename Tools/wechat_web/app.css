@@ -993,3 +993,25 @@ blockquote:has(.quoted-photo) {
 .quoted-photo img {
   object-position: left center;
 }
+.face-grid {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-content: center;
+  gap: 1px;
+  padding: 2px;
+  background: #e0e5e3;
+}
+.avatar:has(.face-grid) {
+  border-radius: 8px;
+}
+.face-grid.two img {
+  width: calc((100% - 1px) / 2);
+  height: calc((100% - 1px) / 2);
+}
+.face-grid.three img {
+  width: calc((100% - 2px) / 3);
+  height: calc((100% - 2px) / 3);
+}
