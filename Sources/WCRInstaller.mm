@@ -321,7 +321,7 @@ BOOL WCRInstallEnhancedCopyWithOptions(NSURL *sourceApp,
         // XPlayer 的 vk_swiftshader_icd.json 用扩展属性承载签名元数据。
         // 关闭扩展属性复制会让视频组件和朋友圈辅助进程签名校验失败。
         if (!WCRRunProcess(@"/usr/bin/ditto",
-                           @[@"--noclone",
+                           @[
                              @"--nopersistRootless",
                              @"--nohfsCompression",
                              sourceApp.path,
