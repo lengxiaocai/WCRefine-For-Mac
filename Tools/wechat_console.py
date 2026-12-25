@@ -1,5 +1,6 @@
 """Loopback-only console. No model, remote resources, or WeChat send capability."""
 import contextlib
+from collections import OrderedDict
 import datetime as dt
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -15,6 +16,7 @@ import time
 
 import wechat_events as events
 import wechat_history as history
+import wechat_image as images
 from wechat_sqlcipher import load_keys
 
 WEB = Path(__file__).with_name("wechat_web")
@@ -64,6 +66,9 @@ class Console:
         self.store = args.store.absolute()
         self.data = self.store.with_name("console.sqlite")
         self.lock = threading.Lock()
+        self.image_lock = threading.Lock()
+        self.image_refs = OrderedDict()
+        self.resolvers = OrderedDict()
         self.names, self.recent = {}, {}
         self.refresh_at = 0
         self.warning = ""
@@ -147,9 +152,12 @@ class Console:
                     continue
                 names = history._load_name2id(db)
                 hits = 0
-                for i,t,k,s,c,z in db.execute(
+                packed = ("packed_info_data" if "packed_info_data" in history._table_columns(db,table)
+                          else "NULL")
+                for i,t,k,s,c,z,attachment in db.execute(
                     'SELECT local_id,create_time,local_type,real_sender_id,message_content,'
-                    'WCDB_CT_message_content FROM "%s" WHERE create_time>=? ORDER BY create_time DESC,local_id DESC' % table,
+                    'WCDB_CT_message_content,CASE WHEN (local_type&4294967295)=3 THEN %s END FROM "%s" '
+                    'WHERE create_time>=? ORDER BY create_time DESC,local_id DESC' % (packed,table),
                     (cutoff,)):
                     sender = names.get(s,"")
                     text = body(c,z,session,sender,k)
@@ -158,11 +166,48 @@ class Console:
                         continue
                     rows.append(dict(ref=path.name+"#"+str(i), time=t, sender=sender, who=who,
                                      mine=sender==self.account, text=text, kind=k & 0xffffffff))
+                    if rows[-1]["kind"] == 3:
+                        digest = images.extract_md5_from_packed_info(attachment)
+                        if not digest:
+                            try:
+                                xml = history._decompress_content(c,z)
+                                match = re.search(r'\bmd5=["\x27]([0-9a-fA-F]{32})["\x27]',xml)
+                                digest = match[1].lower() if match else None
+                            except ValueError:
+                                digest = None
+                        if digest:
+                            with self.lock:
+                                key = (session,rows[-1]["ref"])
+                                self.image_refs[key] = digest
+                                self.image_refs.move_to_end(key)
+                                if len(self.image_refs) > 12000:
+                                    self.image_refs.popitem(last=False)
                     hits += 1
                     if hits > limit:
                         break
         rows.sort(key=lambda x:x["time"], reverse=True)
         return dict(rows=rows[:limit][::-1], more=len(rows)>limit)
+
+    def picture(self, session, ref, thumb):
+        # Only accept references from previously returned messages, never browser paths.
+        with self.lock:
+            digest = self.image_refs.get((session,ref))
+        if not digest:
+            return {"error":"图片索引不可用，请刷新会话"}
+        with self.image_lock:
+            if session not in self.resolvers:
+                self.resolvers[session] = images.ImageResolver(self.root,session,self.store.parent)
+                if len(self.resolvers) > 8:
+                    self.resolvers.popitem(last=False)
+            resolver = self.resolvers[session]
+            result = resolver.resolve(content_text=digest, in_memory=True, thumbnail=thumb, session_only=True)
+        if "image_bytes" in result:
+            return result
+        if not result.get("image_dat_paths"):
+            return {"error":"本机没有图片，请在微信打开后重试"}
+        if "wxgf" in result.get("image_error",""):
+            return {"error":"本机仅有微信专用格式"}
+        return {"error":"图片暂时无法读取，请重试"}
 
     def process_rules(self):
         with connect(self.data) as db:
@@ -195,6 +240,8 @@ class Console:
             if not s.execute("SELECT 1 FROM cursors WHERE session=?", (session,)).fetchone():
                 raise ValueError("未找到此会话")
             current = s.execute("SELECT coalesce(max(id),0) FROM events").fetchone()[0]
+        if action == "image":
+            return self.picture(session,clean(request,"ref",100,True),request.get("thumbnail") is True)
         if action == "messages":
             return self.messages(session,enum(request.get("days",0),(0,1,7,30)),
                                  clean(request,"query",128).casefold(),enum(request.get("limit",80),(80,300,1000,5000)))
@@ -240,15 +287,17 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def reply(self, status, content, mime="application/json"):
+    def reply(self, status, content, mime="application/json", thumbnail=False):
         data = content if isinstance(content,bytes) else json.dumps(content,ensure_ascii=False).encode()
         self.send_response(status)
-        self.send_header("Content-Type",mime+"; charset=utf-8")
+        self.send_header("Content-Type",mime if mime.startswith("image/") else mime+"; charset=utf-8")
+        if thumbnail:
+            self.send_header("X-Thumbnail","1")
         self.send_header("Content-Length",str(len(data)))
         self.send_header("Cache-Control","no-store")
         self.send_header("X-Content-Type-Options","nosniff")
         self.send_header("Referrer-Policy","no-referrer")
-        self.send_header("Content-Security-Policy","default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+        self.send_header("Content-Security-Policy","default-src 'self'; img-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
         self.end_headers()
         self.wfile.write(data)
 
@@ -274,6 +323,11 @@ class Handler(BaseHTTPRequestHandler):
             result = self.server.console.handle(self.path.removeprefix("/api/"), data)
         except (ValueError,TypeError,sqlite3.Error,OSError,KeyError):
             return self.reply(400,{"error":"操作失败，请检查输入内容、微信目录与账号权限"})
+        if self.path == "/api/image":
+            if "image_bytes" not in result:
+                return self.reply(404,result)
+            mime = {"jpg":"jpeg","tif":"tiff"}.get(result["image_format"],result["image_format"])
+            return self.reply(200,result["image_bytes"],"image/"+mime,result["thumbnail"])
         self.reply(200,result)
 
 

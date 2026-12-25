@@ -734,3 +734,65 @@ form .row > label {
     min-height: 36px;
   }
 }
+.photo {
+  width: min(200px, 44vw);
+  height: 158px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: 10px;
+  padding: 0;
+  background: #e9efeb;
+  color: #49625b;
+  white-space: normal;
+  font-size: 13px;
+  cursor: zoom-in;
+}
+.photo img {
+  max-height: 100%;
+  max-width: 100%;
+  object-fit: contain;
+  border-radius: 6px;
+}
+.hit .photo {
+  outline: 2px solid #e1a544;
+}
+#viewer[open] {
+  display: flex;
+  width: 100vw;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  background: #0b1418eb;
+  align-items: safe center;
+  justify-content: safe center;
+  overflow: auto;
+  border-radius: 0;
+  cursor: zoom-out;
+}
+#viewer img {
+  max-width: 96vw;
+  max-height: 85dvh;
+  object-fit: contain;
+  cursor: zoom-in;
+}
+#viewer img.zoom {
+  max-width: none;
+  max-height: none;
+  flex-shrink: 0;
+  cursor: zoom-out;
+}
+#viewer span {
+  position: fixed;
+  bottom: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  text-align: center;
+  border-radius: 10px;
+  color: #fff;
+  background: #000b;
+  padding: 8px 14px;
+  min-width: min(80vw, 360px);
+  font-size: 13px;
+}

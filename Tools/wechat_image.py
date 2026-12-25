@@ -387,7 +387,7 @@ def extract_md5_from_packed_info(blob):
     return matches[0] if matches else None
 
 
-def find_image_dat_files(account_path, username, md5):
+def find_image_dat_files(account_path, username, md5, *, session_only=False):
     """按发送者目录优先、全局兜底的顺序返回物理 .dat 路径列表。"""
     md5 = (md5 or "").lower()
     if not _MD5_RE.fullmatch(md5):
@@ -400,7 +400,8 @@ def find_image_dat_files(account_path, username, md5):
     patterns = []
     if username and username != "@chatroom":
         patterns.append(str(attach_dir / owner_hash / "*" / "Img" / (md5 + "*.dat")))
-    patterns.append(str(attach_dir / "*" / "*" / "Img" / (md5 + "*.dat")))
+    if not session_only:
+        patterns.append(str(attach_dir / "*" / "*" / "Img" / (md5 + "*.dat")))
     found = []
     seen = set()
     for pattern in patterns:
@@ -481,7 +482,8 @@ class ImageResolver:
             raise
         return str(output_path)
 
-    def resolve(self, local_id=None, packed_info_data=None, content_text=None):
+    def resolve(self, local_id=None, packed_info_data=None, content_text=None, *,
+                in_memory=False, thumbnail=False, session_only=False):
         md5 = (
             extract_md5_from_packed_info(packed_info_data)
             or extract_md5_from_packed_info(content_text)
@@ -492,8 +494,14 @@ class ImageResolver:
                 "image_error": "无法从图片消息解析文件 MD5",
             }
         dat_paths = find_image_dat_files(
-            self.db_storage, self.target_username, md5
+            self.db_storage, self.target_username, md5, session_only=session_only
         )
+        if session_only:
+            directory = self.account_root.resolve() / "msg" / "attach" / hashlib.md5(
+                self.target_username.encode("utf-8")).hexdigest()
+            dat_paths = [p for p in dat_paths if directory in Path(p).resolve().parents]
+        if thumbnail:
+            dat_paths.sort(key=lambda name: not name.endswith("_t.dat"))
         base = {
             "kind": "image",
             "image_md5": md5,
@@ -526,6 +534,9 @@ class ImageResolver:
             if fmt not in _STANDARD_FORMATS:
                 last_error = "解密结果不是可识别的图片格式：%s" % fmt
                 continue
+            if in_memory:
+                return {"image_bytes": payload, "image_format": fmt,
+                        "thumbnail": dat_path.endswith("_t.dat")}
             try:
                 output_path = self._write_output(md5, fmt, payload)
             except OSError as exc:

@@ -90,6 +90,8 @@ async function api(action, params = {}) {
     },
     body: JSON.stringify(params),
   });
+  if (action === "image" && r.ok)
+    return { blob: await r.blob(), thumbnail: r.headers.get("X-Thumbnail") === "1" };
   const result = await r.json();
   if (r.status === 403) {
     launchKey = null;
@@ -216,6 +218,102 @@ function chat() {
     "</div>";
   loadChat();
 }
+let imageObserver,
+  previewUrl,
+  pendingPreview = 0;
+const thumbCache = new Map();
+function clearImages() {
+  imageObserver?.disconnect();
+  for (const url of thumbCache.values()) URL.revokeObjectURL(url);
+  thumbCache.clear();
+}
+async function thumbnail(button, session) {
+  const ref = button.dataset.ref,
+    key = JSON.stringify([session, ref]);
+  button.disabled = true;
+  button.textContent = "加载图片…";
+  try {
+    let url = thumbCache.get(key);
+    if (!url) {
+      const result = await api("image", { session, ref, thumbnail: true });
+      if (!button.isConnected || session !== sid) return;
+      url = URL.createObjectURL(result.blob);
+      thumbCache.set(key, url);
+      if (thumbCache.size > 60) {
+        const oldest = thumbCache.keys().next().value;
+        URL.revokeObjectURL(thumbCache.get(oldest));
+        thumbCache.delete(oldest);
+      }
+    }
+    const img = new Image();
+    img.alt = "微信图片，点击查看大图";
+    img.src = url;
+    await img.decode();
+    button.replaceChildren(img);
+    button.dataset.do = "preview";
+    button.title = "查看大图";
+  } catch (e) {
+    button.textContent = (e.name === "EncodingError" ? "浏览器不支持该图片" : e.message) + " · 点击重试";
+    button.dataset.do = "retry";
+    button.title = "重新读取图片";
+  } finally {
+    button.disabled = false;
+  }
+}
+function observeImages(box) {
+  imageObserver?.disconnect();
+  const session = sid;
+  imageObserver = new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries)
+        if (entry.isIntersecting && entry.target.isConnected) {
+          imageObserver.unobserve(entry.target);
+          thumbnail(entry.target, session);
+        }
+    },
+    { root: box, rootMargin: "240px 0px" },
+  );
+  for (const el of box.querySelectorAll(".photo")) imageObserver.observe(el);
+}
+const viewer = $("#viewer");
+viewer.addEventListener("close", () => {
+  pendingPreview++;
+  if (previewUrl) URL.revokeObjectURL(previewUrl);
+  previewUrl = null;
+  viewer.replaceChildren();
+});
+viewer.addEventListener("click", (e) => {
+  if (e.target.tagName === "IMG") e.target.classList.toggle("zoom");
+  else viewer.close();
+});
+async function preview(button) {
+  const revision = ++pendingPreview;
+  const label = document.createElement("span");
+  label.textContent = "正在读取大图…";
+  const img = button.querySelector("img").cloneNode();
+  viewer.replaceChildren(img, label);
+  viewer.showModal();
+  try {
+    const result = await api("image", { session: sid, ref: button.dataset.ref, thumbnail: false });
+    if (!viewer.open || pendingPreview !== revision) return;
+    previewUrl = URL.createObjectURL(result.blob);
+    const full = new Image();
+    full.src = previewUrl;
+    full.alt = "微信图片";
+    await full.decode();
+    if (!viewer.open || pendingPreview !== revision) return;
+    img.replaceWith(full);
+    label.textContent =
+      (result.thumbnail ? "仅有缩略图" : "本地图片") +
+      " · " +
+      full.naturalWidth +
+      " × " +
+      full.naturalHeight +
+      " · 点图缩放，点击空白关闭";
+  } catch (e) {
+    label.textContent = "大图不可用，当前为缩略图 · 点击空白关闭";
+  }
+}
 async function loadChat(keep = false) {
   const v = ++version,
     box = $("#messages");
@@ -251,9 +349,11 @@ async function loadChat(keep = false) {
             esc(m.who) +
             "<time>" +
             stamp(m.time).slice(11) +
-            '</time></div><div class="bubble">' +
-            esc(m.text) +
-            "</div></div>" +
+            "</time></div>" +
+            (m.kind === 3
+              ? btn("retry", "正在加载…", "", 'class="photo" data-ref="' + esc(m.ref) + '"')
+              : '<div class="bubble">' + esc(m.text) + "</div>") +
+            "</div>" +
             btn(
               "from",
               "",
@@ -264,6 +364,7 @@ async function loadChat(keep = false) {
           );
         })
         .join("") || '<div class="empty">没有匹配的聊天记录</div>');
+    observeImages(box);
     const hit = $(".hit");
     if (focusRef) {
       if (hit) hit.scrollIntoView({ block: "center" });
@@ -376,6 +477,7 @@ function show(next) {
   } else workspace();
 }
 function openChat(id, ref = "") {
+  if (sid !== id) clearImages();
   sid = id;
   query = "";
   day = 0;
@@ -647,6 +749,10 @@ async function act(b) {
         (t) => t.id === +id,
       );
   switch (b.dataset.do) {
+    case "preview":
+      return preview(b);
+    case "retry":
+      return thumbnail(b, sid);
     case "nav":
       show(id);
       if (id === "chat") $("main").classList.remove("detail");
@@ -729,5 +835,5 @@ document.addEventListener("keydown", (e) => {
 $("#refresh").onclick = () => reload(true);
 reload();
 setInterval(() => {
-  if (data && !document.hidden && !$("#modal").open) reload();
+  if (data && !document.hidden && !$("#modal").open && !viewer.open) reload();
 }, 12000);

@@ -1,4 +1,5 @@
 """Synthetic console tests, without real contacts or external services."""
+import base64
 import json
 from pathlib import Path
 import re
@@ -89,6 +90,37 @@ class ConsoleTests(unittest.TestCase):
         self.assertEqual(self.model.overview()["drafts"][0]["status"],"已处理")
         self.assertEqual(len(self.model.handle("messages",dict(session=ROOM,query="打印"))["rows"]),2)
         self.assertEqual(self.model.handle("messages",dict(session=PEER,query="打印"))["rows"],[])
+
+    def picture_fixture(self):
+        image = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+        digest = "a"*32
+        table = events.table_for(ROOM)
+        folder = self.args.wechat_account.parent/"msg/attach"/table[4:]/"2026-12/Img"
+        folder.mkdir(parents=True)
+        (folder/(digest+"_t.dat")).write_bytes(bytes(b ^ 0x5A for b in image))
+        self.con.execute("ALTER TABLE %s ADD COLUMN packed_info_data BLOB" % table)
+        self.con.execute("INSERT INTO %s VALUES(NULL,2,unixepoch(),3,'',NULL,?)" % table,
+                         (digest.encode(),))
+        return image
+
+    def test_image_from_session_only(self):
+        image = self.picture_fixture()
+        ref=self.model.handle("messages",dict(session=ROOM))["rows"][-1]["ref"]
+        for session, expected in ((ROOM,200),(PEER,404)):
+            req=urllib.request.Request(self.url+"/api/image",
+                data=json.dumps(dict(session=session,ref=ref,thumbnail=True)).encode(),
+                headers={"Origin":self.url,"Authorization":"Bearer "+self.token})
+            try:
+                with urllib.request.urlopen(req) as res:
+                    self.assertEqual(res.status,expected)
+                    self.assertEqual(res.headers["Content-Type"],"image/png")
+                    self.assertEqual(res.headers["Cache-Control"],"no-store")
+                    self.assertEqual(res.headers["X-Thumbnail"],"1")
+                    self.assertEqual(res.read(),image)
+            except urllib.error.HTTPError as exc:
+                self.assertEqual(exc.code,expected)
+                exc.close()
+        self.assertFalse(list(self.root.rglob("*.png")))
 
     def test_ledger(self):
         task=dict(session=ROOM,title="核对报表",category="需求",status="待处理",source="message_0.db#1")
