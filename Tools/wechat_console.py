@@ -26,7 +26,7 @@ WEB = Path(__file__).with_name("wechat_web")
 TASK_STATES = ("待处理", "进行中", "已完成", "已归档")
 TYPES = ("跟进", "需求", "故障", "回访", "其他")
 DRAFT_STATES = ("待审核", "已处理", "已忽略")
-ImageRef = namedtuple("ImageRef", "digests created local_id")
+ImageRef = namedtuple("ImageRef", "digests server_id")
 
 
 def clean(data, key, length=500, required=False):
@@ -338,7 +338,7 @@ class Console:
         result.sort(key=lambda r: (r["prefs"].get("pinned",0), r["time"], r["seq"]), reverse=True)
         return dict(cursor=cursor,state=state, sessions=result, tasks=tasks, drafts=drafts, reports=reports)
 
-    def register_image(self,session,ref,attachment,content,compression,created,local_id):
+    def register_image(self,session,ref,attachment,content,compression,server_id):
         # The packed attachment may only identify a thumbnail. Keep the
         # message's own image digest too, scoped to this session and reference.
         packed = images.extract_md5_from_packed_info(attachment)
@@ -355,7 +355,7 @@ class Console:
             return False
         with self.lock:
             key=(session,ref)
-            self.image_refs[key]=ImageRef(digests,created,local_id)
+            self.image_refs[key]=ImageRef(digests,server_id)
             self.image_refs.move_to_end(key)
             if len(self.image_refs)>12000:
                 self.image_refs.popitem(last=False)
@@ -372,16 +372,16 @@ class Console:
         ids=list(pending)
         for start in range(0,len(ids),400):
             chunk=ids[start:start+400]
-            sql=('SELECT server_id,local_id,%s,message_content,WCDB_CT_message_content,(local_type & 4294967295),create_time '
+            sql=('SELECT server_id,local_id,%s,message_content,WCDB_CT_message_content,(local_type & 4294967295) '
                  'FROM "%s" WHERE (local_type & 4294967295) IN (3,43,62) AND server_id IN (%s)'
                  % (packed,table,",".join("?" for _ in chunk)))
-            for server_id,local_id,attachment,c,z,kind,created in db.execute(sql,chunk):
+            for server_id,local_id,attachment,c,z,kind in db.execute(sql,chunk):
                 ref=shard+"#"+str(local_id)
                 quotes=pending.get(str(server_id),{}).get(kind,[])
                 if not quotes:
                     continue
                 if kind==3:
-                    if not self.register_image(session,ref,attachment,c,z,created,local_id):
+                    if not self.register_image(session,ref,attachment,c,z,server_id):
                         continue
                     fields={"imageRef":ref,"text":"图片"}
                 else:
@@ -410,12 +410,13 @@ class Console:
                     continue
                 names = history._load_name2id(db)
                 hits = 0
-                packed = ("packed_info_data" if "packed_info_data" in history._table_columns(db,table)
-                          else "NULL")
-                for i,t,k,s,c,z,attachment in db.execute(
+                columns = history._table_columns(db,table)
+                packed = "packed_info_data" if "packed_info_data" in columns else "NULL"
+                server = "server_id" if "server_id" in columns else "NULL"
+                for i,t,k,s,c,z,attachment,server_id in db.execute(
                     'SELECT local_id,create_time,local_type,real_sender_id,message_content,'
-                    'WCDB_CT_message_content,CASE WHEN (local_type&4294967295) IN (3,43,62) THEN %s END FROM "%s" '
-                    'WHERE create_time>=? ORDER BY create_time DESC,local_id DESC' % (packed,table),
+                    'WCDB_CT_message_content,CASE WHEN (local_type&4294967295) IN (3,43,62) THEN %s END,%s FROM "%s" '
+                    'WHERE create_time>=? ORDER BY create_time DESC,local_id DESC' % (packed,server,table),
                     (cutoff,)):
                     sender = names.get(s,"")
                     base,sub = history._split_msg_type(k)
@@ -445,7 +446,7 @@ class Console:
                         else:
                             self.attachments.remember(session,rows[-1]["ref"],private)
                     if base==3:
-                        self.register_image(session,rows[-1]["ref"],attachment,c,z,t,i)
+                        self.register_image(session,rows[-1]["ref"],attachment,c,z,server_id)
                     hits += 1
                     if hits > limit:
                         break
@@ -476,7 +477,7 @@ class Console:
             self.image_requests.move_to_end(key)
             if len(self.image_requests) > 256:
                 self.image_requests.popitem(last=False)
-        result = self.bridge.submit("loadimage", session, created=record.created, local_id=record.local_id)
+        result = self.bridge.submit("loadimage", session, server_id=record.server_id)
         with self.lock:
             if self.image_refs.get(key) == record:
                 if result.get("submitted") or result.get("unknown"):

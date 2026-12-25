@@ -2065,17 +2065,18 @@ bool WCRConsoleDeleteChat(NSString *session) {
 
 #if defined(__arm64__)
 namespace {
-// 270692 arm64. The preview window looks up a single message by session,
-// creation time and local ID. The optional result owns a 0x330-byte MessageData.
-constexpr uintptr_t kImageService = 0x86b5ba0, kFindImage = 0x37ed048, kSubscribeImage = 0x4b6688;
+// 270692 arm64. Use the quoted-message lookup by session and server ID
+// (0x88b754, 0x88b7a4). The optional result owns a 0x330-byte MessageData.
+constexpr uintptr_t kImageService = 0x86b5ba0, kFindImage = 0x37ecd78, kSubscribeImage = 0x4b6688;
 constexpr uintptr_t kCopyImage = 0x4268ab0, kDestroyImage = 0x4269f08;
 constexpr uintptr_t kImagePath = 0x426b04c, kRequestImage = 0x37ef184;
 constexpr NativeCheck kImageChecks[] = {
-    {0x4b6030, {0xf9402e69, 0xb9407522, 0xb940a923}},
-    {0x4b603c, {0xd10183a8, 0x91016121, 0x94ccdc01}},
-    {0x4b612c, {0xd10303a3, 0x910003e4, 0x94000155}},
+    {0x88b79c, {0x91016281, 0xaa1503e2, 0x94bd8575}},
+    {0xc23b6c, {0x910a43e8, 0x91004281, 0x94af2481}},
+    {0xc23c34, {0x9106c3e3, 0xd102c3a4, 0x97e24a93}},
     {0x4b8b68, {0x394cc028, 0x340001e8, 0xf9400413}},
-    {kFindImage, {0xd10243ff, 0xa90657f6, 0xa9074ff4}},
+    {0x42048f8, {0xa94e2688, 0xf9004a68, 0xf9005269}},
+    {kFindImage, {0xd10203ff, 0xa90557f6, 0xa9064ff4}},
     {kSubscribeImage, {0xd10303ff, 0xa9085ff8, 0xa90957f6}},
     {kCopyImage, {0xa9be4ff4, 0xa9017bfd, 0x910043fd}},
     {kDestroyImage, {0xa9be4ff4, 0xa9017bfd, 0x910043fd}},
@@ -2109,22 +2110,22 @@ static_assert(sizeof(ImageRequest) == 0x50 && offsetof(ImageRequest, mode) == 0x
               offsetof(ImageRequest, path) == 0x20);
 
 uint8_t RequestImage(const std::shared_ptr<void> &service, const std::shared_ptr<ImageMessage> &message) {
-    if (!message || !WCRConsoleImagesReady() || CurrentService(kImageService) != service) return 0;
+    if (!message || !WCRConsoleImagesReady() || CurrentService(kImageService) != service) return 41;
     uintptr_t slide = ActiveSlide();
     static auto cast = reinterpret_cast<DynamicCastFn>(dlsym(RTLD_DEFAULT, "__dynamic_cast"));
     void *object = nullptr;
-    if (!cast || !ReadValue(message->bytes + 0x218, object) || !object) return 0;
+    if (!cast || !ReadValue(message->bytes + 0x218, object) || !object) return 42;
     auto image = static_cast<uint8_t *>(cast(object, reinterpret_cast<void *>(slide + 0x8982bd0),
                                            reinterpret_cast<void *>(slide + 0x8983fc0), 0));
     uint32_t hd = 0;
-    if (!image || !ReadValue(image + 0x1f8, hd)) return 0;
+    if (!image || !ReadValue(image + 0x1f8, hd)) return 43;
     // WeChat only offers resource 3 when the sender included an original.
     // Otherwise request its best available image (2), never a thumbnail (1).
     uint32_t resource = hd ? 3 : 2;
     using Path = std::string (*)(const void *, uint32_t);
     auto path = reinterpret_cast<Path>(slide + kImagePath)(message.get(), resource);
     NSString *file = StringValue(path);
-    if (![file hasSuffix:hd ? @"_h.dat" : @".dat"]) return 0;
+    if (![file hasSuffix:hd ? @"_h.dat" : @".dat"]) return 44;
     if ([NSFileManager.defaultManager fileExistsAtPath:file]) return WCRImageCached;
     auto request = std::make_shared<ImageRequest>();
     request->message = message;
@@ -2154,63 +2155,64 @@ bool WCRConsoleImagesReady() {
 #endif
 }
 
-bool WCRConsoleLoadImage(NSString *session, uint32_t created, uint32_t localID,
+bool WCRConsoleLoadImage(NSString *session, uint64_t serverID,
                          bool (^current)(void), void (^finish)(uint8_t)) {
 #if defined(__arm64__)
-    if (!session.length || !created || !localID || !WCRConsoleImagesReady()) return false;
+    if (!session.length || !serverID || !WCRConsoleImagesReady()) return false;
     auto service = CurrentService(kImageService);
     if (!service) return false;
     const std::string target = session.UTF8String;
     const auto slide = ActiveSlide();
-    using Find = NativeTask (*)(void *, const std::string &, uint64_t, uint32_t);
-    auto task = reinterpret_cast<Find>(slide + kFindImage)(service.get(), target, created, localID);
+    using Find = NativeTask (*)(void *, const std::string &, uint64_t);
+    auto task = reinterpret_cast<Find>(slide + kFindImage)(service.get(), target, serverID);
     if (!task.callable) return false;
 
     // Keep the subscription alive through the lookup, never keep the borrowed
     // result. Serialize timeout and completion on the main queue.
     auto subscription = std::make_shared<Subscription>();
     __block bool done = false;
-    auto deliver = ^(std::shared_ptr<ImageMessage> message) {
+    auto deliver = ^(std::shared_ptr<ImageMessage> message, uint8_t code) {
         if (done) return;
         done = true;
         *subscription = {};
-        uint8_t code = 0;
         @try {
             try { if (message && current()) code = RequestImage(service, message); }
             catch (...) {}
         } @catch (NSException *) {}
         finish(code);
     };
-    using Found = std::function<void(const void *)>;
-    Found found = [=](const void *result) {
+    struct alignas(8) LookupResult { uint8_t bytes[0x330]; uint8_t present; };
+    using Found = std::function<void(const LookupResult &)>;
+    Found found = [=](const LookupResult &result) {
         std::shared_ptr<ImageMessage> message;
+        uint8_t status = 45;
         try {
-            auto row = static_cast<const uint8_t *>(result);
+            auto row = result.bytes;
             uint8_t valid = 0;
             uintptr_t table = 0;
-            uint32_t type = 0, stamp = 0, id = 0;
+            uint32_t type = 0;
+            uint64_t id = 0;
             std::string peer;
-            if (row && ReadValue(row + 0x330, valid) && valid == 1 &&
-                ReadValue(row, table) && table == slide + 0x8988408 &&
-                ReadValue(row + 8, type) && type == 3 &&
-                ReadValue(row + 0x74, stamp) && stamp == created &&
-                ReadValue(row + 0xa8, id) && id == localID &&
-                ReadLibcppString(row + 0x58, 256, peer) && peer == target)
-                message = std::make_shared<ImageMessage>(row);
+            if (!ReadValue(&result.present, valid) || valid != 1) status = 46;
+            else if (!ReadValue(row, table) || table != slide + 0x8988408) status = 47;
+            else if (!ReadValue(row + 8, type) || type != 3) status = 48;
+            else if (!ReadValue(row + 0x90, id) || id != serverID) status = 50;
+            else if (!ReadLibcppString(row + 0x58, 256, peer) || peer != target) status = 51;
+            else message = std::make_shared<ImageMessage>(row);
         } catch (...) {}
-        dispatch_async(dispatch_get_main_queue(), ^{ deliver(message); });
+        dispatch_async(dispatch_get_main_queue(), ^{ deliver(message, status); });
     };
-    ErrorCallback failed = [deliver] { dispatch_async(dispatch_get_main_queue(), ^{ deliver({}); }); };
+    ErrorCallback failed = [deliver] { dispatch_async(dispatch_get_main_queue(), ^{ deliver({}, 52); }); };
     CompleteCallback complete = [] {};
     SourceLocation location{"WCRConsoleLoadImage", "WCRAutoReceive.mm", 1, 0, 0};
     using Subscribe = Subscription (*)(NativeTask *, Found *, ErrorCallback *, CompleteCallback *, SourceLocation *);
     *subscription = reinterpret_cast<Subscribe>(slide + kSubscribeImage)(&task, &found, &failed, &complete, &location);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-        deliver({});
+        deliver({}, 53);
     });
     return true;
 #else
-    (void)session; (void)created; (void)localID; (void)current; (void)finish;
+    (void)session; (void)serverID; (void)current; (void)finish;
     return false;
 #endif
 }

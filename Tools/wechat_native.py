@@ -107,14 +107,14 @@ class Bridge:
                 continue
         return matches[0] if len(matches) == 1 else (None, [])
 
-    def submit(self, action, session, text="", *, created=None, local_id=None):
+    def submit(self, action, session, text="", *, server_id=None):
         if action not in ACTIONS or not supported(session, self.account):
             return {"error": "当前会话不支持此操作"}
         command = dict(action=action, account=self.account, session=session)
         if action == "loadimage":
-            if not all(type(v) is int and 0 < v < 2**32 for v in (created, local_id)):
+            if type(server_id) is not int or not 0 < server_id < 2**63:
                 return {"error": "图片消息索引不可用"}
-            command.update(created=created, localID=local_id)
+            command["serverID"] = server_id
         else:
             command["text"] = text
         endpoint, actions = self.probe()
@@ -131,6 +131,14 @@ class Bridge:
                 return {"cached": True}
             if result in (8, 16):
                 return {"submitted": True, "original": result == 8}
+            if result == 46:
+                return {"error": "微信未找到原图片消息，请刷新会话"}
+            if result in (42, 43, 44):
+                return {"error": "微信无法读取这张图片的下载信息"}
+            if result in (47, 48, 50, 51):
+                return {"error": "微信返回的消息与当前图片不匹配，已停止下载"}
+            if result == 53:
+                return {"error": "微信查询图片超时，请稍后重试"}
             return {"error": "微信未能定位这张图片或提交下载"}
         if result != ACTIONS[action]:
             return {"error": "微信未接受操作，请检查登录账号和插件版本"}

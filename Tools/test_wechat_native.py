@@ -51,10 +51,10 @@ class BridgeTests(unittest.TestCase):
                     for i, expected in enumerate(({"submitted": True, "original": True},
                                                   {"submitted": True, "original": False}, {"cached": True}), 1):
                         self.assertEqual(bridge.submit("loadimage", "123@chatroom",
-                                                       created=1700000000, local_id=i), expected)
-                    for invalid in (0, -1, True, "1", 1.5, 2**32+1, None):
+                                                       server_id=7199254740993123456+i), expected)
+                    for invalid in (0, -1, True, "1", 1.5, 2**63+1, None):
                         self.assertEqual(native.exchange(endpoint, dict(action="loadimage", account="wxid_self",
-                            session="123@chatroom", created=1700000000, localID=invalid)), 0)
+                            session="123@chatroom", serverID=invalid)), 0)
                     with self.assertRaises(ConnectionError):
                         native.exchange((endpoint[0], os.urandom(32)), {"action":"send"})
                     self.assertTrue(bridge.submit("read", "123@chatroom")["submitted"])

@@ -5,12 +5,12 @@
 const WCRPatchProfile *WCRCurrentProcessProfile(NSError **) { return nullptr; }
 bool WCRConsoleSessionsReady() { return true; }
 bool WCRConsoleImagesReady() { return true; }
-bool WCRConsoleLoadImage(NSString *session, uint32_t created, uint32_t localID,
+bool WCRConsoleLoadImage(NSString *session, uint64_t serverID,
                          bool (^current)(void), void (^finish)(uint8_t)) {
-    if (![session isEqual:@"123@chatroom"] || created != 1700000000 || localID > 3) return false;
+    if (![session isEqual:@"123@chatroom"] || serverID < 7199254740993123457ULL || serverID > 7199254740993123459ULL) return false;
     dispatch_async(dispatch_get_main_queue(), ^{
         assert(current());
-        finish(localID == 1 ? WCRImageOriginal : localID == 2 ? WCRImageStandard : WCRImageCached);
+        finish(serverID == 7199254740993123457ULL ? WCRImageOriginal : serverID == 7199254740993123458ULL ? WCRImageStandard : WCRImageCached);
     });
     return true;
 }

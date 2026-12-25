@@ -41,7 +41,7 @@ bool PositiveID(NSNumber *value) {
     return [value isKindOfClass:NSNumber.class] &&
         CFGetTypeID((__bridge CFTypeRef)value) == CFNumberGetTypeID() &&
         !CFNumberIsFloatType((__bridge CFNumberRef)value) &&
-        value.longLongValue > 0 && value.unsignedLongLongValue <= UINT32_MAX;
+        value.longLongValue > 0;
 }
 
 uint8_t Perform(NSDictionary *request, NSString *owner, NSDate *deadline, void (^finish)(uint8_t)) {
@@ -59,9 +59,9 @@ uint8_t Perform(NSDictionary *request, NSString *owner, NSDate *deadline, void (
     if ([action isEqual:@"read"]) return WCRConsoleMarkRead(session) ? Read : 0;
     if ([action isEqual:@"deletechat"]) return WCRConsoleDeleteChat(session) ? Delete : 0;
     if ([action isEqual:@"loadimage"]) {
-        NSNumber *created = request[@"created"], *localID = request[@"localID"];
-        if (!PositiveID(created) || !PositiveID(localID)) return 0;
-        return WCRConsoleLoadImage(session, created.unsignedIntValue, localID.unsignedIntValue, ^{
+        NSNumber *serverID = request[@"serverID"];
+        if (!PositiveID(serverID)) return 0;
+        return WCRConsoleLoadImage(session, serverID.unsignedLongLongValue, ^{
             return deadline.timeIntervalSinceNow > 0 && [owner isEqual:OpenAccount()];
         }, finish) ? Pending : 0;
     }

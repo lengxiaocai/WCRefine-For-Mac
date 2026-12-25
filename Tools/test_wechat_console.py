@@ -329,9 +329,7 @@ class ConsoleTests(unittest.TestCase):
     def test_request_uses_quoted_source_and_deduplicates(self):
         self.quote_fixture()
         ref = self.model.messages(ROOM,0,"引用图片测试",1)["rows"][0]["card"]["quote"]["imageRef"]
-        local_id, created = self.con.execute("SELECT local_id,create_time FROM %s WHERE local_type=3"
-                                             % events.table_for(ROOM)).fetchone()
-        params = dict(session=ROOM, ref=ref, created=100, localID=100, path="/tmp/ignored")
+        params = dict(session=ROOM, ref=ref, serverID=100, path="/tmp/ignored")
         with mock.patch.object(self.model.bridge, "submit", return_value={"submitted": True}) as submit:
             for invalid in (dict(params,session=PEER), dict(params,ref="message_0.db#999")):
                 self.assertIn("error", self.model.handle("loadimage",invalid))
@@ -339,7 +337,7 @@ class ConsoleTests(unittest.TestCase):
             submit.assert_not_called()
             for _ in range(2):
                 self.assertTrue(self.model.handle("loadimage",params)["submitted"])
-            submit.assert_called_once_with("loadimage",ROOM,created=created,local_id=local_id)
+            submit.assert_called_once_with("loadimage",ROOM,server_id=7199254740993123456)
 
     def test_image_from_session_only(self):
         image = self.picture_fixture()
