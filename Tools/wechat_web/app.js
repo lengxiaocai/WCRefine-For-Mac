@@ -317,9 +317,15 @@ async function preview(button) {
   retry.type = "button";
   retry.textContent = "重新读取";
   retry.onclick = () => preview(button);
-  // A download can finish while the viewer is open. Only replace this preview,
-  // and never let a stale request reopen a closed dialog or change another photo.
-  let quality = 0;
+  const status = document.createTextNode("");
+  let quality = 0, requested = false, target = 4, waiting = false;
+  function showStatus(text, allowRetry = false) {
+    status.textContent = text ? " · " + text : "";
+    label.append(status);
+    if (allowRetry) label.append(retry);
+  }
+  // Only an explicit preview can start one download. Poll the local cache
+  // without resubmitting, and keep the best image if WeChat is offline.
   for (const delay of [0, 800, 1600, 3200, 5000, 8000, 12000]) {
     if (delay) await sleepUntilRetry(delay);
     if (!active()) return;
@@ -327,47 +333,67 @@ async function preview(button) {
     try {
       const result = await api("image", { session, ref, thumbnail: false });
       if (!active()) return;
-      const nextQuality = result.thumbnail ? (result.preview.startsWith("bubble") ? 2 : 1) : 3;
-      if (nextQuality <= quality) continue;
-      url = URL.createObjectURL(result.blob);
-      const full = new Image();
-      full.src = url;
-      full.alt = "微信图片";
-      await full.decode();
-      if (!active()) return;
-      viewer.style.setProperty("--aspect", full.naturalWidth / full.naturalHeight);
-      const current = viewer.querySelector("img");
-      if (current?.classList.contains("zoom")) full.className = "zoom";
-      if (current) current.replaceWith(full);
-      else viewer.prepend(full);
-      if (previewUrl) URL.revokeObjectURL(previewUrl);
-      quality = nextQuality;
-      previewUrl = url;
-      url = null;
-      label.textContent =
-        (quality === 3 ? "本地大图" : quality === 2 ? "缓存预览图" : "仅有缩略图") +
-        " · " +
-        full.naturalWidth +
-        " × " +
-        full.naturalHeight +
-        " · 点图缩放，点击空白关闭";
-      if (!result.thumbnail) return;
-      label.append(result.preview.endsWith("-unsupported") ? " · 大图格式暂无法解码" : " · 可在微信打开大图后重读", retry);
-      if (result.preview.endsWith("-unsupported")) return;
+      const nextQuality = result.thumbnail ? (result.preview.startsWith("bubble") ? 2 : 1)
+        : result.preview === "original" ? 4 : 3;
+      if (nextQuality > quality) {
+        url = URL.createObjectURL(result.blob);
+        const full = new Image();
+        full.src = url;
+        full.alt = "微信图片";
+        await full.decode();
+        if (!active()) return;
+        viewer.style.setProperty("--aspect", full.naturalWidth / full.naturalHeight);
+        const current = viewer.querySelector("img");
+        if (current?.classList.contains("zoom")) full.className = "zoom";
+        if (current) current.replaceWith(full);
+        else viewer.prepend(full);
+        if (previewUrl) URL.revokeObjectURL(previewUrl);
+        quality = nextQuality;
+        previewUrl = url;
+        url = null;
+        const kind = ["", "仅有缩略图", "缓存预览图", "普通大图", "原图"][quality];
+        label.textContent = kind + " · " + full.naturalWidth + " × " + full.naturalHeight +
+          " · 点图缩放，点击空白关闭";
+        if (quality >= target) return;
+        label.append(status);
+        if (requested && !waiting) label.append(retry);
+      }
     } catch (e) {
       if (!active()) return;
-      if (previewUrl) continue;
-      const thumb = button.querySelector("img");
-      if (!viewer.querySelector("img") && thumb) {
-        viewer.style.setProperty("--aspect", thumb.naturalWidth / thumb.naturalHeight);
-        viewer.prepend(thumb.cloneNode());
+      if (!quality && !requested) {
+        label.textContent = viewer.querySelector("img") ? "已放大缩略图" : e.message;
       }
-      label.textContent = viewer.querySelector("img") ? "大图尚未同步，已放大缩略图" : e.message;
-      label.append(retry);
     } finally {
       if (url) URL.revokeObjectURL(url);
     }
+    if (requested) continue;
+    requested = true;
+    if (!data || !canUse(find(session), "loadimage")) {
+      if (quality === 3) return;
+      showStatus("微信未连接或当前会话不支持下载，可在微信打开后重读", true);
+      continue;
+    }
+    showStatus("正在请求原图…");
+    try {
+      const result = await api("loadimage", { session, ref });
+      if (!active()) return;
+      if (result.cached) {
+        if (quality === 3) {
+          status.remove();
+          return;
+        }
+        showStatus("微信已有缓存，正在重新读取…");
+      } else {
+        target = result.original === false ? 3 : 4;
+        showStatus(target === 3 ? "正在下载普通大图…" : "正在下载原图…");
+      }
+      waiting = true;
+    } catch (e) {
+      if (!active()) return;
+      showStatus(e.message, true);
+    }
   }
+  if (active() && waiting) showStatus("暂未读到清晰图片，可能已过期或格式不支持", true);
 }
 async function markRead(snapshot) {
   const { id: session, seq, nativeUnread, cleared } = snapshot;
