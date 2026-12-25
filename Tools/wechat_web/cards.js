@@ -42,7 +42,14 @@ function renderMessage(m, i) {
       "<blockquote><b>" +
       esc(c.quote.who) +
       "</b>" +
-      esc(c.quote.text) +
+      (c.quote.imageRef
+        ? btn(
+            "retry",
+            "加载图片…",
+            "",
+            'class="photo quoted-photo" aria-label="查看引用图片" data-ref="' + esc(c.quote.imageRef) + '"',
+          )
+        : esc(c.quote.text)) +
       "</blockquote></div>"
     );
   }

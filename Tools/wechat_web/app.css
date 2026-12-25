@@ -976,3 +976,20 @@ blockquote b {
     display: none;
   }
 }
+
+blockquote:has(.quoted-photo) {
+  max-height: none;
+  overflow: visible;
+}
+.quoted-photo {
+  width: min(138px, 37vw);
+  height: 96px;
+  justify-content: flex-start;
+  text-align: left;
+  background: none;
+  border: 0;
+  font-size: 12px;
+}
+.quoted-photo img {
+  object-position: left center;
+}

@@ -206,7 +206,12 @@ def describe(kind, subtype, raw, packed, local_id, created, sender):
             c["url"]=link(a.findtext("url") or "")
             c["source"]=safe_text(a.findtext("sourcedisplayname") or root.findtext(".//appinfo/appname"),80)
         if typ==57:
-            c["quote"]=quoted(a.find("refermsg"))
+            ref=a.find("refermsg")
+            c["quote"]=quoted(ref)
+            if ref is not None and ref.findtext("type")=="3":
+                # The quoted XML digest is not the local image filename.
+                key=ref.findtext("svrid") or ""
+                private=dict(kind="quoted_image",server_id=key if re.fullmatch(r"[1-9][0-9]{0,18}",key) else "")
         elif typ in (6,74):
             name=c["title"]
             c.update(size=number(a.findtext("appattach/totallen")),action="file")

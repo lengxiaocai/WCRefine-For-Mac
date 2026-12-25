@@ -103,6 +103,34 @@ class ConsoleTests(unittest.TestCase):
                          (digest.encode(),))
         return image
 
+    def quote_fixture(self):
+        payload=self.picture_fixture()
+        table=events.table_for(ROOM)
+        self.con.execute("ALTER TABLE %s ADD COLUMN server_id INTEGER" % table)
+        self.con.execute("UPDATE %s SET server_id=7199254740993123456 WHERE local_type=3" % table)
+        content=("<msg><appmsg><type>57</type><title>引用图片测试</title><refermsg>"
+                 "<type>3</type><displayname>H</displayname><svrid>7199254740993123456</svrid>"
+                 "<content><![CDATA[<msg><img md5='bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'/>"
+                 "</msg>]]></content></refermsg></appmsg></msg>")
+        for session in (ROOM,PEER):
+            self.con.execute("INSERT INTO %s(real_sender_id,create_time,local_type,message_content) "
+                             "VALUES(2,unixepoch(),49,?)" % events.table_for(session),(content,))
+        return payload
+
+    def test_quoted_image_outside_search_and_session_isolation(self):
+        payload=self.quote_fixture()
+        result=self.model.messages(ROOM,0,"引用图片测试",1)
+        self.assertEqual(len(result["rows"]),1)
+        q=result["rows"][0]["card"]["quote"]
+        self.assertEqual(q["who"],"H")
+        self.assertNotIn("7199254740993123456",str(result))
+        for thumb in [True,False]:
+            self.assertEqual(self.model.picture(ROOM,q["imageRef"],thumb)["image_bytes"],payload)
+        self.assertIn("error",self.model.picture(PEER,q["imageRef"],True))
+        other=self.model.messages(PEER,0,"引用图片测试",1)["rows"][0]["card"]["quote"]
+        self.assertNotIn("imageRef",other)
+        self.assertIn("未同步",other["text"])
+
     def test_image_from_session_only(self):
         image = self.picture_fixture()
         ref=self.model.handle("messages",dict(session=ROOM))["rows"][-1]["ref"]

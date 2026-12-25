@@ -170,13 +170,55 @@ class Console:
         result.sort(key=lambda r: (r["prefs"].get("pinned",0), r["time"], r["seq"]), reverse=True)
         return dict(cursor=cursor,state=state, sessions=result, tasks=tasks, drafts=drafts, reports=reports)
 
+    def register_image(self,session,ref,attachment,content,compression):
+        digest=images.extract_md5_from_packed_info(attachment)
+        if not digest:
+            try:
+                raw=history._decompress_content(content,compression)
+                match=re.search(r'\bmd5=["\x27]([0-9a-fA-F]{32})["\x27]',raw)
+                digest=match[1].lower() if match else None
+            except ValueError:
+                return False
+        if not digest:
+            return False
+        with self.lock:
+            key=(session,ref)
+            self.image_refs[key]=digest
+            self.image_refs.move_to_end(key)
+            if len(self.image_refs)>12000:
+                self.image_refs.popitem(last=False)
+        return True
+
+    def link_quotes(self,db,shard,session,pending):
+        if not pending:
+            return
+        table=events.table_for(session)
+        columns=history._table_columns(db,table)
+        if "server_id" not in columns:
+            return
+        packed="packed_info_data" if "packed_info_data" in columns else "NULL"
+        ids=list(pending)
+        for start in range(0,len(ids),400):
+            chunk=ids[start:start+400]
+            sql=('SELECT server_id,local_id,%s,message_content,WCDB_CT_message_content '
+                 'FROM "%s" WHERE (local_type & 4294967295)=3 AND server_id IN (%s)'
+                 % (packed,table,",".join("?" for _ in chunk)))
+            for server_id,local_id,attachment,c,z in db.execute(sql,chunk):
+                ref=shard+"#"+str(local_id)
+                if self.register_image(session,ref,attachment,c,z):
+                    for quote in pending.pop(str(server_id),[]):
+                        quote["imageRef"]=ref
+                        quote["text"]="图片"
+
     def messages(self, session, days, query, limit):
         self.index()
         cutoff = int(time.time()) - days*86400 if days else 0
         keys = load_keys(self.args.keys_file)
         table = events.table_for(session)
         rows = []
-        for path in history._message_db_paths(self.root):
+        pending = {}
+        paths = history._message_db_paths(self.root)
+        for path in paths:
             with history._open_db(path, self.root, keys) as db:
                 if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
                     continue
@@ -208,26 +250,25 @@ class Console:
                                      mine=sender==self.account, text=text, kind=k & 0xffffffff))
                     if card:
                         rows[-1]["card"]=card
-                        self.attachments.remember(session,rows[-1]["ref"],private)
-                    if rows[-1]["kind"] == 3:
-                        digest = images.extract_md5_from_packed_info(attachment)
-                        if not digest:
-                            try:
-                                xml = history._decompress_content(c,z)
-                                match = re.search(r'\bmd5=["\x27]([0-9a-fA-F]{32})["\x27]',xml)
-                                digest = match[1].lower() if match else None
-                            except ValueError:
-                                digest = None
-                        if digest:
-                            with self.lock:
-                                key = (session,rows[-1]["ref"])
-                                self.image_refs[key] = digest
-                                self.image_refs.move_to_end(key)
-                                if len(self.image_refs) > 12000:
-                                    self.image_refs.popitem(last=False)
+                        if private.get("kind")=="quoted_image":
+                            quote=card["quote"]
+                            quote["text"]="原图片未同步到本机"
+                            if private["server_id"]:
+                                pending.setdefault(private["server_id"],[]).append(quote)
+                        else:
+                            self.attachments.remember(session,rows[-1]["ref"],private)
+                    if base==3:
+                        self.register_image(session,rows[-1]["ref"],attachment,c,z)
                     hits += 1
                     if hits > limit:
                         break
+                # Resolve even when the original message is outside this page or search.
+                self.link_quotes(db,path.name,session,pending)
+        for path in paths[:-1]:
+            if not pending:
+                break
+            with history._open_db(path,self.root,keys) as db:
+                self.link_quotes(db,path.name,session,pending)
         rows.sort(key=lambda x:x["time"], reverse=True)
         self.visible.update(row["sender"] for row in rows[:limit] if row["sender"])
         return dict(rows=rows[:limit][::-1], more=len(rows)>limit)
