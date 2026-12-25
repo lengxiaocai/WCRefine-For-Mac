@@ -12,28 +12,49 @@ const quickButton = (action, title, symbol, other = "") =>
   btn(action, "", symbol, 'class="square" title="' + title + '" aria-label="' + title + '" ' + other);
 const chip = (label, symbol, tone = "") =>
   '<span class="chip ' + tone + '">' + icon(symbol, 13) + esc(label) + "</span>";
+function unreadBadge(n) {
+  if (!n) return "";
+  return (
+    '<b class="unread" title="' +
+    n +
+    ' 条微信未读消息" aria-label="' +
+    n +
+    ' 条未读">' +
+    (n > 99 ? "99+" : n) +
+    "</b>"
+  );
+}
 function drawNav() {
   const state = data.state;
   const counts = {
-    chat: data.sessions.length,
+    chat: data.sessions.reduce((n, s) => n + (s.unread || 0), 0),
     ledger: data.tasks.filter(todo).length,
     reply: data.drafts.filter((d) => d.status === "待审核").length,
     reports: data.reports.length,
   };
+  document.title =
+    (counts.chat ? "(" + (counts.chat > 99 ? "99+" : counts.chat) + ") " : "") + "会话簿 · 微信会话管理";
   const nav = $("nav"),
     current = nav.querySelector(":focus")?.dataset.id;
   nav.innerHTML = Object.entries(pages)
     .map(([id, label]) => {
       const count = counts[id];
-      const indicator = count > 0 && ["ledger", "reply"].includes(id) ? "<b>" + count + "</b>" : "";
+      const indicator =
+        id === "chat"
+          ? unreadBadge(count)
+          : count > 0 && ["ledger", "reply"].includes(id)
+            ? "<b>" + count + "</b>"
+            : "";
       return btn(
         "nav",
         "<span>" + label + "</span>" + indicator,
         id,
         'aria-label="' +
           label +
+          (id === "chat" && count ? "，" + count + " 条未读" : "") +
           '" data-tip="' +
           label +
+          (id === "chat" ? " · 未读" : "") +
           " · " +
           count +
           '" data-id="' +
@@ -60,11 +81,13 @@ function people() {
   const list = data.sessions.filter(
     (s) =>
       (type === "全部" ||
-        (type === "置顶"
-          ? s.prefs.pinned
-          : type === "拟稿"
-            ? s.prefs.enabled
-            : group(s) === (type === "群聊"))) &&
+        (type === "未读"
+          ? s.unread > 0
+          : type === "置顶"
+            ? s.prefs.pinned
+            : type === "拟稿"
+              ? s.prefs.enabled
+              : group(s) === (type === "群聊"))) &&
       [s.name, s.id, s.prefs.label, s.prefs.note].join(" ").toLowerCase().includes(word),
   );
   $("#list").classList.toggle("compact", compact);
@@ -72,7 +95,7 @@ function people() {
   $("#display").title = compact ? "显示最近消息预览" : "隐藏最近消息预览";
   $("#display").setAttribute("aria-pressed", String(compact));
   $("#count").textContent = list.length;
-  $("#types").innerHTML = ["全部", "群聊", "私聊", "置顶", "拟稿"]
+  $("#types").innerHTML = ["全部", "未读", "群聊", "私聊", "置顶", "拟稿"]
     .map((t) =>
       btn("type", t, "", 'aria-pressed="' + (t === type) + '" class="' + (t === type ? "active" : "") + '"'),
     )
@@ -96,7 +119,9 @@ function people() {
             avatar(title(s), s.id) +
             '<b class="cut">' +
             esc(title(s)) +
-            "</b><time>" +
+            "</b>" +
+            unreadBadge(s.unread) +
+            "<time>" +
             short(s.time) +
             "</time></span>" +
             (compact ? "" : '<span class="snippet cut">' + withFaces(preview) + "</span>") +
@@ -120,7 +145,7 @@ function people() {
       ?.focus({ preventScroll: true });
   watchAvatars(box);
 }
-function chat() {
+function chat(readOnOpen = false) {
   const s = find(sid);
   if (!s) {
     $("#inspector").hidden = true;
@@ -167,7 +192,7 @@ function chat() {
     "</div></div>";
   watchAvatars($("#chat header"));
   renderInspector();
-  loadChat();
+  loadChat(false, readOnOpen);
 }
 function renderInspector() {
   const s = find(sid),

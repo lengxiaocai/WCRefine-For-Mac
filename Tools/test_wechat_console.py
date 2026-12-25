@@ -98,6 +98,55 @@ class ConsoleTests(unittest.TestCase):
             db.execute("ALTER TABLE SessionTable RENAME TO LegacySessionTable")
         self.assertEqual(self.model.previews({ROOM}), {})
 
+    def test_unread_count_and_read_receipts_without_new_messages(self):
+        path = self.args.wechat_account / "session/session.db"
+        path.parent.mkdir()
+        with console.connect(path, True) as db:
+            db.execute("CREATE TABLE SessionTable(username,unread_count)")
+            db.executemany("INSERT INTO SessionTable VALUES(?,?)", [(ROOM,102),(PEER,-1),("ignored",3)])
+        overview = self.model.overview()
+        self.assertEqual({s["id"]:s["unread"] for s in overview["sessions"]}, {ROOM:102,PEER:0})
+        with console.connect(path, True) as db:
+            db.execute("UPDATE SessionTable SET unread_count=0")
+        self.assertTrue(self.model.wait_for_change(overview["cursor"],0.05)["changed"])
+        self.assertFalse(any(s["unread"] for s in self.model.overview()["sessions"]))
+
+    def test_mutes_and_local_unread_watermark(self):
+        path = self.args.wechat_account / "session/session.db"
+        path.parent.mkdir()
+        with console.connect(path, True) as db:
+            db.execute("CREATE TABLE SessionTable(username,unread_count,last_clear_unread_timestamp)")
+            db.executemany("INSERT INTO SessionTable VALUES(?,?,100)", [(ROOM,4),(PEER,2)])
+        contacts = self.args.wechat_account/"contact/contact.db"
+        with console.connect(contacts, True) as db:
+            db.execute("ALTER TABLE contact ADD COLUMN chat_room_notify INTEGER DEFAULT 0")
+            db.execute("ALTER TABLE contact ADD COLUMN flag INTEGER DEFAULT 0")
+            db.execute("UPDATE contact SET flag=515 WHERE username=?", (PEER,))
+        def sessions():
+            return {s["id"]:s for s in self.model.overview()["sessions"]}
+        snapshot = sessions()
+        self.assertTrue(all(s["muted"] and s["unread"] == 0 for s in snapshot.values()))
+        old = self.model.revision()
+        with console.connect(contacts, True) as db:
+            db.execute("UPDATE contact SET chat_room_notify=1 WHERE username=?", (ROOM,))
+            db.execute("UPDATE contact SET flag=3 WHERE username=?", (PEER,))
+        self.assertNotEqual(old, self.model.revision())
+        snapshot = sessions()
+        self.assertEqual((snapshot[ROOM]["unread"],snapshot[PEER]["unread"]), (4,2))
+        read = dict(session=ROOM,seq=snapshot[ROOM]["seq"],cleared=100,nativeUnread=4)
+        self.model.handle("read",read)
+        self.assertEqual(sessions()[ROOM]["unread"],0)
+        with console.connect(path, True) as db:
+            self.assertEqual(db.execute("SELECT unread_count FROM SessionTable WHERE username=?", (ROOM,)).fetchone()[0],4)
+            db.execute("UPDATE SessionTable SET unread_count=5 WHERE username=?", (ROOM,))
+        self.assertEqual(sessions()[ROOM]["unread"],1)
+        self.model.handle("read",dict(read,nativeUnread=5))
+        self.model.handle("read",read)
+        self.assertEqual(sessions()[ROOM]["unread"],0)
+        with console.connect(path, True) as db:
+            db.execute("UPDATE SessionTable SET unread_count=1,last_clear_unread_timestamp=101 WHERE username=?", (ROOM,))
+        self.assertEqual(sessions()[ROOM]["unread"],1)
+
     def test_filtered_rules_and_history(self):
         self.model.handle("prefs",dict(session=ROOM,enabled=True,keyword="导出",answer="请从报表页导出"))
         self.insert(ROOM,1,"导出")

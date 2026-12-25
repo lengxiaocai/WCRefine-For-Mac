@@ -319,7 +319,23 @@ async function preview(button) {
     label.textContent = "大图不可用，当前为缩略图 · 点击空白关闭";
   }
 }
-async function loadChat(keep = false) {
+async function markRead(snapshot) {
+  const { id: session, seq, nativeUnread, cleared } = snapshot;
+  const current = find(session);
+  if (current && current.cleared === cleared) {
+    current.unread = Math.max(0, current.nativeUnread - nativeUnread);
+    drawNav();
+    people();
+  }
+  try {
+    await api("read", { session, seq, nativeUnread, cleared });
+  } catch (e) {
+    toast("未能保存已读位置");
+    await reload();
+  }
+}
+async function loadChat(keep = false, readOnOpen = false) {
+  const snapshot = find(sid);
   const requestedSeq = find(sid)?.seq;
   const v = ++version,
     box = $("#messages");
@@ -377,6 +393,7 @@ async function loadChat(keep = false) {
       focusRef = "";
     } else box.scrollTop = keep && (!bottom || limit > 80) ? box.scrollHeight - prev : box.scrollHeight;
     marked = requestedSeq;
+    if (readOnOpen && snapshot?.unread && messages.length) markRead(snapshot);
   } catch (e) {
     box.textContent = e.message;
   }
@@ -477,7 +494,7 @@ function records() {
       "</div>";
   watchAvatars($("#records"));
 }
-function show(next) {
+function show(next, readOnOpen = false) {
   if (narrow.matches) detailOpen = false;
   page = next;
   stage = "";
@@ -487,7 +504,7 @@ function show(next) {
   $("#chat").hidden = $("#list").hidden = page !== "chat";
   if (page === "chat") {
     people();
-    chat();
+    chat(readOnOpen);
   } else {
     $("#inspector").hidden = true;
     workspace();
@@ -502,7 +519,7 @@ function openChat(id, ref = "") {
   focusRef = ref;
   marked = 0;
   $("main").classList.add("detail");
-  show("chat");
+  show("chat", true);
 }
 async function reload(force = false) {
   if (updating) {
@@ -525,6 +542,7 @@ async function reload(force = false) {
       return;
     }
     drawNav();
+    if (document.hidden && !force) return;
     if (page === "chat") {
       people();
       if (!force) renderInspector();
@@ -915,7 +933,7 @@ function sleepUntilRetry(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 function paused() {
-  return document.hidden || $("#palette").open || $("#modal").open || viewer.open || mediaView.open;
+  return $("#palette").open || $("#modal").open || viewer.open || mediaView.open;
 }
 async function live() {
   try {

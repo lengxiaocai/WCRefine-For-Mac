@@ -1,5 +1,7 @@
 """Local UI regression test. Only use an installed Chrome and synthetic data."""
+import base64
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import test_wechat_console as fixture
@@ -14,6 +16,68 @@ CHROME = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
 
 @unittest.skipUnless(sync_playwright and CHROME.is_file(), "Requires installed Playwright and Chrome")
 class WorkspaceTests(unittest.TestCase):
+    def test_automatic_stickers_inline_faces_and_live_badges(self):
+        env = fixture.ConsoleTests()
+        self.addCleanup(env.doCleanups)
+        env.setUp()
+        png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+        text = "示例[发呆][捂脸][保留原文]<script>"
+        env.insert(fixture.ROOM, 2, text)
+        env.con.execute("INSERT INTO %s VALUES(NULL,2,unixepoch(),47,?,NULL)" %
+                        fixture.events.table_for(fixture.ROOM),
+                        ('<msg><emoji cdnurl="https://vweixinf.tc.qq.com/example"/></msg>',))
+        env.scan()
+        session = env.args.wechat_account / "session/session.db"
+        session.parent.mkdir()
+        with fixture.console.connect(session, True) as db:
+            db.execute("CREATE TABLE SessionTable(username,summary,unread_count)")
+            db.execute("INSERT INTO SessionTable VALUES(?,?,0)", (fixture.ROOM, text))
+        faces = fixture.console.expressions.index({"expression_4.png": png, "2_05.png": png,
+            "newemoji-config.xml": "<newemoji><emoji><cn-value>[捂脸]</cn-value><fileName>2_05.png</fileName></emoji></newemoji>".encode()})
+        with mock.patch.object(fixture.console.expressions, "catalog", return_value=faces), \
+             mock.patch.object(fixture.console.cards, "official_image", return_value={"payload": png, "mime":"image/png"}) as fetch, \
+             sync_playwright() as driver:
+            browser = driver.chromium.launch(executable_path=str(CHROME), headless=True)
+            page = browser.new_page()
+            page.set_default_timeout(5000)
+            dialogs = []
+            page.on("dialog", lambda d: (dialogs.append(d.type), d.dismiss()))
+            page.goto((env.root / "微信会话管理.html").as_uri())
+            page.locator('#people [data-id="123@chatroom"]').click()
+            page.locator(".sticker img").wait_for()
+            self.assertFalse(dialogs)
+            self.assertTrue(fetch.called)
+            bubble = page.locator(".bubble").filter(has_text="示例")
+            self.assertEqual(bubble.text_content(), text)
+            self.assertEqual(bubble.locator(".wx-face img").count(), 2)
+            self.assertEqual(page.locator(".snippet .wx-face img").count(), 2)
+            self.assertTrue(bubble.locator("img").first.evaluate("async img=>{await img.decode();return !!img.naturalWidth}"))
+            page.locator(".sticker").click()
+            page.locator(".media-body img").wait_for()
+            page.keyboard.press("Escape")
+            for count in (1, 125, 0):
+                with fixture.console.connect(session, True) as db:
+                    db.execute("UPDATE SessionTable SET unread_count=?", (count,))
+                for selector in ("nav .unread", "#people .unread"):
+                    if count:
+                        page.locator(selector).filter(has_text="99+" if count>99 else str(count)).wait_for()
+                    else:
+                        page.locator(selector).wait_for(state="detached")
+                if count == 1:
+                    page.locator("#display").click()
+                    page.locator("#types").get_by_text("未读",exact=True).click()
+                    self.assertEqual(page.locator(".person").count(),1)
+                    self.assertIn("(1)",page.title())
+                    page.locator("#people .person").click()
+                    page.locator("nav .unread").wait_for(state="detached")
+                    page.locator("#people .person").wait_for(state="detached")
+                    page.locator("#refresh").click()
+                    page.locator("#types").get_by_text("全部",exact=True).click()
+                    page.locator("#people .person").first.wait_for()
+                    self.assertEqual(page.locator("#people .unread").count(), 0)
+            self.assertNotIn("99+",page.title())
+            browser.close()
+
     def test_local_workspace(self):
         env = fixture.ConsoleTests()
         self.addCleanup(env.doCleanups)

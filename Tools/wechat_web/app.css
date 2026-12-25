@@ -1538,3 +1538,18 @@ blockquote:has(.quoted-photo) {
 .snippet .wx-face {
   font-size: 12px;
 }
+.identity .unread {
+  flex: none;
+  background: #e34c42;
+  color: #fff;
+  font:
+    600 11px/17px -apple-system,
+    sans-serif;
+  text-align: center;
+  border-radius: 10px;
+  min-width: 17px;
+  padding: 0 5px;
+}
+#types button {
+  padding-inline: 2px;
+}

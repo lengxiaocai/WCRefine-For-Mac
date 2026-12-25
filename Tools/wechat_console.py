@@ -74,6 +74,8 @@ class Console:
         self.resolvers = OrderedDict()
         self.names, self.recent = {}, {}
         self.avatars = {}
+        self.muted = set()
+        self.mute_revision = None
         self.group_tiles = {}
         self.visible = set()
         self.avatar_slots = threading.BoundedSemaphore(4)
@@ -85,6 +87,8 @@ class Console:
             os.chmod(self.data, 0o600)
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS owner(account TEXT PRIMARY KEY);
+                CREATE TABLE IF NOT EXISTS read_marks(session TEXT PRIMARY KEY, seq INTEGER,
+                    unread INTEGER, cleared INTEGER);
                 CREATE TABLE IF NOT EXISTS prefs(session TEXT PRIMARY KEY, label TEXT, note TEXT,
                     pinned INTEGER, enabled INTEGER, keyword TEXT, answer TEXT, cursor INTEGER);
                 CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY, session TEXT, title TEXT,
@@ -144,15 +148,53 @@ class Console:
             self.recent = latest
             self.refresh_at = time.monotonic() + 600
 
+    def muted_sessions(self, sessions):
+        path = self.root/"contact/contact.db"
+        revision = (events.signature(path), frozenset(sessions))
+        with self.lock:
+            if self.mute_revision == revision:
+                return self.muted
+            keys = load_keys(self.args.keys_file)
+            muted = set()
+            with history._open_db(path, self.root, keys) as db:
+                cols = history._table_columns(db, "contact")
+                fields = ",".join(c if c in cols else "NULL" for c in ("chat_room_notify", "flag"))
+                ids = list(sessions)
+                for start in range(0, len(ids), 500):
+                    chunk = ids[start:start+500]
+                    sql = "SELECT username," + fields + " FROM contact WHERE username IN (" + ",".join("?"*len(chunk)) + ")"
+                    for uid, notify, flag in db.execute(sql, chunk):
+                        if uid.endswith("@chatroom"):
+                            if notify == 0:
+                                muted.add(uid)
+                        elif isinstance(flag, int) and flag & 0x200:
+                            muted.add(uid)
+            self.muted, self.mute_revision = muted, revision
+            return muted
+
     def revision(self):
         with connect(self.store) as db:
             n, error = db.execute("SELECT (SELECT coalesce(max(id),0) FROM events),error FROM monitor").fetchone()
-        return "%s-%s-%s" % (n,self.data.stat().st_mtime_ns,error)
+        # Reading a chat in WeChat changes only the session index, not the message log.
+        stamps = []
+        for path in self.index_files():
+            try:
+                stat = path.stat()
+                stamps.append(str(stat.st_mtime_ns))
+            except OSError:
+                stamps.append("0")
+        return "-".join([str(n), str(self.data.stat().st_mtime_ns), error or ""] + stamps)
+
+    def index_files(self):
+        return tuple(self.root / name / (name + suffix)
+                     for name in ("session", "contact") for suffix in (".db", ".db-wal"))
 
     def wait_for_change(self, cursor, timeout=22):
         # Register before checking the cursor. An update between requests is not lost.
         deadline = time.monotonic()+timeout
-        with events.notifications([self.store,self.data]) as queue:
+        paths = [self.store, self.data]
+        paths += [p for p in self.index_files() if not p.is_symlink() and os.access(p, os.R_OK)]
+        with events.notifications(paths) as queue:
             while self.revision() == cursor:
                 remaining=deadline-time.monotonic()
                 if remaining<=0:
@@ -160,7 +202,7 @@ class Console:
                 queue.control(None,2,min(remaining,1.0))
         return {"changed":True}
 
-    def previews(self, sessions):
+    def previews(self, sessions, unread=None):
         """Use only the short summaries already provided by WeChat, never cache them on disk."""
         path = self.root / "session/session.db"
         previews = {}
@@ -168,11 +210,18 @@ class Console:
             return previews
         try:
             with history._open_db(path, self.root, load_keys(self.args.keys_file)) as db:
-                for uid, summary, kind, sub, sender, display in db.execute(
-                    "SELECT username,summary,last_msg_type,last_msg_sub_type,last_msg_sender,"
-                    "last_sender_display_name FROM SessionTable"
+                fields = ("username", "summary", "last_msg_type", "last_msg_sub_type",
+                          "last_msg_sender", "last_sender_display_name", "unread_count", "last_clear_unread_timestamp")
+                columns = history._table_columns(db, "SessionTable")
+                projection = ",".join(f if f in columns else "NULL" for f in fields)
+                for uid, summary, kind, sub, sender, display, count, cleared in db.execute(
+                    "SELECT " + projection + " FROM SessionTable"
                 ):
                     if uid not in sessions:
+                        continue
+                    if unread is not None and isinstance(count, int):
+                        unread[uid] = (max(0, count), cleared if isinstance(cleared, int) else 0)
+                    if summary is None and kind is None:
                         continue
                     base = history._split_msg_type(kind)[0]
                     text = cards.safe_text(summary, 128) if isinstance(summary, str) else ""
@@ -203,18 +252,29 @@ class Console:
         except (OSError, KeyError, plistlib.InvalidFileException):
             state["login"] = ""
         with connect(self.data) as db:
+            marks = {r["session"]:r for r in db.execute("SELECT * FROM read_marks")}
             prefs = {r["session"]:dict(r) for r in db.execute("SELECT * FROM prefs")}
             tasks = [dict(r) for r in db.execute("SELECT * FROM tasks ORDER BY updated DESC,id DESC")]
             drafts = [dict(r) for r in db.execute("SELECT * FROM drafts ORDER BY id DESC")]
             reports = [dict(r) for r in db.execute("SELECT * FROM reports ORDER BY id DESC")]
         self.visible.update(sessions)
-        previews = self.previews(sessions)
+        unread = {}
+        previews = self.previews(sessions, unread)
+        muted = self.muted_sessions(sessions)
         result = []
         for session in sessions:
             p = prefs.get(session, {})
             seq, stamp = changes.get(session, (0, 0))
-            result.append(dict(id=session, name=self.names.get(session, session), prefs=p, preview=previews.get(session, ""),
-                               seq=seq, time=max(stamp,self.recent.get(session,0))))
+            count, cleared = unread.get(session, (0, 0))
+            mark = marks.get(session)
+            # The native count starts a new batch each time WeChat clears it.
+            visible = count
+            if mark and mark["cleared"] == cleared:
+                visible = max(0, count - mark["unread"])
+            result.append(dict(id=session, name=self.names.get(session, session), prefs=p,
+                               preview=previews.get(session, ""), muted=session in muted,
+                               unread=0 if session in muted else visible,
+                               nativeUnread=count, cleared=cleared, seq=seq, time=max(stamp,self.recent.get(session,0))))
         result.sort(key=lambda r: (r["prefs"].get("pinned",0), r["time"], r["seq"]), reverse=True)
         return dict(cursor=cursor,state=state, sessions=result, tasks=tasks, drafts=drafts, reports=reports)
 
@@ -419,7 +479,16 @@ class Console:
                                  clean(request,"query",128).casefold(),enum(request.get("limit",80),(80,300,1000,5000)))
         now = int(time.time())
         with connect(self.data,True) as db:
-            if action == "prefs":
+            if action == "read":
+                seq, count, cleared = (request.get(k) for k in ("seq", "nativeUnread", "cleared"))
+                if (not all(type(v) is int and 0 <= v < 2**63 for v in (seq, count, cleared))
+                        or seq > current):
+                    raise ValueError("无效已读位置")
+                db.execute("""INSERT INTO read_marks VALUES(?,?,?,?)
+                    ON CONFLICT(session) DO UPDATE SET seq=excluded.seq, unread=excluded.unread,
+                    cleared=excluded.cleared WHERE (excluded.cleared,excluded.seq,excluded.unread)
+                    > (read_marks.cleared,read_marks.seq,read_marks.unread)""", (session, seq, count, cleared))
+            elif action == "prefs":
                 enabled = request.get("enabled") is True
                 keyword = clean(request,"keyword",100,enabled)
                 answer = clean(request,"answer",1000,enabled)
