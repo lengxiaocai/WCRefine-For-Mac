@@ -62,6 +62,20 @@ class ConsoleTests(unittest.TestCase):
         with console.connect(self.args.store,True) as db:
             events.scan(db,self.args.wechat_account,self.args.keys_file,None,{})
 
+    def test_web_assets_stay_with_running_server_and_validation_is_specific(self):
+        original = (console.WEB / "app.js").read_bytes()
+        with mock.patch.object(console, "WEB", self.root):
+            with urllib.request.urlopen(self.url + "/app.js") as res:
+                self.assertEqual(res.read(), original)
+        request = urllib.request.Request(self.url + "/api/deletechat",
+            data=json.dumps(dict(session=ROOM,confirmed=False)).encode(),
+            headers={"Origin":self.url,"Authorization":"Bearer "+self.token})
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(request)
+        with caught.exception as res:
+            self.assertEqual(res.status,400)
+            self.assertIn("删除确认",json.load(res)["error"])
+
     def test_same_origin_and_token(self):
         for origin,key,status in [(self.url,self.token,200),(self.url,"no",403),
                                   ("https://example.org",self.token,403)]:

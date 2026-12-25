@@ -666,7 +666,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path not in files:
             return self.reply(404,{})
         name,mime = files[self.path]
-        self.reply(200,(WEB/name).read_bytes(),mime)
+        self.reply(200,self.server.assets[name],mime)
 
     def do_POST(self):
         try:
@@ -689,8 +689,15 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(data,dict):
                 raise ValueError()
             result = self.server.console.handle(self.path.removeprefix("/api/"), data)
-        except (ValueError,TypeError,sqlite3.Error,OSError,KeyError):
-            return self.reply(400,{"error":"操作失败，请检查输入内容、微信目录与账号权限"})
+        except PermissionError:
+            return self.reply(400,{"error":"微信目录或会话簿数据文件的访问权限不足"})
+        except (sqlite3.Error, OSError):
+            return self.reply(400,{"error":"暂时无法读取本机数据，请稍后刷新重试"})
+        except (ValueError,TypeError,KeyError):
+            reason = {"openchat":"找不到对应会话，请刷新后重新打开",
+                      "deletechat":"请刷新并核对会话及删除确认信息"}.get(
+                          self.path[5:], "操作未完成，请检查输入内容并刷新会话")
+            return self.reply(400,{"error":reason})
         if self.path=="/api/avatar" and "payload" in result:
             return self.reply(200,result["payload"],result["mime"])
         if self.path == "/api/attachment":
@@ -722,7 +729,11 @@ class Handler(BaseHTTPRequestHandler):
 
 def serve(args, port=18768):
     console = Console(args)
+    # Keep the web UI and API on the same revision until the next worker restart.
+    assets = {name: (WEB/name).read_bytes() for name in
+              ("index.html", "cards.js", "workspace.js", "app.js", "app.css", "logo.svg")}
     server = ThreadingHTTPServer(("127.0.0.1",port),Handler)
+    server.assets = assets
     server.host = "127.0.0.1:%d" % server.server_port
     server.console = console
     token = secrets.token_urlsafe(32)
