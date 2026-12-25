@@ -713,6 +713,7 @@ function modal(heading, contents, save, callback, extra = "") {
   f.onsubmit = async (e) => {
     e.preventDefault();
     const b = f.querySelector("[type=submit]");
+    if (b.disabled) return;
     b.disabled = true;
     try {
       const result = await callback(Object.fromEntries(new FormData(f)));
@@ -722,6 +723,7 @@ function modal(heading, contents, save, callback, extra = "") {
         toast("已保存");
       }
     } catch (err) {
+      if (!b.isConnected || !d.open) return toast(err.message);
       $("#failure").hidden = false;
       $("#failure").textContent = err.message;
     } finally {
@@ -781,17 +783,22 @@ function task(t = {}, message) {
   );
 }
 function review(t) {
+  const s = find(t.session);
+  const direct = canUse(s, "send");
   modal(
     "审核回复",
     sessionSelect(t.session, true) +
-      '<div class="note">编辑后复制到微信，由你确认发送。修改状态只更新本机记录。</div>' +
+      (direct
+        ? '<div class="note">发送后将标为已处理。单独保存状态不会发送。</div>'
+        : '<div class="note">编辑后可复制到微信。修改状态只更新本机记录。</div>') +
       field("回复内容", "answer", t.answer, 1000, 5, true) +
       '<label>审核状态<select name="status">' +
       options(["待审核", "已处理", "已忽略"], t.status) +
       "</select></label>",
     "保存状态",
     (v) => api("draft", { ...v, id: t.id, session: t.session }),
-    btn("copyField", "复制回复", "copy"),
+    btn("copyField", "复制回复", "copy") +
+      (direct ? btn("sendDraft", "发送", "reply", 'data-id="' + t.id + '"') : ""),
   );
 }
 function summary() {
@@ -933,6 +940,12 @@ function confirmDelete(id) {
   $("#editor .actions [data-do=close]").focus();
   watchAvatars($("#editor"));
 }
+async function sendReply(s, text) {
+  if (!text) throw Error("请输入回复内容");
+  if (new TextEncoder().encode(text).length > 4000) throw Error("回复过长，请缩短内容或取消引用");
+  const result = await api("send", { session: s.id, name: s.name, text });
+  if (!result.submitted) throw Error("未收到微信提交结果，请核对微信");
+}
 function replyText() {
   const f = $("#editor"),
     body = f.elements.answer.value.trim();
@@ -948,6 +961,7 @@ function composeReply(message) {
         .replace(/\s+/g, " ")
         .slice(0, 140)
     : "";
+  const direct = canUse(s, "send");
   const quote = message ? "「" + message.who + "：" + excerpt + "」" : "";
   modal(
     "回复消息",
@@ -962,17 +976,23 @@ function composeReply(message) {
         ? "<blockquote>" +
           withFaces(quote) +
           "</blockquote>" +
-          check("includeQuote", "复制时附上这段原文", true)
+          check("includeQuote", "附上这段原文（纯文字）", true)
         : "") +
       field("回复内容", "answer", "", 4000, 5, true) +
-      '<div class="note">复制后请在微信核对会话，粘贴并发送。</div>',
-    "复制回复",
+      (direct
+        ? '<div class="note">发送后将直接提交给微信，含引用最多 4000 个 UTF-8 字节。</div>'
+        : '<div class="note">当前会话未连接发送接口。可复制后在微信粘贴发送。</div>'),
+    direct ? "发送" : "复制回复",
     async () => {
-      await navigator.clipboard.writeText(replyText());
-      $("#modal").close();
-      toast("回复已复制，尚未发送");
+      const text = replyText();
+      const input = $("#editor textarea");
+      if (direct) await sendReply(s, text);
+      else await navigator.clipboard.writeText(text);
+      if (input.isConnected) $("#modal").close();
+      toast(direct ? "已提交微信，请在微信核对发送结果" : "回复已复制，尚未发送");
       return false;
     },
+    direct ? btn("copyReply", "复制回复", "copy") : "",
   );
   $("#editor").dataset.quote = quote;
   $("#editor textarea").focus();
@@ -987,6 +1007,36 @@ async function act(b) {
   const fromPalette = b.closest("#palette");
   if (fromPalette) fromPalette.close();
   switch (b.dataset.do) {
+    case "sendDraft": {
+      const draft = data.drafts.find((d) => d.id === +id);
+      const s = find(draft?.session);
+      if (!canUse(s, "send") || b.disabled) return;
+      const answer = $("#editor textarea").value.trim();
+      const save = $("#editor [type=submit]");
+      b.disabled = save.disabled = true;
+      try {
+        await sendReply(s, answer);
+      } catch (error) {
+        b.disabled = save.disabled = false;
+        if (b.isConnected) {
+          $("#failure").hidden = false;
+          $("#failure").textContent = error.message;
+        } else toast(error.message);
+        return;
+      }
+      if (b.isConnected) $("#modal").close();
+      try {
+        await api("draft", { session: s.id, id: draft.id, answer, status: "已处理" });
+        toast("已提交微信，草稿已标为已处理");
+      } catch {
+        toast("已提交微信，未能更新草稿状态，请勿重复发送");
+      }
+      return reload();
+    }
+    case "copyReply":
+      await navigator.clipboard.writeText(replyText());
+      b.textContent = "已复制";
+      return;
     case "deleteChat":
       return confirmDelete(b.dataset.session);
     case "cancelDelete":
