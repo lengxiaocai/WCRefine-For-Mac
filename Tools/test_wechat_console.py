@@ -192,6 +192,28 @@ class ConsoleTests(unittest.TestCase):
             self.assertIn("payload",avatar())
             self.assertEqual(fetch.call_args.args[0],"https://wx.qlogo.cn/group")
 
+    def video_quote_fixture(self):
+        image=self.quote_fixture()
+        table=events.table_for(ROOM)
+        self.con.execute("UPDATE %s SET local_type=43 WHERE local_type=3"%table)
+        self.con.execute("UPDATE %s SET message_content=replace(message_content,'<type>3</type>','<type>43</type>') WHERE local_type=49"%table)
+        directory=self.args.wechat_account.parent/"msg/video/2026-12"
+        directory.mkdir(parents=True)
+        poster=directory/("a"*32+"_thumb.png")
+        poster.write_bytes(image)
+        return poster
+
+    def test_quoted_video_has_its_own_poster(self):
+        poster=self.video_quote_fixture()
+        result=self.model.messages(ROOM,0,"引用图片测试",1)
+        message=result["rows"][0]
+        quote=message["card"]["quote"]
+        self.assertNotEqual(quote["videoRef"],message["ref"])
+        request=dict(session=ROOM,ref=quote["videoRef"],mode="poster")
+        self.assertEqual(self.model.handle("attachment",request)["path"],poster)
+        self.assertIn("error",self.model.handle("attachment",dict(request,session=PEER)))
+        self.assertIn("error",self.model.handle("attachment",dict(request,mode="video")))
+
     def test_ledger(self):
         task=dict(session=ROOM,title="核对报表",category="需求",status="待处理",source="message_0.db#1")
         self.model.handle("task",task)

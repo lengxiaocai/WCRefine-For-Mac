@@ -1015,3 +1015,20 @@ blockquote:has(.quoted-photo) {
   width: calc((100% - 2px) / 3);
   height: calc((100% - 2px) / 3);
 }
+
+.quoted-video {
+  width: min(172px, 42vw);
+  height: 98px;
+}
+.quoted-video:after {
+  width: 32px;
+  height: 32px;
+  font-size: 13px;
+}
+.quoted-video span {
+  margin-top: 62px;
+  font-size: 11px;
+}
+.media-body img + p {
+  margin-top: 12px;
+}

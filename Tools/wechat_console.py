@@ -218,15 +218,29 @@ class Console:
         ids=list(pending)
         for start in range(0,len(ids),400):
             chunk=ids[start:start+400]
-            sql=('SELECT server_id,local_id,%s,message_content,WCDB_CT_message_content '
-                 'FROM "%s" WHERE (local_type & 4294967295)=3 AND server_id IN (%s)'
+            sql=('SELECT server_id,local_id,%s,message_content,WCDB_CT_message_content,(local_type & 4294967295) '
+                 'FROM "%s" WHERE (local_type & 4294967295) IN (3,43,62) AND server_id IN (%s)'
                  % (packed,table,",".join("?" for _ in chunk)))
-            for server_id,local_id,attachment,c,z in db.execute(sql,chunk):
+            for server_id,local_id,attachment,c,z,kind in db.execute(sql,chunk):
                 ref=shard+"#"+str(local_id)
-                if self.register_image(session,ref,attachment,c,z):
-                    for quote in pending.pop(str(server_id),[]):
-                        quote["imageRef"]=ref
-                        quote["text"]="图片"
+                quotes=pending.get(str(server_id),{}).get(kind,[])
+                if not quotes:
+                    continue
+                if kind==3:
+                    if not self.register_image(session,ref,attachment,c,z):
+                        continue
+                    fields={"imageRef":ref,"text":"图片"}
+                else:
+                    digest=images.extract_md5_from_packed_info(attachment)
+                    if not digest:
+                        continue
+                    self.attachments.remember(session,ref,dict(kind="video",md5=digest))
+                    fields={"videoRef":ref,"text":"视频"}
+                for quote in quotes:
+                    quote.update(fields)
+                del pending[str(server_id)][kind]
+                if not pending[str(server_id)]:
+                    del pending[str(server_id)]
 
     def messages(self, session, days, query, limit):
         self.index()
@@ -268,11 +282,12 @@ class Console:
                                      mine=sender==self.account, text=text, kind=k & 0xffffffff))
                     if card:
                         rows[-1]["card"]=card
-                        if private.get("kind")=="quoted_image":
+                        if private.get("kind")=="quoted_media":
                             quote=card["quote"]
-                            quote["text"]="原图片未同步到本机"
+                            kind=private["media_kind"]
+                            quote["text"]="原图片未同步到本机" if kind==3 else "原视频未同步到本机"
                             if private["server_id"]:
-                                pending.setdefault(private["server_id"],[]).append(quote)
+                                pending.setdefault(private["server_id"],{}).setdefault(kind,[]).append(quote)
                         else:
                             self.attachments.remember(session,rows[-1]["ref"],private)
                     if base==3:

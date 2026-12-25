@@ -49,7 +49,14 @@ function renderMessage(m, i) {
             "",
             'class="photo quoted-photo" aria-label="查看引用图片" data-ref="' + esc(c.quote.imageRef) + '"',
           )
-        : esc(c.quote.text)) +
+        : c.quote.videoRef
+          ? btn(
+              "media",
+              "<span>视频封面</span>",
+              "",
+              'class="cover quoted-video" aria-label="查看引用视频" data-id="' + i + '"',
+            )
+          : esc(c.quote.text)) +
       "</blockquote></div>"
     );
   }
@@ -127,8 +134,15 @@ function panel(heading) {
   mediaView.showModal();
   return inner;
 }
-async function cover(button, session, remote = false) {
+function messageForButton(button) {
   const m = messages[+button.dataset.id];
+  if (button.classList.contains("quoted-video") && m?.card?.quote?.videoRef) {
+    return { ref: m.card.quote.videoRef, card: { label: "引用视频", action: "video" } };
+  }
+  return m;
+}
+async function cover(button, session, remote = false) {
+  const m = messageForButton(button);
   if (!m) return;
   const poster = m.card.action === "video";
   const key = JSON.stringify([session, m.ref, m.card.action]);
@@ -164,7 +178,7 @@ async function cover(button, session, remote = false) {
 async function cardAction(b) {
   const action = b.dataset.do,
     session = sid,
-    m = messages[+b.dataset.id];
+    m = messageForButton(b);
   if (action === "closeMedia") {
     mediaView.close();
     return;
@@ -241,6 +255,10 @@ async function cardAction(b) {
     el.replaceChildren(player);
     player.play().catch(() => {});
   } catch (e) {
-    if (el.isConnected) el.textContent = e.message;
+    if (el.isConnected) {
+      el.textContent = e.message;
+      const poster = b.querySelector("img");
+      if (poster && c.action === "video") el.prepend(poster.cloneNode());
+    }
   }
 }

@@ -208,10 +208,10 @@ def describe(kind, subtype, raw, packed, local_id, created, sender):
         if typ==57:
             ref=a.find("refermsg")
             c["quote"]=quoted(ref)
-            if ref is not None and ref.findtext("type")=="3":
+            if ref is not None and ref.findtext("type") in ("3","43","62"):
                 # The quoted XML digest is not the local image filename.
                 key=ref.findtext("svrid") or ""
-                private=dict(kind="quoted_image",server_id=key if re.fullmatch(r"[1-9][0-9]{0,18}",key) else "")
+                private=dict(kind="quoted_media",media_kind=int(ref.findtext("type")),server_id=key if re.fullmatch(r"[1-9][0-9]{0,18}",key) else "")
         elif typ in (6,74):
             name=c["title"]
             c.update(size=number(a.findtext("appattach/totallen")),action="file")
