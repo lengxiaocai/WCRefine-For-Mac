@@ -577,6 +577,7 @@ class ImageResolver:
                 continue
             if in_memory:
                 return {"image_bytes": payload, "image_format": fmt,
+                        "original": dat_path.endswith("_h.dat"),
                         "thumbnail": dat_path.endswith(("_t.dat", "_b.dat")),
                         "bubble": dat_path.endswith("_b.dat"),
                         "unsupported": saw_wxgf and dat_path.endswith(("_t.dat", "_b.dat"))}

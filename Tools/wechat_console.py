@@ -1,6 +1,6 @@
 """Loopback-only console. Client mutations go through the authenticated WCRefine plugin."""
 import contextlib
-from collections import OrderedDict
+from collections import OrderedDict, namedtuple
 import datetime as dt
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -26,6 +26,7 @@ WEB = Path(__file__).with_name("wechat_web")
 TASK_STATES = ("待处理", "进行中", "已完成", "已归档")
 TYPES = ("跟进", "需求", "故障", "回访", "其他")
 DRAFT_STATES = ("待审核", "已处理", "已忽略")
+ImageRef = namedtuple("ImageRef", "digests created local_id")
 
 
 def clean(data, key, length=500, required=False):
@@ -72,6 +73,7 @@ class Console:
         self.attachments = cards.Attachments(self.root, args.keys_file)
         self.image_lock = threading.Lock()
         self.image_refs = OrderedDict()
+        self.image_requests = OrderedDict()
         self.resolvers = OrderedDict()
         self.names, self.recent = {}, {}
         self.avatars = {}
@@ -277,6 +279,7 @@ class Console:
                 for key in list(self.image_refs):
                     if key[0] in deleted:
                         del self.image_refs[key]
+                        self.image_requests.pop(key, None)
                 for uid in deleted:
                     self.recent.pop(uid, None)
             with self.image_lock:
@@ -335,7 +338,7 @@ class Console:
         result.sort(key=lambda r: (r["prefs"].get("pinned",0), r["time"], r["seq"]), reverse=True)
         return dict(cursor=cursor,state=state, sessions=result, tasks=tasks, drafts=drafts, reports=reports)
 
-    def register_image(self,session,ref,attachment,content,compression):
+    def register_image(self,session,ref,attachment,content,compression,created,local_id):
         # The packed attachment may only identify a thumbnail. Keep the
         # message's own image digest too, scoped to this session and reference.
         packed = images.extract_md5_from_packed_info(attachment)
@@ -352,7 +355,7 @@ class Console:
             return False
         with self.lock:
             key=(session,ref)
-            self.image_refs[key]=digests
+            self.image_refs[key]=ImageRef(digests,created,local_id)
             self.image_refs.move_to_end(key)
             if len(self.image_refs)>12000:
                 self.image_refs.popitem(last=False)
@@ -369,16 +372,16 @@ class Console:
         ids=list(pending)
         for start in range(0,len(ids),400):
             chunk=ids[start:start+400]
-            sql=('SELECT server_id,local_id,%s,message_content,WCDB_CT_message_content,(local_type & 4294967295) '
+            sql=('SELECT server_id,local_id,%s,message_content,WCDB_CT_message_content,(local_type & 4294967295),create_time '
                  'FROM "%s" WHERE (local_type & 4294967295) IN (3,43,62) AND server_id IN (%s)'
                  % (packed,table,",".join("?" for _ in chunk)))
-            for server_id,local_id,attachment,c,z,kind in db.execute(sql,chunk):
+            for server_id,local_id,attachment,c,z,kind,created in db.execute(sql,chunk):
                 ref=shard+"#"+str(local_id)
                 quotes=pending.get(str(server_id),{}).get(kind,[])
                 if not quotes:
                     continue
                 if kind==3:
-                    if not self.register_image(session,ref,attachment,c,z):
+                    if not self.register_image(session,ref,attachment,c,z,created,local_id):
                         continue
                     fields={"imageRef":ref,"text":"图片"}
                 else:
@@ -442,7 +445,7 @@ class Console:
                         else:
                             self.attachments.remember(session,rows[-1]["ref"],private)
                     if base==3:
-                        self.register_image(session,rows[-1]["ref"],attachment,c,z)
+                        self.register_image(session,rows[-1]["ref"],attachment,c,z,t,i)
                     hits += 1
                     if hits > limit:
                         break
@@ -457,11 +460,36 @@ class Console:
         self.visible.update(row["sender"] for row in rows[:limit] if row["sender"])
         return dict(rows=rows[:limit][::-1], more=len(rows)>limit)
 
+    def load_image(self, session, ref):
+        # Resolve both regular and quoted photos from the original type-3 row.
+        # Never accept native IDs, filenames or download URLs from the browser.
+        key = (session, ref)
+        with self.lock:
+            record = self.image_refs.get(key)
+            if not record:
+                return {"error": "图片索引不可用，请刷新会话"}
+            now = time.monotonic()
+            previous = self.image_requests.get(key)
+            if previous and previous[0] == record and now - previous[1] < 30:
+                return previous[2]
+            self.image_requests[key] = (record, now, {"pending": True})
+            self.image_requests.move_to_end(key)
+            if len(self.image_requests) > 256:
+                self.image_requests.popitem(last=False)
+        result = self.bridge.submit("loadimage", session, created=record.created, local_id=record.local_id)
+        with self.lock:
+            if self.image_refs.get(key) == record:
+                if result.get("submitted") or result.get("unknown"):
+                    self.image_requests[key] = (record, now, result)
+                else:
+                    self.image_requests.pop(key, None)
+        return result
+
     def picture(self, session, ref, thumb):
         # Only accept references from previously returned messages, never browser paths.
         with self.lock:
-            digests = self.image_refs.get((session,ref))
-        if not digests:
+            record = self.image_refs.get((session,ref))
+        if not record:
             return {"error":"图片索引不可用，请刷新会话"}
         with self.image_lock:
             if session not in self.resolvers:
@@ -472,15 +500,15 @@ class Console:
             preview = None
             unsupported = False
             found = False
-            for digest in digests:
+            for digest in record.digests:
                 result = resolver.resolve(content_text=digest, in_memory=True, thumbnail=thumb, session_only=True)
                 found |= bool(result.get("image_dat_paths"))
                 unsupported |= bool(result.get("unsupported") or "wxgf" in result.get("image_error", ""))
                 if "image_bytes" not in result:
                     continue
-                if thumb or not result["thumbnail"]:
+                if thumb or result.get("original"):
                     return result
-                if preview is None or result.get("bubble"):
+                if preview is None or not result["thumbnail"] or (preview["thumbnail"] and result.get("bubble")):
                     preview = result
         if preview:
             return dict(preview, unsupported=unsupported)
@@ -604,7 +632,9 @@ class Console:
             raise ValueError("该会话已在微信删除")
         if action in ("send", "deletechat"):
             return self.submit_chat(action, request, session)
-        if action in ("openchat", "loadimage"):
+        if action == "loadimage":
+            return self.load_image(session, clean(request,"ref",100,True))
+        if action == "openchat":
             return {"error": wechat_native.UNAVAILABLE[action]}
         if action == "watchdelete":
             if request.get("confirmed") is not True or session not in self.visible:
@@ -690,6 +720,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type",mime+"; charset=utf-8" if mime in ("text/html","text/css","text/javascript","application/json") else mime)
         if thumbnail:
             self.send_header("X-Thumbnail","1")
+        if preview or thumbnail:
             self.send_header("X-Preview", preview or "thumbnail")
         self.send_header("Content-Length",str(len(data)))
         self.send_header("Cache-Control","no-store")
@@ -772,7 +803,9 @@ class Handler(BaseHTTPRequestHandler):
             if "image_bytes" not in result:
                 return self.reply(404,result)
             mime = {"jpg":"jpeg","tif":"tiff"}.get(result["image_format"],result["image_format"])
-            preview = "bubble" if result.get("bubble") else "thumbnail"
+            preview = "original" if result.get("original") else "standard"
+            if result["thumbnail"]:
+                preview = "bubble" if result.get("bubble") else "thumbnail"
             if result.get("unsupported"):
                 preview += "-unsupported"
             return self.reply(200,result["image_bytes"],"image/"+mime,result["thumbnail"],preview)

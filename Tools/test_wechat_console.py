@@ -316,12 +316,30 @@ class ConsoleTests(unittest.TestCase):
         self.con.execute("UPDATE %s SET message_content=? WHERE local_type=3" % events.table_for(ROOM), (xml,))
         ref = next(r["ref"] for r in self.model.messages(ROOM,0,"",80)["rows"] if r["kind"] == 3)
         self.assertTrue(self.model.picture(ROOM, ref, False)["thumbnail"])
+        thumb.with_name("a"*32+".dat").write_bytes(thumb.read_bytes())
+        self.assertFalse(self.model.picture(ROOM, ref, False)["original"])
         thumb.with_name(other+"_h.dat").write_bytes(thumb.read_bytes())
         self.assertTrue(self.model.picture(ROOM, ref, True)["thumbnail"])
         full = self.model.picture(ROOM, ref, False)
+        self.assertTrue(full["original"])
         self.assertFalse(full["thumbnail"])
         self.assertEqual(full["image_bytes"], image)
         self.assertIn("error", self.model.picture(PEER, ref, False))
+
+    def test_request_uses_quoted_source_and_deduplicates(self):
+        self.quote_fixture()
+        ref = self.model.messages(ROOM,0,"引用图片测试",1)["rows"][0]["card"]["quote"]["imageRef"]
+        local_id, created = self.con.execute("SELECT local_id,create_time FROM %s WHERE local_type=3"
+                                             % events.table_for(ROOM)).fetchone()
+        params = dict(session=ROOM, ref=ref, created=100, localID=100, path="/tmp/ignored")
+        with mock.patch.object(self.model.bridge, "submit", return_value={"submitted": True}) as submit:
+            for invalid in (dict(params,session=PEER), dict(params,ref="message_0.db#999")):
+                self.assertIn("error", self.model.handle("loadimage",invalid))
+            self.model.picture(ROOM,ref,True)
+            submit.assert_not_called()
+            for _ in range(2):
+                self.assertTrue(self.model.handle("loadimage",params)["submitted"])
+            submit.assert_called_once_with("loadimage",ROOM,created=created,local_id=local_id)
 
     def test_image_from_session_only(self):
         image = self.picture_fixture()
