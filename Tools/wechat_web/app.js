@@ -368,8 +368,7 @@ async function markRead(snapshot) {
     people();
   }
   try {
-    const result = await api("read", { session, seq, nativeUnread, cleared, sync: true });
-    if (result.warning && session === sid) toast("会话簿已读，" + result.warning);
+    await api("read", { session, seq, nativeUnread, cleared });
   } catch (e) {
     toast("未能保存已读位置");
     await reload();
@@ -868,7 +867,7 @@ function updateDeletionBanner(warning = "") {
   if (!deleting) return;
   const info = document.createElement("span");
   info.textContent =
-    "「" + title(find(deleting)) + "」" + (warning || "请在微信菜单选择「删除聊天」并确认。");
+    "「" + title(find(deleting)) + "」" + (warning || "正在等待微信端删除记录，最长 5 分钟。");
   box.append(info);
   box.insertAdjacentHTML("beforeend", btn("cancelDelete", "停止等待"));
   deleteTimer = setTimeout(() => {
@@ -883,7 +882,7 @@ function confirmDelete(id) {
   if (deleting) return toast("请先完成上一次删除，或停止等待");
   const linked = [...data.tasks, ...data.reports].some((t) => t.session === id);
   modal(
-    "删除聊天",
+    "同步微信删除记录",
     '<div class="replyTarget">' +
       avatar(title(s), id) +
       '<div class="grow"><b class="cut">' +
@@ -891,12 +890,12 @@ function confirmDelete(id) {
       '</b><small class="cut">' +
       esc(id) +
       "</small></div></div>" +
-      '<p class="deleteNote">将切换到微信，请核对会话，选择「删除聊天」并确认。这会删除本机微信中的聊天记录，无法从会话簿恢复。</p>' +
-      '<div class="note">微信确认删除后，会话簿会清除该会话的本机设置、草稿和监听记录。选择「不显示」不会删除聊天记录。</div>' +
+      '<p class="deleteNote">当前版本没有可用的微信删除接口。开启同步只会等待 5 分钟，不会操作微信或删除微信聊天。</p>' +
+      '<div class="note">仅在这段时间内检测到该聊天已从微信删除，才会清除会话簿中的设置、草稿和监听记录。此操作不可恢复。</div>' +
       (linked ? check("includeRecords", "同时删除该会话的事项台账和已保存总结", false) : ""),
-    "打开微信删除菜单",
+    "等待微信删除记录",
     async (values) => {
-      const result = await api("deletechat", {
+      const result = await api("watchdelete", {
         session: id,
         name: s.name,
         confirmed: true,
@@ -918,16 +917,6 @@ function replyText() {
     body = f.elements.answer.value.trim();
   if (!body) throw Error("请输入回复内容");
   return (f.elements.includeQuote?.checked ? f.dataset.quote + "\n" : "") + body;
-}
-async function copyReply(button) {
-  try {
-    await navigator.clipboard.writeText(replyText());
-    button.textContent = "已复制";
-    $("#failure").hidden = true;
-  } catch (e) {
-    $("#failure").hidden = false;
-    $("#failure").textContent = e.message;
-  }
 }
 function composeReply(message) {
   const session = sid,
@@ -956,17 +945,13 @@ function composeReply(message) {
         : "") +
       field("回复内容", "answer", "", 4000, 5, true) +
       '<div class="note">复制后请在微信核对会话，粘贴并发送。</div>',
-    "复制并打开微信",
+    "复制回复",
     async () => {
-      const text = replyText();
-      await navigator.clipboard.writeText(text);
-      const result = await api("openchat", { session });
-      if (result.warning) throw Error("回复已复制。" + result.warning);
+      await navigator.clipboard.writeText(replyText());
       $("#modal").close();
-      toast("回复已复制，请在微信粘贴并发送");
+      toast("回复已复制，尚未发送");
       return false;
     },
-    btn("copyReply", "仅复制", "copy"),
   );
   $("#editor").dataset.quote = quote;
   $("#editor textarea").focus();
@@ -990,8 +975,6 @@ async function act(b) {
       return;
     case "compose":
       return composeReply(id ? messages[+id] : null);
-    case "copyReply":
-      return copyReply(b);
     case "commands":
       return palette();
     case "details":

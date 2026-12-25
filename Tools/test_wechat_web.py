@@ -191,21 +191,20 @@ class WorkspaceTests(unittest.TestCase):
             page.locator('#people [data-id="123@chatroom"]').click()
             page.locator('.line [data-do=compose]').first.click()
             page.locator("#editor textarea").fill("好的")
-            page.locator("#editor [data-do=copyReply]").click()
+            page.locator("#editor [type=submit]").click()
             self.assertIn("小叶",page.evaluate("window.copied"))
             self.assertTrue(page.evaluate("window.copied").endswith("\n好的"))
+            page.locator('.line [data-do=compose]').first.click()
+            page.locator("#editor textarea").fill("好的")
             page.uncheck("[name=includeQuote]")
-            page.locator("#editor [data-do=copyReply]").click()
+            page.locator("#editor [type=submit]").click()
             self.assertEqual(page.evaluate("window.copied"),"好的")
             page.keyboard.press("Escape")
             page.locator(".toolbar [data-do=compose]").click()
             self.assertFalse(page.locator("#editor blockquote").count())
             page.locator("#editor textarea").fill("测试回复")
-            with mock.patch.object(fixture.console.wechat_native,"open_chat",return_value="") as opened:
-                env.model.native_read = True
-                page.locator("#editor [type=submit]").click()
-                page.locator("#modal").wait_for(state="hidden")
-                self.assertEqual(opened.call_args.args[0], "产品交流小组")
+            page.locator("#editor [type=submit]").click()
+            page.locator("#modal").wait_for(state="hidden")
             self.assertEqual(page.evaluate("window.copied"),"测试回复")
             browser.close()
 
@@ -219,10 +218,9 @@ class WorkspaceTests(unittest.TestCase):
             db.execute("CREATE TABLE SessionTable(username,summary)")
             db.execute("CREATE TABLE SessionDeleteTable(username,delete_time)")
             db.executemany("INSERT INTO SessionTable VALUES(?,'测试')",[(fixture.ROOM,),(fixture.PEER,)])
-        env.model.native_read=True
         env.model.handle("report",dict(session=fixture.ROOM,content="保留总结"))
         env.model.handle("prefs",dict(session=fixture.ROOM,label="本机备注"))
-        with sync_playwright() as driver, mock.patch.object(fixture.console.wechat_native,"open_delete_menu",return_value="") as menu:
+        with sync_playwright() as driver:
             browser = driver.chromium.launch(executable_path=str(CHROME), headless=True)
             page = browser.new_page(viewport={"width":1440,"height":800})
             page.set_default_timeout(5000)
@@ -231,7 +229,7 @@ class WorkspaceTests(unittest.TestCase):
             page.locator('#inspector [data-do=deleteChat]').click()
             self.assertIn("产品交流小组",page.locator("#editor").inner_text())
             page.keyboard.press("Escape")
-            menu.assert_not_called()
+            self.assertFalse(page.locator("#deleteNotice").is_visible())
             button=page.locator('#people [data-session="123@chatroom"]')
             for cancel in (True,False):
                 button.click()
@@ -239,7 +237,7 @@ class WorkspaceTests(unittest.TestCase):
                 page.locator("#editor .danger").click()
                 page.locator("#deleteNotice").wait_for()
                 self.assertEqual(page.locator("#people .person").count(),2)
-                self.assertEqual(menu.call_args.args[0],"产品交流小组")
+                self.assertIn("等待微信",page.locator("#deleteNotice").inner_text())
                 if cancel:
                     page.locator('[data-do=cancelDelete]').click()
                     page.locator("#deleteNotice").wait_for(state="hidden")

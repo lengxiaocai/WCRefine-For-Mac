@@ -139,7 +139,7 @@ function people() {
               (s.id === sid) +
               '"',
           ) +
-          quickButton("deleteChat", "删除聊天", "trash", 'data-session="' + esc(s.id) + '"') +
+          quickButton("deleteChat", "同步微信删除记录", "trash", 'data-session="' + esc(s.id) + '"') +
           "</div>"
         );
       })
@@ -283,7 +283,7 @@ function renderInspector() {
         .join("") || "<p>暂无已保存的总结</p>",
     ) +
     '<div class="detailblock">' +
-    btn("deleteChat", "删除聊天", "trash", 'class="dangerLink" data-session="' + esc(s.id) + '"') +
+    btn("deleteChat", "同步微信删除记录", "trash", 'class="dangerLink" data-session="' + esc(s.id) + '"') +
     "</div></div>";
   box.querySelector(".scroll").scrollTop = scrollTop || 0;
   watchAvatars(box);

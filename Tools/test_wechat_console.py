@@ -161,32 +161,19 @@ class ConsoleTests(unittest.TestCase):
             db.execute("UPDATE SessionTable SET unread_count=1,last_clear_unread_timestamp=101 WHERE username=?", (ROOM,))
         self.assertEqual(sessions()[ROOM]["unread"],1)
 
-    def test_native_read_requires_click_unique_name_and_current_snapshot(self):
+    def test_read_changes_only_console_and_reports_unsynced_to_old_clients(self):
         path = self.args.wechat_account / "session/session.db"
         path.parent.mkdir()
         with console.connect(path, True) as db:
             db.execute("CREATE TABLE SessionTable(username,unread_count,last_clear_unread_timestamp)")
             db.execute("INSERT INTO SessionTable VALUES(?,2,100)", (ROOM,))
-        self.model.native_read = True
-        def select(name, count):
-            self.assertEqual((name, count), ("产品交流小组", 2))
-            with console.connect(path, True) as db:
-                db.execute("UPDATE SessionTable SET unread_count=0,last_clear_unread_timestamp=101")
-            return ""
-        with mock.patch.object(console.wechat_native, "select_unread", side_effect=select) as click:
-            snapshot = next(s for s in self.model.overview()["sessions"] if s["id"] == ROOM)
-            read = dict(session=ROOM, seq=snapshot["seq"], nativeUnread=2, cleared=100)
-            self.model.handle("messages", dict(session=ROOM))
-            self.model.handle("read", read)
-            self.assertTrue(self.model.handle("read",dict(read,sync=True,nativeUnread=1))["warning"])
-            self.model.names[PEER] = self.model.names[ROOM]
-            self.assertTrue(self.model.handle("read",dict(read,sync=True))["warning"])
-            self.model.names[PEER] = "小叶"
-            click.assert_not_called()
-            self.assertFalse(self.model.handle("read",dict(read,sync=True))["warning"])
-            self.assertFalse(self.model.handle("read",dict(read,sync=True))["warning"])
-            click.assert_called_once()
-            self.assertFalse(any(s["nativeUnread"] for s in self.model.overview()["sessions"]))
+        state = self.model.overview()
+        self.assertEqual(state["state"]["nativeActions"], [])
+        snapshot = next(s for s in state["sessions"] if s["id"] == ROOM)
+        read = dict(session=ROOM, seq=snapshot["seq"], nativeUnread=2, cleared=100, sync=True)
+        self.assertIn("未更改", self.model.handle("read",read)["warning"])
+        updated = next(s for s in self.model.overview()["sessions"] if s["id"] == ROOM)
+        self.assertEqual((updated["unread"], updated["nativeUnread"]), (0, 2))
 
     def test_delete_only_after_verified_native_removal(self):
         path = self.args.wechat_account / "session/session.db"
@@ -195,19 +182,18 @@ class ConsoleTests(unittest.TestCase):
             db.execute("CREATE TABLE SessionTable(username,is_hidden)")
             db.execute("CREATE TABLE SessionDeleteTable(username,delete_time)")
             db.executemany("INSERT INTO SessionTable VALUES(?,0)",[(ROOM,),(PEER,)])
-        self.model.native_read = True
         self.model.overview()
         for uid in (ROOM,PEER):
             self.model.handle("report",dict(session=uid,content="独立记录"))
             self.model.handle("task",dict(session=uid,title="事项",status="待处理",category="跟进"))
             self.model.handle("prefs",dict(session=uid,note="备注"))
         request=dict(session=ROOM,name="产品交流小组",includeRecords=True)
-        with mock.patch.object(console.wechat_native,"open_delete_menu",return_value="") as menu:
-            with self.assertRaises(ValueError):
-                self.model.handle("deletechat",request)
-            menu.assert_not_called()
-            self.model.handle("deletechat",dict(request,confirmed=True))
-            self.assertEqual(menu.call_count,1)
+        with self.assertRaises(ValueError):
+            self.model.handle("watchdelete",request)
+        self.assertTrue(self.model.handle("deletechat",dict(request,confirmed=True))["error"])
+        with console.connect(self.model.data) as db:
+            self.assertFalse(db.execute("SELECT 1 FROM deletion_requests").fetchall())
+        self.assertTrue(self.model.handle("watchdelete",dict(request,confirmed=True))["watching"])
         with console.connect(path, True) as db:
             db.execute("UPDATE SessionTable SET is_hidden=1 WHERE username=?",(ROOM,))
             db.execute("INSERT INTO SessionDeleteTable VALUES(?,unixepoch())",(ROOM,))
