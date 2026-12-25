@@ -78,6 +78,44 @@ class WorkspaceTests(unittest.TestCase):
             self.assertNotIn("99+",page.title())
             browser.close()
 
+    def test_image_click_before_thumbnail_and_automatic_full_size(self):
+        import threading
+        env = fixture.ConsoleTests()
+        self.addCleanup(env.doCleanups)
+        env.setUp()
+        png = env.quote_fixture()
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        original = env.model.picture
+        def delayed(session, ref, thumb):
+            if thumb:
+                gate.wait(5)
+            return original(session, ref, thumb)
+        env.model.picture = delayed
+        with sync_playwright() as driver:
+            browser = driver.chromium.launch(executable_path=str(CHROME), headless=True)
+            page = browser.new_page()
+            page.set_default_timeout(5000)
+            page.goto((env.root / "微信会话管理.html").as_uri())
+            page.locator('#people [data-id="123@chatroom"]').click()
+            photo = page.locator(".photo:not(.quoted-photo)")
+            self.assertFalse(photo.locator("img").count())
+            photo.click()
+            page.locator('#viewer span').filter(has_text="仅有缩略图").wait_for()
+            self.assertGreater(page.locator("#viewer img").bounding_box()["width"], 400)
+            gate.set()
+            path = next(env.root.rglob("*_t.dat"))
+            path.with_name(path.name.replace("_t.dat","_h.dat")).write_bytes(bytes(b ^ 0x5A for b in png))
+            page.locator('#viewer span').filter(has_text="本地大图").wait_for()
+            page.keyboard.press("Escape")
+            page.locator(".quoted-photo").click()
+            page.locator('#viewer span').filter(has_text="本地大图").wait_for()
+            page.locator("#viewer img").click()
+            page.locator("#viewer img.zoom").wait_for()
+            page.keyboard.press("Escape")
+            self.assertFalse(page.locator("#viewer").is_visible())
+            browser.close()
+
     def test_local_workspace(self):
         env = fixture.ConsoleTests()
         self.addCleanup(env.doCleanups)

@@ -1243,16 +1243,24 @@ dialog::backdrop {
   cursor: zoom-out;
 }
 #viewer img {
-  max-width: 96vw;
-  max-height: 85dvh;
+  width: min(96vw, calc(84dvh * var(--aspect, 1)));
+  height: auto;
   object-fit: contain;
   cursor: zoom-in;
 }
 #viewer img.zoom {
-  max-width: none;
-  max-height: none;
+  height: auto;
+  min-width: min(175vw, calc(150dvh * var(--aspect, 1)));
+  width: auto;
   flex-shrink: 0;
   cursor: zoom-out;
+}
+#viewer span button {
+  margin-left: 10px;
+  padding: 4px 9px;
+  background: #ffffff24;
+  border: 1px solid #ffffff42;
+  color: white;
 }
 #viewer span {
   position: fixed;

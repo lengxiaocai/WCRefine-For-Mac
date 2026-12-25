@@ -49,7 +49,7 @@ function richText(text) {
     .join("");
 }
 function renderMessage(m, i) {
-  if (m.kind === 3) return btn("retry", "正在加载…", "", 'class="photo" data-ref="' + esc(m.ref) + '"');
+  if (m.kind === 3) return btn("preview", "正在加载…", "", 'class="photo" data-ref="' + esc(m.ref) + '"');
   const c = m.card;
   if (!c) return '<div class="bubble">' + richText(m.text) + "</div>";
   if ([10000, 10002].includes(m.kind) || c.label === "拍一拍")
@@ -63,7 +63,7 @@ function renderMessage(m, i) {
       "</b>" +
       (c.quote.imageRef
         ? btn(
-            "retry",
+            "preview",
             "加载图片…",
             "",
             'class="photo quoted-photo" aria-label="查看引用图片" data-ref="' + esc(c.quote.imageRef) + '"',

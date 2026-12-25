@@ -234,7 +234,6 @@ function clearImages() {
 async function thumbnail(button, session) {
   const ref = button.dataset.ref,
     key = JSON.stringify([session, ref]);
-  button.disabled = true;
   button.textContent = "加载图片…";
   try {
     let url = thumbCache.get(key);
@@ -254,14 +253,10 @@ async function thumbnail(button, session) {
     img.src = url;
     await img.decode();
     button.replaceChildren(img);
-    button.dataset.do = "preview";
     button.title = "查看大图";
   } catch (e) {
     button.textContent = (e.name === "EncodingError" ? "浏览器不支持该图片" : e.message) + " · 点击重试";
-    button.dataset.do = "retry";
     button.title = "重新读取图片";
-  } finally {
-    button.disabled = false;
   }
 }
 function observeImages(box) {
@@ -281,42 +276,86 @@ function observeImages(box) {
   for (const el of box.querySelectorAll(".photo,.cover,.sticker")) imageObserver.observe(el);
 }
 const viewer = $("#viewer");
-viewer.addEventListener("close", () => {
+function releasePreview() {
   pendingPreview++;
   if (previewUrl) URL.revokeObjectURL(previewUrl);
   previewUrl = null;
   viewer.replaceChildren();
+}
+viewer.addEventListener("close", () => {
+  if (!viewer.open) releasePreview();
 });
 viewer.addEventListener("click", (e) => {
-  if (e.target.tagName === "IMG") e.target.classList.toggle("zoom");
-  else viewer.close();
+  if (e.target.tagName === "IMG") {
+    e.target.classList.toggle("zoom");
+  } else if (!e.target.closest("button")) viewer.close();
 });
 async function preview(button) {
-  const revision = ++pendingPreview;
+  releasePreview();
+  const revision = pendingPreview,
+    session = sid,
+    ref = button.dataset.ref;
+  const active = () => viewer.open && pendingPreview === revision && session === sid;
   const label = document.createElement("span");
+  label.setAttribute("role", "status");
   label.textContent = "正在读取大图…";
-  const img = button.querySelector("img").cloneNode();
-  viewer.replaceChildren(img, label);
-  viewer.showModal();
-  try {
-    const result = await api("image", { session: sid, ref: button.dataset.ref, thumbnail: false });
-    if (!viewer.open || pendingPreview !== revision) return;
-    previewUrl = URL.createObjectURL(result.blob);
-    const full = new Image();
-    full.src = previewUrl;
-    full.alt = "微信图片";
-    await full.decode();
-    if (!viewer.open || pendingPreview !== revision) return;
-    img.replaceWith(full);
-    label.textContent =
-      (result.thumbnail ? "仅有缩略图" : "本地图片") +
-      " · " +
-      full.naturalWidth +
-      " × " +
-      full.naturalHeight +
-      " · 点图缩放，点击空白关闭";
-  } catch (e) {
-    label.textContent = "大图不可用，当前为缩略图 · 点击空白关闭";
+  const img = button.querySelector("img");
+  if (img) {
+    viewer.style.setProperty("--aspect", img.naturalWidth / img.naturalHeight);
+    viewer.append(img.cloneNode());
+  }
+  viewer.append(label);
+  if (!viewer.open) viewer.showModal();
+  viewer.scrollTop = viewer.scrollLeft = 0;
+  const retry = document.createElement("button");
+  retry.type = "button";
+  retry.textContent = "重新读取";
+  retry.onclick = () => preview(button);
+  // A download can finish while the viewer is open. Only replace this preview,
+  // and never let a stale request reopen a closed dialog or change another photo.
+  for (const delay of [0, 1200, 2500, 5000]) {
+    if (delay) await sleepUntilRetry(delay);
+    if (!active()) return;
+    let url;
+    try {
+      const result = await api("image", { session, ref, thumbnail: false });
+      if (!active()) return;
+      if (result.thumbnail && previewUrl) continue;
+      url = URL.createObjectURL(result.blob);
+      const full = new Image();
+      full.src = url;
+      full.alt = "微信图片";
+      await full.decode();
+      if (!active()) return;
+      viewer.style.setProperty("--aspect", full.naturalWidth / full.naturalHeight);
+      const current = viewer.querySelector("img");
+      if (current?.classList.contains("zoom")) full.className = "zoom";
+      if (current) current.replaceWith(full);
+      else viewer.prepend(full);
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      previewUrl = url;
+      url = null;
+      label.textContent =
+        (result.thumbnail ? "仅有缩略图 · 已放大" : "本地大图") +
+        " · " +
+        full.naturalWidth +
+        " × " +
+        full.naturalHeight +
+        " · 点图缩放，点击空白关闭";
+      if (!result.thumbnail) return;
+      label.append(retry);
+    } catch (e) {
+      if (!active() || previewUrl) return;
+      const thumb = button.querySelector("img");
+      if (!viewer.querySelector("img") && thumb) {
+        viewer.style.setProperty("--aspect", thumb.naturalWidth / thumb.naturalHeight);
+        viewer.prepend(thumb.cloneNode());
+      }
+      label.textContent = viewer.querySelector("img") ? "大图尚未同步，已放大缩略图" : e.message;
+      label.append(retry);
+    } finally {
+      if (url) URL.revokeObjectURL(url);
+    }
   }
 }
 async function markRead(snapshot) {
@@ -837,8 +876,6 @@ async function act(b) {
       return cardAction(b);
     case "preview":
       return preview(b);
-    case "retry":
-      return thumbnail(b, sid);
     case "nav":
       show(id);
       if (id === "chat") $("main").classList.remove("detail");
