@@ -604,9 +604,10 @@ async function reload(force = false) {
     }
     data = await api("overview", { refresh: force });
     if (deleting && !find(deleting)) {
+      const synced = data.state.syncedDeletions.includes(deleting);
       deleting = "";
       updateDeletionBanner();
-      toast("微信已删除该聊天，会话簿已同步");
+      toast(synced ? "微信已删除该聊天，会话簿已同步" : "会话已从列表移除，请核对微信删除记录");
     }
     if (!find(sid) && (sid || data.sessions.length)) {
       if (sid) {
@@ -904,6 +905,29 @@ function updateDeletionBanner(warning = "") {
     toast("未收到微信删除确认");
   }, 300000);
 }
+let deletingNow = false;
+async function deleteNow(button) {
+  const id = button.dataset.session;
+  const s = find(id);
+  if (!s || sid !== id || !canUse(s, "deletechat") || deletingNow) return;
+  if (deleting) return toast("请等待上一次删除完成");
+  deletingNow = button.disabled = true;
+  try {
+    const result = await api("deletechat", {
+      session: id,
+      name: s.name,
+      seq: s.seq,
+      confirmed: true,
+      includeRecords: !!$("#inspector [name=includeRecords]")?.checked,
+    });
+    if (!result.submitted || !result.watching) return;
+    deleting = id;
+    updateDeletionBanner("已向微信提交删除，正在等待删除记录。停止等待不会撤销删除。");
+    await reload();
+  } finally {
+    deletingNow = button.disabled = false;
+  }
+}
 function confirmDelete(id) {
   const s = find(id);
   if (!s) return;
@@ -918,7 +942,7 @@ function confirmDelete(id) {
       '</b><small class="cut">' +
       esc(id) +
       "</small></div></div>" +
-      '<p class="deleteNote">当前版本没有可用的微信删除接口。开启同步只会等待 5 分钟，不会操作微信或删除微信聊天。</p>' +
+      '<p class="deleteNote">当前会话未连接微信删除接口。开启同步只会等待 5 分钟，不会操作微信或删除微信聊天。</p>' +
       '<div class="note">仅在这段时间内检测到该聊天已从微信删除，才会清除会话簿中的设置、草稿和监听记录。此操作不可恢复。</div>' +
       (linked ? check("includeRecords", "同时删除该会话的事项台账和已保存总结", false) : ""),
     "等待微信删除记录",
@@ -1037,6 +1061,8 @@ async function act(b) {
       await navigator.clipboard.writeText(replyText());
       b.textContent = "已复制";
       return;
+    case "deleteNow":
+      return deleteNow(b);
     case "deleteChat":
       return confirmDelete(b.dataset.session);
     case "cancelDelete":

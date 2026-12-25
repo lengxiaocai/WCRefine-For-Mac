@@ -258,3 +258,59 @@ class WorkspaceTests(unittest.TestCase):
             page.locator(".person").wait_for()
             self.assertEqual(page.locator(".person").count(),1)
             browser.close()
+
+    def test_default_native_actions_without_extra_dialogs(self):
+        env = fixture.ConsoleTests()
+        self.addCleanup(env.doCleanups)
+        env.setUp()
+        path = env.args.wechat_account / "session/session.db"
+        path.parent.mkdir()
+        with fixture.console.connect(path, True) as db:
+            db.execute("CREATE TABLE SessionTable(username,unread_count,last_clear_unread_timestamp)")
+            db.execute("INSERT INTO SessionTable VALUES(?,2,100)", (fixture.ROOM,))
+            db.execute("CREATE TABLE SessionDeleteTable(username,delete_time)")
+        env.model.handle("prefs", dict(session=fixture.ROOM, enabled=True, keyword="导出", answer="草稿"))
+        env.insert(fixture.ROOM, 2, "请问如何导出")
+        env.scan()
+        env.model.process_rules()
+        bridge = env.model.bridge
+        bridge.probe = mock.Mock(return_value=(None, ["read", "send", "deletechat"]))
+        bridge.submit = mock.Mock(return_value={"submitted": True})
+        with sync_playwright() as driver:
+            browser = driver.chromium.launch(executable_path=str(CHROME), headless=True)
+            page = browser.new_page(viewport={"width": 1440, "height": 800})
+            page.set_default_timeout(6000)
+            dialogs, errors = [], []
+            page.on("dialog", lambda dialog: (dialogs.append(dialog.type), dialog.dismiss()))
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.goto((env.root / "微信会话管理.html").as_uri())
+            with page.expect_response("**/api/read"):
+                page.locator('#people [data-id="123@chatroom"]').click()
+            bridge.submit.assert_called_once_with("read", fixture.ROOM)
+            page.locator(".line [data-do=compose]").first.click()
+            page.locator("#editor textarea").fill("回复内容")
+            page.locator("#editor [type=submit]").click()
+            page.locator("#modal").wait_for(state="hidden")
+            args = bridge.submit.call_args.args
+            self.assertEqual(args[:2], ("send", fixture.ROOM))
+            self.assertTrue(args[2].endswith("」\n回复内容"))
+            page.locator('#inspector [data-do=review]').click()
+            page.locator("#editor textarea").fill("修改后的回复")
+            send = page.locator('[data-do=sendDraft]')
+            bridge.submit.return_value = {"error":"发送失败"}
+            send.click()
+            page.locator("#failure").wait_for()
+            self.assertEqual(env.model.overview()["drafts"][0]["status"], "待审核")
+            bridge.submit.return_value = {"submitted":True}
+            with page.expect_response("**/api/draft"):
+                send.click()
+            bridge.submit.assert_called_with("send", fixture.ROOM, "修改后的回复")
+            self.assertEqual(env.model.overview()["drafts"][0]["status"], "已处理")
+            self.assertEqual(page.locator('#people [data-do=deleteNow]').count(), 0)
+            page.locator('#inspector [data-do=deleteNow]').click()
+            page.locator("#deleteNotice").wait_for()
+            bridge.submit.assert_called_with("deletechat", fixture.ROOM, "")
+            self.assertEqual(bridge.submit.call_count, 5)
+            self.assertEqual(page.locator("#people .person").count(), 2)
+            self.assertEqual((dialogs, errors), ([], []))
+            browser.close()

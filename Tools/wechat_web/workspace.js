@@ -139,7 +139,9 @@ function people() {
               (s.id === sid) +
               '"',
           ) +
-          quickButton("deleteChat", "同步微信删除记录", "trash", 'data-session="' + esc(s.id) + '"') +
+          (canUse(s, "deletechat")
+            ? ""
+            : quickButton("deleteChat", "同步微信删除记录", "trash", 'data-session="' + esc(s.id) + '"')) +
           "</div>"
         );
       })
@@ -226,6 +228,7 @@ function renderInspector() {
       symbol,
       'class="detailitem" data-id="' + t.id + '"',
     );
+  const includeRecords = box.dataset.session === sid && !!box.querySelector("[name=includeRecords]")?.checked;
   const scrollTop = box.dataset.session === sid ? box.querySelector(".scroll")?.scrollTop : 0;
   box.dataset.session = sid;
   box.innerHTML =
@@ -283,7 +286,13 @@ function renderInspector() {
         .join("") || "<p>暂无已保存的总结</p>",
     ) +
     '<div class="detailblock">' +
-    btn("deleteChat", "同步微信删除记录", "trash", 'class="dangerLink" data-session="' + esc(s.id) + '"') +
+    (canUse(s, "deletechat")
+      ? '<p class="deleteNote">立即删除本机微信中的聊天记录及会话簿设置、草稿和监听记录，无法恢复。</p>' +
+        (data.tasks.some((t) => t.session === sid) || reports.length
+          ? check("includeRecords", "同时删除事项台账和已保存总结", includeRecords)
+          : "") +
+        btn("deleteNow", "彻底删除聊天", "trash", 'class="dangerLink" data-session="' + esc(s.id) + '"')
+      : btn("deleteChat", "同步微信删除记录", "trash", 'class="dangerLink" data-session="' + esc(s.id) + '"')) +
     "</div></div>";
   box.querySelector(".scroll").scrollTop = scrollTop || 0;
   watchAvatars(box);

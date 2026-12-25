@@ -1650,6 +1650,15 @@ button.main.danger:hover {
 .deleteNote {
   line-height: 1.75;
 }
+.detailblock .deleteNote,
+.detailblock label.row {
+  margin: 0 0 10px;
+}
+.detailblock label.row {
+  font-size: 12px;
+  gap: 6px;
+  align-items: center;
+}
 #deleteNotice {
   margin: 8px 12px 0;
   padding: 10px;
