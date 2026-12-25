@@ -1,0 +1,375 @@
+"use strict";
+let compact = localStorage.getItem("compactThreads") === "1";
+const narrow = matchMedia("(max-width: 1160px)");
+const wide = matchMedia("(min-width: 1440px)");
+function defaultDetails() {
+  const saved = localStorage.getItem("detailOpen");
+  return !narrow.matches && (saved === null ? wide.matches : saved === "1");
+}
+let detailOpen = defaultDetails();
+let commandPosition = 0;
+const quickButton = (action, title, symbol, other = "") =>
+  btn(action, "", symbol, 'class="square" title="' + title + '" aria-label="' + title + '" ' + other);
+const chip = (label, symbol, tone = "") =>
+  '<span class="chip ' + tone + '">' + icon(symbol, 13) + esc(label) + "</span>";
+function drawNav() {
+  const state = data.state;
+  const counts = {
+    chat: data.sessions.length,
+    ledger: data.tasks.filter(todo).length,
+    reply: data.drafts.filter((d) => d.status === "待审核").length,
+    reports: data.reports.length,
+  };
+  const nav = $("nav"),
+    current = nav.querySelector(":focus")?.dataset.id;
+  nav.innerHTML = Object.entries(pages)
+    .map(([id, label]) => {
+      const count = counts[id];
+      const indicator = count > 0 && ["ledger", "reply"].includes(id) ? "<b>" + count + "</b>" : "";
+      return btn(
+        "nav",
+        "<span>" + label + "</span>" + indicator,
+        id,
+        'aria-label="' +
+          label +
+          '" data-tip="' +
+          label +
+          " · " +
+          count +
+          '" data-id="' +
+          id +
+          '" ' +
+          (id === page ? 'aria-current="page" class="active"' : ""),
+      );
+    })
+    .join("");
+  if (current) nav.querySelector('[data-id="' + current + '"]')?.focus({ preventScroll: true });
+  const status = $("#status");
+  status.className = state.error || !state.pid ? "error" : "";
+  status.title = state.warning || "最近扫描 " + short(state.checked);
+  status.innerHTML = "<i></i><span>" + (state.error ? "异常" : state.pid ? "监听中" : "已停止") + "</span>";
+  $("#refresh").innerHTML = icon("refresh");
+  $("#commands").innerHTML = icon("command");
+  $("#closePalette").innerHTML = icon("close", 16);
+  $("#magnifier").innerHTML = $("#commandIcon").innerHTML = icon("search", 16);
+}
+function people() {
+  const word = $("#filter").value.trim().toLowerCase();
+  const pending = new Map();
+  for (const t of data.tasks) if (todo(t)) pending.set(t.session, (pending.get(t.session) || 0) + 1);
+  const list = data.sessions.filter(
+    (s) =>
+      (type === "全部" ||
+        (type === "置顶"
+          ? s.prefs.pinned
+          : type === "拟稿"
+            ? s.prefs.enabled
+            : group(s) === (type === "群聊"))) &&
+      [s.name, s.id, s.prefs.label, s.prefs.note].join(" ").toLowerCase().includes(word),
+  );
+  $("#list").classList.toggle("compact", compact);
+  $("#display").innerHTML = icon(compact ? "list" : "layout", 15) + (compact ? "展开" : "紧凑");
+  $("#display").title = compact ? "显示最近消息预览" : "隐藏最近消息预览";
+  $("#display").setAttribute("aria-pressed", String(compact));
+  $("#count").textContent = list.length;
+  $("#types").innerHTML = ["全部", "群聊", "私聊", "置顶", "拟稿"]
+    .map((t) =>
+      btn("type", t, "", 'aria-pressed="' + (t === type) + '" class="' + (t === type ? "active" : "") + '"'),
+    )
+    .join("");
+  const box = $("#people");
+  const active = box.querySelector(":focus")?.dataset.id;
+  box.innerHTML =
+    list
+      .map((s) => {
+        const n = pending.get(s.id) || 0;
+        const badges = [
+          group(s) ? chip("群聊", "users", "blue") : chip("私聊", "user", "amber"),
+          s.prefs.enabled ? chip("自动拟稿", "spark", "purple") : "",
+          s.prefs.pinned ? chip("已置顶", "pin") : "",
+          n ? chip(n + " 项待办", "ledger", "red") : "",
+        ];
+        const preview = s.preview || s.prefs.note || "暂无消息预览";
+        return btn(
+          "person",
+          '<span class="identity">' +
+            avatar(title(s), s.id) +
+            '<b class="cut">' +
+            esc(title(s)) +
+            "</b><time>" +
+            short(s.time) +
+            "</time></span>" +
+            (compact ? "" : '<span class="snippet cut">' + esc(preview) + "</span>") +
+            '<span class="chips">' +
+            badges.join("") +
+            "</span>",
+          "",
+          'data-id="' +
+            esc(s.id) +
+            '" class="person ' +
+            (s.id === sid ? "active" : "") +
+            '" aria-pressed="' +
+            (s.id === sid) +
+            '"',
+        );
+      })
+      .join("") || '<div class="empty">没有匹配的会话</div>';
+  if (active)
+    Array.from(box.children)
+      .find((b) => b.dataset.id === active)
+      ?.focus({ preventScroll: true });
+  watchAvatars(box);
+}
+function chat() {
+  const s = find(sid);
+  if (!s) {
+    $("#inspector").hidden = true;
+    $("#chat").innerHTML = '<div class="empty">暂无会话</div>';
+    return;
+  }
+  const n = data.tasks.filter((t) => t.session === sid && todo(t)).length;
+  $("#chat").innerHTML =
+    "<header>" +
+    btn("back", "", "back", 'class="back square" aria-label="返回列表"') +
+    avatar(title(s), s.id) +
+    '<div class="grow"><h2 class="cut">' +
+    esc(title(s)) +
+    '</h2><small class="cut" title="' +
+    esc(s.id) +
+    '">' +
+    (group(s) ? "群聊" : "私聊") +
+    "<em>·</em>" +
+    esc(s.id) +
+    "</small></div>" +
+    '<div class="headerActions">' +
+    quickButton("focusSearch", "搜索消息", "search", 'aria-expanded="' + !!(day || query) + '"') +
+    quickButton("prefs", "会话设置", "prefs") +
+    quickButton("details", "会话详情", "panel") +
+    "</div></header>" +
+    '<div class="bar searchbar"' +
+    (day || query ? "" : " hidden") +
+    '><label class="find">' +
+    icon("search", 16) +
+    '<input id="search" type="search" placeholder="查找消息或发送者" aria-label="搜索消息" value="' +
+    esc(query) +
+    '"></label><select id="period" aria-label="时间范围">' +
+    range(day) +
+    "</select>" +
+    btn("search", "搜索") +
+    quickButton("clearSearch", "关闭搜索", "close") +
+    "</div>" +
+    '<div id="messages" class="scroll"><div class="empty">正在读取记录…</div></div>' +
+    '<div class="bottom"><div class="toolbar">' +
+    btn("add", "新增事项<kbd>N</kbd>", "ledger") +
+    btn("summary", "生成总结<kbd>S</kbd>", "spark") +
+    btn("prefs", s.prefs.enabled ? '拟稿已开<i class="dot"></i>' : "回复设置<kbd>R</kbd>", "reply") +
+    btn("details", "详情" + (n ? " · " + n : ""), "panel") +
+    "</div></div>";
+  watchAvatars($("#chat header"));
+  renderInspector();
+  loadChat();
+}
+function renderInspector() {
+  const s = find(sid),
+    box = $("#inspector");
+  box.hidden = !(page === "chat" && s && detailOpen);
+  $("#chat header [data-do=details]")?.setAttribute("aria-expanded", String(!box.hidden));
+  if (box.hidden) return;
+  const tasks = data.tasks.filter((t) => t.session === sid && todo(t));
+  const reports = data.reports.filter((t) => t.session === sid);
+  const drafts = data.drafts.filter((d) => d.session === sid && d.status === "待审核");
+  const section = (heading, items, action, symbol, placeholder, rows) =>
+    '<div class="detailblock"><div class="between"><h3>' +
+    heading +
+    " <small>" +
+    items.length +
+    "</small></h3>" +
+    quickButton(action, placeholder, symbol) +
+    "</div>" +
+    rows +
+    "</div>";
+  const item = (action, t, content, symbol) =>
+    btn(
+      action,
+      '<span class="cut">' + esc(content) + "</span>",
+      symbol,
+      'class="detailitem" data-id="' + t.id + '"',
+    );
+  const scrollTop = box.dataset.session === sid ? box.querySelector(".scroll")?.scrollTop : 0;
+  box.dataset.session = sid;
+  box.innerHTML =
+    '<header class="between"><h2>会话详情</h2>' +
+    quickButton("details", "关闭详情", "close") +
+    '</header><div class="scroll">' +
+    '<div class="detailblock"><div class="row">' +
+    avatar(title(s), s.id) +
+    '<div class="grow"><h3 class="cut">' +
+    esc(title(s)) +
+    '</h3><small class="cut">' +
+    esc(s.id) +
+    "</small></div>" +
+    quickButton("copyID", "复制会话 ID", "copy") +
+    "</div>" +
+    "<dl><dt>会话类型</dt><dd>" +
+    chip(group(s) ? "群聊" : "私聊", group(s) ? "users" : "user", "blue") +
+    "</dd><dt>最近消息</dt><dd>" +
+    esc(s.time ? stamp(s.time) : "暂无") +
+    "</dd><dt>自动拟稿</dt><dd>" +
+    (s.prefs.enabled ? "已开启" : "已关闭") +
+    "</dd><dt>置顶会话</dt><dd>" +
+    (s.prefs.pinned ? "已置顶" : "未置顶") +
+    "</dd></dl>" +
+    '<div class="between"><h3>会话备注</h3>' +
+    quickButton("prefs", "编辑备注", "edit") +
+    "</div><p>" +
+    esc(s.prefs.note || "暂无备注") +
+    "</p></div>" +
+    section(
+      "待办事项",
+      tasks,
+      "add",
+      "add",
+      "新增事项",
+      tasks.map((t) => item("edit", t, t.title, "ledger")).join("") || "<p>暂无待办事项</p>",
+    ) +
+    section(
+      "待审回复",
+      drafts,
+      "prefs",
+      "prefs",
+      "回复设置",
+      drafts.map((t) => item("review", t, t.answer, "reply")).join("") || "<p>暂无待审核的草稿</p>",
+    ) +
+    section(
+      "会话总结",
+      reports,
+      "summary",
+      "add",
+      "生成总结",
+      reports
+        .slice(0, 5)
+        .map((t) => item("readSummary", t, stamp(t.created), "reports"))
+        .join("") || "<p>暂无已保存的总结</p>",
+    ) +
+    "</div>";
+  box.querySelector(".scroll").scrollTop = scrollTop || 0;
+  watchAvatars(box);
+}
+for (const breakpoint of [narrow, wide])
+  breakpoint.addEventListener("change", () => {
+    detailOpen = defaultDetails();
+    if (data) renderInspector();
+  });
+function toggleDetails() {
+  detailOpen = !detailOpen;
+  if (!narrow.matches) localStorage.setItem("detailOpen", detailOpen ? "1" : "0");
+  renderInspector();
+  if (detailOpen && innerWidth <= 1160) $("#inspector button")?.focus();
+}
+function focusSearch(reset = false) {
+  const bar = $(".searchbar");
+  if (!bar) return;
+  bar.hidden = reset;
+  $("#chat header [data-do=focusSearch]").setAttribute("aria-expanded", String(!reset));
+  if (reset) {
+    query = "";
+    day = 0;
+    limit = 80;
+    $("#search").value = "";
+    $("#period").value = "0";
+    loadChat();
+  } else $("#search").focus();
+}
+function commandList() {
+  const word = $("#commandInput").value.trim().toLowerCase();
+  const actions = [
+    ...Object.entries(pages).map(([id, label]) => ["nav", id, label, id, ""]),
+    ["add", "", "新增事项", "add", "N"],
+    ["summary", "", "生成总结", "spark", "S"],
+    ["prefs", "", "会话设置", "prefs", "R"],
+  ];
+  const items = actions
+    .filter((a) => a[2].includes(word))
+    .map(([act, id, label, symbol, key]) =>
+      btn(
+        act,
+        "<span>" + label + "</span>" + (key ? "<kbd>" + key + "</kbd>" : ""),
+        symbol,
+        'data-id="' + id + '"',
+      ),
+    );
+  const sessions = data.sessions
+    .filter((s) => [s.id, s.name, s.prefs.label].join(" ").toLowerCase().includes(word))
+    .slice(0, 12);
+  const options = sessions.map((s) =>
+    btn(
+      "person",
+      avatar(title(s), s.id) + '<span class="cut">' + esc(title(s)) + "</span>",
+      "",
+      'data-id="' + esc(s.id) + '"',
+    ),
+  );
+  const box = $("#commandItems");
+  box.innerHTML =
+    (items.length ? "<small>操作</small>" + items.join("") : "") +
+      (options.length ? "<small>会话</small>" + options.join("") : "") ||
+    '<div class="empty">没有匹配项</div>';
+  commandPosition = 0;
+  box.querySelector("button")?.classList.add("active");
+  box.scrollTop = 0;
+  watchAvatars(box);
+}
+document.querySelector("#closePalette").onclick = () => $("#palette").close();
+function palette() {
+  $("#commandInput").value = "";
+  $("#palette").showModal();
+  commandList();
+  $("#commandInput").focus();
+}
+document.addEventListener("keydown", (e) => {
+  if (!data || e.isComposing) return;
+  const key = e.key.toLowerCase();
+  if ($("#palette").open) {
+    const commands = document.querySelectorAll("#commandItems button");
+    if (!commands.length || e.target !== $("#commandInput")) return;
+    if (key === "enter") {
+      e.preventDefault();
+      commands[commandPosition].click();
+    }
+    if (key === "arrowup" || key === "arrowdown") {
+      e.preventDefault();
+      commands[commandPosition].classList.remove("active");
+      commandPosition = (commandPosition + (key === "arrowup" ? -1 : 1) + commands.length) % commands.length;
+      commands[commandPosition].classList.add("active");
+      commands[commandPosition].scrollIntoView({ block: "nearest" });
+    }
+    return;
+  }
+  if (document.querySelector("dialog[open]")) return;
+  if ((e.metaKey || e.ctrlKey) && key === "k") {
+    e.preventDefault();
+    palette();
+    return;
+  }
+  if (key === "escape" && page === "chat") {
+    if (detailOpen && innerWidth <= 1160) toggleDetails();
+    else if (!$(".searchbar")?.hidden) focusSearch(true);
+    return;
+  }
+  if (
+    e.metaKey ||
+    e.ctrlKey ||
+    e.altKey ||
+    e.target.closest("input,select,textarea,[contenteditable]") ||
+    page !== "chat"
+  )
+    return;
+  if (key === "/") {
+    e.preventDefault();
+    if (narrow.matches && detailOpen) toggleDetails();
+    $("main").classList.remove("detail");
+    $("#filter").focus();
+  } else if (key === "n") task();
+  else if (key === "s") summary();
+  else if (key === "r") prefs(sid);
+});

@@ -7,30 +7,58 @@
     <link rel="icon" href="/logo.svg" />
     <link rel="stylesheet" href="/app.css" />
     <script defer src="/cards.js"></script>
+    <script defer src="/workspace.js"></script>
     <script defer src="/app.js"></script>
   </head>
   <body>
     <aside>
-      <div class="brand"><img width="36" height="36" src="/logo.svg" alt="" />会话簿</div>
-      <div class="sub">微信工作台</div>
+      <div class="brand" title="会话簿"><img width="26" height="26" src="/logo.svg" alt="会话簿" /></div>
       <nav aria-label="工作区"></nav>
       <footer>
+        <button id="commands" data-do="commands" aria-label="快捷操作" title="快捷操作 ⌘ K"></button>
+        <button id="refresh" aria-label="刷新会话" title="刷新会话"></button>
         <div id="status" role="status">正在连接</div>
-        <button id="refresh">刷新会话</button>
       </footer>
     </aside>
     <main>
       <section id="list">
         <div class="head">
-          <h1>会话管理 <small id="count"></small></h1>
-          <input type="search" id="filter" placeholder="搜索会话、备注或微信 ID" aria-label="查找会话" />
+          <div class="between">
+            <h1>会话簿 <small id="count"></small></h1>
+            <button id="display" data-do="display" aria-label="切换会话密度"></button>
+          </div>
+          <label class="find"
+            ><span id="magnifier"></span>
+            <input type="search" id="filter" placeholder="搜索会话、备注或微信 ID" aria-label="查找会话" />
+            <kbd>/</kbd></label
+          >
           <div class="tabs" id="types"></div>
         </div>
         <div id="people" class="scroll"></div>
       </section>
       <section id="chat"><div id="intro" class="empty">正在读取本机会话…</div></section>
+      <section id="inspector" aria-label="会话详情" hidden></section>
       <section id="work" hidden></section>
     </main>
+    <dialog id="palette" aria-label="快捷操作">
+      <div class="finder">
+        <span id="commandIcon"></span
+        ><input
+          id="commandInput"
+          aria-label="搜索命令或会话"
+          autocomplete="off"
+          placeholder="搜索会话或输入操作"
+        /><button
+          type="button"
+          id="closePalette"
+          class="square"
+          aria-label="关闭快捷操作"
+          title="关闭快捷操作 (Esc)"
+        ></button>
+      </div>
+      <div id="commandItems"></div>
+      <div class="keyhelp"><kbd>↑</kbd><kbd>↓</kbd> 选择 <kbd>↵</kbd> 打开 <kbd>Esc</kbd> 关闭</div>
+    </dialog>
     <dialog id="mediaView" aria-label="查看附件"></dialog>
     <dialog id="viewer" aria-label="查看图片"></dialog>
     <dialog id="modal"><form id="editor"></form></dialog>

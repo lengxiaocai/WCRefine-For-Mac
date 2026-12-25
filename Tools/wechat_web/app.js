@@ -10,6 +10,17 @@ const esc = (v) =>
     (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c],
   );
 const paths = {
+  users:
+    "M15 20v-2a5 5 0 0 0-5-5H7a5 5 0 0 0-5 5v2M12 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0M16 4a3.5 3.5 0 0 1 0 7m1 3a5 5 0 0 1 5 5v1",
+  user: "M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1",
+  command: "M9 9V6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3z",
+  layout: "M4 4h16q2 0 2 2v9q0 2-2 2H4q-2 0-2-2V6q0-2 2-2M12 17v3m-4 0h8",
+  list: "M4 5h16M4 12h16M4 19h16",
+  search: "M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0M16 16l5 5",
+  panel: "M6 3h12q3 0 3 3v12q0 3-3 3H6q-3 0-3-3V6q0-3 3-3M14 3v18M17.5 8v.2",
+  spark: "M10 3Q9 12 2 13q7 1 8 9 1-8 8-9-7-1-8-10M18 2v6M15 5h6",
+  pin: "M14 3l7 7-2 1-2-1-4 5v4l-8-8h4l5-4-1-2zM9 15l-6 6",
+  edit: "M4 16L16 4q2-2 4 0t0 4L8 20l-5 1zM14 6l4 4",
   chat: "M20 14a4 4 0 0 1-4 4H9l-6 4V7a4 4 0 0 1 4-4h9a4 4 0 0 1 4 4z M8 9h7M8 13h4",
   ledger: "M5 3h14v18H5zM9 3v18m3-12h4m-4 4h4",
   reply: "M9 5l-6 6 6 6M4 11h9q7 0 8 8",
@@ -197,7 +208,7 @@ async function api(action, params = {}) {
     launchKey = null;
     sessionStorage.removeItem("key");
     $("#chat").textContent = "请按 ⌘ + 空格，搜索「会话簿」并回车，打开已授权的管理台。";
-    $("#list").hidden = $("#work").hidden = true;
+    $("#list").hidden = $("#work").hidden = $("#inspector").hidden = true;
     $("#chat").hidden = false;
     $("main").classList.add("detail");
     data = null;
@@ -210,116 +221,6 @@ async function api(action, params = {}) {
     launchKey = null;
   }
   return result;
-}
-function drawNav() {
-  const state = data.state;
-  const counts = {
-    chat: data.sessions.length,
-    ledger: data.tasks.filter(todo).length,
-    reply: data.drafts.filter((d) => d.status === "待审核").length,
-    reports: data.reports.length,
-  };
-  $("nav").innerHTML = Object.entries(pages)
-    .map(([id, label]) =>
-      btn(
-        "nav",
-        label + "<b>" + counts[id] + "</b>",
-        id,
-        'data-id="' + id + '" class="' + (page === id ? "active" : "") + '"',
-      ),
-    )
-    .join("");
-  $("#status").className = state.error || !state.pid ? "error" : "";
-  $("#status").innerHTML =
-    (state.error ? "监听异常" : state.pid ? "监听中" : "监听已停止") +
-    "<small>" +
-    esc(state.warning || "最近扫描 " + short(state.checked)) +
-    "</small>";
-  $("#refresh").innerHTML = icon("refresh", 16) + "刷新会话";
-}
-function people() {
-  const word = $("#filter").value.trim().toLowerCase();
-  const list = data.sessions.filter(
-    (s) =>
-      (type === "全部" ||
-        (type === "置顶"
-          ? s.prefs.pinned
-          : type === "拟稿"
-            ? s.prefs.enabled
-            : group(s) === (type === "群聊"))) &&
-      [s.name, s.id, s.prefs.label, s.prefs.note].join(" ").toLowerCase().includes(word),
-  );
-  $("#count").textContent = list.length;
-  $("#types").innerHTML = ["全部", "群聊", "私聊", "置顶", "拟稿"]
-    .map((t) => btn("type", t, "", 'class="' + (t === type ? "active" : "") + '"'))
-    .join("");
-  $("#people").innerHTML =
-    list
-      .map((s) => {
-        const n = data.tasks.filter((t) => t.session === s.id && todo(t)).length;
-        return btn(
-          "person",
-          avatar(title(s), s.id) +
-            '<span class="grow"><span class="between"><b class="cut">' +
-            esc(title(s)) +
-            "</b><time>" +
-            short(s.time) +
-            '</time></span><small class="cut">' +
-            [
-              s.prefs.pinned ? "置顶" : "",
-              group(s) ? "群聊" : "私聊",
-              s.prefs.enabled ? "自动拟稿" : "",
-              n ? n + " 项待办" : "",
-              esc(s.prefs.note || ""),
-            ]
-              .filter(Boolean)
-              .join(" · ") +
-            "</small></span>",
-          "",
-          'data-id="' + esc(s.id) + '" class="person ' + (s.id === sid ? "active" : "") + '"',
-        );
-      })
-      .join("") || '<div class="empty">没有匹配的会话</div>';
-  watchAvatars($("#people"));
-}
-function chat() {
-  const s = find(sid);
-  if (!s) {
-    $("#chat").innerHTML = '<div class="empty">暂无会话</div>';
-    return;
-  }
-  const n = data.tasks.filter((t) => t.session === s.id && todo(t)).length;
-  $("#chat").innerHTML =
-    "<header>" +
-    btn("back", "", "back", 'class="back" aria-label="返回列表"') +
-    avatar(title(s), s.id) +
-    '<div class="grow"><h2 class="cut">' +
-    esc(title(s)) +
-    '</h2><small class="cut" title="' +
-    esc(s.id) +
-    '">' +
-    esc(s.id) +
-    "</small></div>" +
-    btn("summary", "<span>生成总结</span>", "reports", 'aria-label="生成总结"') +
-    btn("prefs", "<span>会话设置</span>", "prefs", 'aria-label="会话设置"') +
-    "</header>" +
-    '<div class="bar"><input id="search" type="search" placeholder="查找消息或发送者" aria-label="搜索消息" value="' +
-    esc(query) +
-    '"><select id="period" aria-label="时间范围">' +
-    range(day) +
-    "</select>" +
-    btn("search", "搜索") +
-    "</div>" +
-    '<div id="messages" class="scroll"><div class="empty">正在读取记录…</div></div>' +
-    '<div class="between bottom"><span class="cut">' +
-    (s.prefs.enabled ? "<strong>自动拟稿已开启</strong>" : "自动拟稿已关闭") +
-    " · " +
-    n +
-    " 项待办</span>" +
-    btn("add", "新增事项", "add", 'class="main"') +
-    "</div>";
-  watchAvatars($("#chat header"));
-  loadChat();
 }
 let imageObserver,
   previewUrl,
@@ -489,16 +390,20 @@ function workspace() {
   if (!stage) stage = page === "reply" ? "待审核" : "全部";
   $("#work").innerHTML =
     '<header class="between"><h1>' +
+    icon(page) +
     pages[page] +
+    ' <small id="recordCount"></small>' +
     "</h1>" +
     (isLedger
       ? btn("add", "新增事项", "add", 'class="main"')
       : isReport
         ? btn("summary", "生成总结", "add", 'class="main"')
         : btn("prefs", "回复设置", "prefs")) +
-    '</header><div class="bar"><input type="search" id="workSearch" aria-label="搜索记录" placeholder="搜索会话及内容" value="' +
+    '</header><div class="bar"><label class="find">' +
+    icon("search", 16) +
+    '<input type="search" id="workSearch" aria-label="搜索记录" placeholder="搜索会话及内容" value="' +
     esc(filter) +
-    '">' +
+    '"></label>' +
     (isReport
       ? ""
       : '<div class="tabs">' +
@@ -517,13 +422,16 @@ function records() {
         .toLowerCase()
         .includes(filter.toLowerCase()),
   );
+  $("#recordCount").textContent = body.length;
   $("#records").innerHTML =
     body
       .map((t) => {
         const attr = 'data-id="' + t.id + '"';
         const late = t.due && t.due < today() && todo(t);
         return (
-          '<article class="record"><div class="grow"><div class="row">' +
+          '<article class="record">' +
+          avatar(title(find(t.session)), t.session) +
+          '<div class="grow"><div class="row">' +
           (t.status ? '<span class="badge">' + esc(t.status) + "</span>" : "") +
           '<b class="cut">' +
           esc(title(find(t.session))) +
@@ -567,8 +475,10 @@ function records() {
             ? "可从聊天记录旁的加号创建事项，也可以直接新增。"
             : "选择会话和时间范围，生成并保存总结。") +
       "</div>";
+  watchAvatars($("#records"));
 }
 function show(next) {
+  if (narrow.matches) detailOpen = false;
   page = next;
   stage = "";
   filter = "";
@@ -578,7 +488,10 @@ function show(next) {
   if (page === "chat") {
     people();
     chat();
-  } else workspace();
+  } else {
+    $("#inspector").hidden = true;
+    workspace();
+  }
 }
 function openChat(id, ref = "") {
   if (sid !== id) clearImages();
@@ -603,7 +516,10 @@ async function reload(force = false) {
       for (const [id, entry] of faces) if (!entry.urls.length || entry.urls.length > 1) forgetFace(id);
     }
     data = await api("overview", { refresh: force });
-    if (!sid) sid = data.sessions[0]?.id || "";
+    if (!find(sid) && data.sessions.length) {
+      sid = data.sessions[0].id;
+      force = true;
+    }
     if (!before) {
       show("chat");
       return;
@@ -611,6 +527,7 @@ async function reload(force = false) {
     drawNav();
     if (page === "chat") {
       people();
+      if (!force) renderInspector();
       if (force) chat();
       else if (find(sid)?.seq !== marked) {
         const box = $("#messages");
@@ -712,6 +629,7 @@ function modal(heading, contents, save, callback, extra = "") {
   if (!d.open) d.showModal();
 }
 function prefs(id) {
+  if (!find(id)) return toast("请先选择会话");
   const p = find(id).prefs;
   modal(
     "会话设置",
@@ -864,7 +782,27 @@ async function act(b) {
       (page === "ledger" ? data.tasks : page === "reply" ? data.drafts : data.reports).find(
         (t) => t.id === +id,
       );
+  const fromPalette = b.closest("#palette");
+  if (fromPalette) fromPalette.close();
   switch (b.dataset.do) {
+    case "commands":
+      return palette();
+    case "details":
+      return toggleDetails();
+    case "display":
+      compact = !compact;
+      localStorage.setItem("compactThreads", compact ? "1" : "0");
+      return people();
+    case "focusSearch":
+      return focusSearch();
+    case "clearSearch":
+      return focusSearch(true);
+    case "copyID":
+      await navigator.clipboard.writeText(sid);
+      return toast("会话 ID 已复制");
+    case "readSummary":
+      panel("会话总结").textContent = data.reports.find((t) => t.id === +id).content;
+      break;
     case "jump":
       limit = 80;
       query = "";
@@ -888,9 +826,15 @@ async function act(b) {
       if (id === "chat") $("main").classList.remove("detail");
       break;
     case "person":
+      if (fromPalette) {
+        type = "全部";
+        $("#filter").value = "";
+      }
       openChat(id);
+      if (fromPalette) $("#people .active")?.scrollIntoView({ block: "nearest" });
       break;
     case "back":
+      if (narrow.matches && detailOpen) toggleDetails();
       $("main").classList.remove("detail");
       break;
     case "type":
@@ -911,13 +855,16 @@ async function act(b) {
       task({}, messages[+id]);
       break;
     case "edit":
-      task(record());
+      task(data.tasks.find((t) => t.id === +id));
       break;
     case "review":
-      review(record());
+      review(data.drafts.find((t) => t.id === +id));
       break;
     case "goto":
+      type = "全部";
+      $("#filter").value = "";
       openChat(record().session, record().source);
+      $("#people .active")?.scrollIntoView({ block: "nearest" });
       break;
     case "summary":
       summary();
@@ -950,6 +897,7 @@ document.addEventListener("click", (e) => {
   if (b && data) act(b).catch((e) => toast(e.message));
 });
 document.addEventListener("input", (e) => {
+  if (e.target.id === "commandInput" && data) commandList();
   if (e.target.id === "workSearch") {
     filter = e.target.value;
     records();
@@ -967,7 +915,7 @@ function sleepUntilRetry(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 function paused() {
-  return document.hidden || $("#modal").open || viewer.open || mediaView.open;
+  return document.hidden || $("#palette").open || $("#modal").open || viewer.open || mediaView.open;
 }
 async function live() {
   await reload();
@@ -992,7 +940,7 @@ async function live() {
     }
   }
 }
-for (const dialog of [mediaView, viewer, $("#modal")])
+for (const dialog of [mediaView, viewer, $("#modal"), $("#palette")])
   dialog.addEventListener("close", () => {
     if (data && !paused()) reload();
   });
