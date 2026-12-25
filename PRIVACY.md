@@ -3,6 +3,22 @@
 WCRefine for Mac includes an optional online customer support assistant. It does not include telemetry,
 analytics, crash upload, remote configuration, advertising, or a network SDK.
 
+## Local conversation console
+
+On WeChat build 270692 the plugin starts a loopback listener by default. A
+per-process random key and port are saved in the WeChat container under
+`Library/Caches/WCRConsole/<pid>.json` (directory 0700, file 0600). Treat this
+file as a credential. Processes with access to it can submit commands for the
+logged-in account. The key expires when WeChat exits. The console checks the
+account, verifies the listener and authenticates each request. The plugin
+checks which account's session database is currently open before acting.
+
+Opening an unread conversation in the console can mark it read in WeChat.
+Sending text or deleting a conversation takes one click without another prompt.
+The console checks the local deletion record before removing associated data.
+The plugin does not log message bodies or persist commands. Set the WeChat
+preference `WCRConsoleDisabled` to true and restart WeChat to disable the listener.
+
 ## Customer support assistant
 
 Off by default. Pairing authorizes automatic replies to one chat during the current session.

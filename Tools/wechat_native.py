@@ -1,12 +1,124 @@
-"""Operations exposed to the console by the installed Mac WeChat integration.
-
-WeChat 4.2.1 (270692) has no verified per-session command provider. Never
-fall back to UI automation or edit the client's own databases.
-"""
+"""Authenticated, single-attempt commands to the local WCRefine plugin."""
+import base64
+import hmac
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import socket
+import stat
+import struct
 
 UNAVAILABLE = {
     "openchat": "当前微信未提供按微信 ID 打开会话的接口",
-    "deletechat": "当前微信未提供直接删除聊天的接口，未删除任何记录",
+    "deletechat": "微信删除接口不可用，未删除任何记录",
     "loadimage": "当前微信未提供主动下载图片的接口",
     "read": "微信客户端的未读数未更改",
+    "send": "微信发送接口不可用，请复制回复",
 }
+ACTIONS = {"read": 1, "send": 2, "deletechat": 4}
+CONTAINER = Path.home() / "Library/Containers/com.tencent.xinWeChat/Data"
+
+
+def supported(session, account):
+    return (session not in (account, "filehelper")
+            and bool(re.fullmatch(r"[A-Za-z0-9_-]{5,128}|[0-9]{1,24}@chatroom", session)))
+
+
+def receive(sock, length):
+    data = bytearray()
+    while len(data) < length:
+        block = sock.recv(length - len(data))
+        if not block:
+            raise ConnectionError()
+        data.extend(block)
+    return bytes(data)
+
+
+def exchange(endpoint, request):
+    port, key = endpoint
+    body = json.dumps(request, ensure_ascii=False, separators=(",", ":")).encode()
+    with socket.create_connection(("127.0.0.1", port), timeout=1) as sock:
+        challenge = secrets.token_bytes(32)
+        sock.sendall(challenge)
+        nonce, proof = receive(sock, 32), receive(sock, 32)
+        if not hmac.compare_digest(proof, hmac.digest(key, b"\0"+challenge+nonce, "sha256")):
+            raise ConnectionError()
+        tag = hmac.digest(key, b"\1"+nonce+body, "sha256")
+        sock.settimeout(4)
+        # After this point the client may have submitted the operation. Never retry it.
+        try:
+            sock.sendall(struct.pack("!I", len(body)) + tag + body)
+            return receive(sock, 1)[0]
+        except OSError as exc:
+            raise UnknownResult() from exc
+
+
+class UnknownResult(Exception):
+    pass
+
+
+class Bridge:
+    def __init__(self, root, account):
+        self.account = account
+        # Other exports, test fixtures and offline copies must never control a live client.
+        base = CONTAINER / "Documents/xwechat_files"
+        self.directory = CONTAINER / "Library/Caches/WCRConsole" if (
+            root.name == "db_storage" and root.parent.parent == base and root.resolve() == root
+            and re.fullmatch(re.escape(account) + r"(?:_[A-Fa-f0-9]{4,})?", root.parent.name)
+        ) else None
+
+    def endpoints(self):
+        if not self.directory:
+            return
+        try:
+            info = self.directory.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                return
+            files = list(self.directory.glob("*.json"))
+        except OSError:
+            return
+        for path in files:
+            try:
+                if not re.fullmatch("[1-9][0-9]{0,8}", path.stem):
+                    continue
+                os.kill(int(path.stem), 0)
+                with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f:
+                    info = os.fstat(f.fileno())
+                    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                        continue
+                    data = json.loads(f.read(1024))
+                key = base64.b64decode(data["key"], validate=True)
+                port = data["port"]
+                if len(key) == 32 and type(port) is int and 0 < port <= 65535:
+                    yield port, key
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+
+    def probe(self):
+        matches = []
+        for endpoint in self.endpoints():
+            try:
+                mask = exchange(endpoint, dict(action="status", account=self.account))
+                if mask:
+                    matches.append((endpoint, [key for key, bit in ACTIONS.items() if mask & bit]))
+            except (OSError, UnknownResult):
+                continue
+        return matches[0] if len(matches) == 1 else (None, [])
+
+    def submit(self, action, session, text=""):
+        if action not in ACTIONS or not supported(session, self.account):
+            return {"error": "当前会话不支持此操作"}
+        endpoint, actions = self.probe()
+        if action not in actions:
+            return {"error": UNAVAILABLE[action]}
+        try:
+            result = exchange(endpoint, dict(action=action, account=self.account, session=session, text=text))
+        except UnknownResult:
+            return {"error": "微信响应超时，结果未知，请先核对微信，避免重复操作", "unknown": True}
+        except OSError:
+            return {"error": UNAVAILABLE[action]}
+        if result != ACTIONS[action]:
+            return {"error": "微信未接受操作，请检查登录账号和插件版本"}
+        return {"submitted": True}

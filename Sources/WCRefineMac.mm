@@ -19,6 +19,7 @@
 #import "WCRMessageBlock.h"
 #import "WCRMessageCapture.h"
 #import "WCRCodexReply.h"
+#import "WCRConsole.h"
 #import "WCRAutoReceive.h"
 #import "WCRGroupLeaveMonitor.h"
 #import "WCRScreenCapture.h"
@@ -4105,6 +4106,7 @@ static BOOL WCRApplyStartupMode(NSError **error) {
 
 static void WCRScheduleStartup(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
+        WCRConsoleStart();
         for (NSNumber *delay in @[@0.2, @0.8, @1.5, @3.0, @6.0, @10.0, @20.0]) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                          (int64_t)(delay.doubleValue * NSEC_PER_SEC)),

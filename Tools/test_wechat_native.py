@@ -15,3 +15,51 @@ class NativeTests(unittest.TestCase):
             for marker in ("--element-index", "osascript", "CGEventPost", "AXUIElementPerformAction",
                            "--mouse-button", "press-key", "restore-window"):
                 self.assertNotIn(marker, source)
+
+
+class BridgeTests(unittest.TestCase):
+    def test_timeout_after_submission_is_never_retried(self):
+        from unittest import mock
+        bridge = native.Bridge(Path("/export/db_storage"), "wxid_self")
+        self.assertIsNone(bridge.directory)
+        with mock.patch.object(bridge, "probe", return_value=((1234, b"x"*32), ["send"])), \
+             mock.patch.object(native, "exchange", side_effect=native.UnknownResult) as call:
+            self.assertTrue(bridge.submit("send", "wxid_peer", "好的")["unknown"])
+            self.assertIn("error", bridge.submit("send", "wxid_self", "好的"))
+            self.assertEqual(call.call_count, 1)
+
+    def test_offline_native_protocol(self):
+        import os
+        import subprocess
+        import tempfile
+        from unittest import mock
+        fixture = Path(__file__).resolve().parents[1] / "build/test_console_native"
+        if not fixture.is_file():
+            self.skipTest("Build the offline Tools/test_console_native.mm fixture first")
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(native, "CONTAINER", Path(tmp).resolve()):
+            root = native.CONTAINER / "Documents/xwechat_files/wxid_self_abcd/db_storage"
+            path = root / "session/session.db"
+            path.parent.mkdir(parents=True)
+            path.touch()
+            bridge = native.Bridge(root, "wxid_self")
+            with subprocess.Popen([fixture, path, bridge.directory], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE) as child:
+                try:
+                    self.assertEqual(child.stdout.readline(), b"ready\n")
+                    endpoint, actions = bridge.probe()
+                    self.assertEqual(actions, ["read", "send", "deletechat"])
+                    with self.assertRaises(ConnectionError):
+                        native.exchange((endpoint[0], os.urandom(32)), {"action":"send"})
+                    self.assertTrue(bridge.submit("read", "123@chatroom")["submitted"])
+                    self.assertTrue(bridge.submit("send", "wxid_peer", "「小叶：消息」\n好的")["submitted"])
+                    self.assertTrue(bridge.submit("deletechat", "wxid_peer")["submitted"])
+                    for text in (" ", "文"*1334, "a\0b"):
+                        self.assertIn("error", bridge.submit("send", "wxid_peer", text))
+                    for account in ("wxid_other", "wxid_self"):
+                        self.assertEqual(native.exchange(endpoint, dict(account=account, action="deletechat",
+                            session="wxid_peer" if account == "wxid_other" else "filehelper")), 0)
+                    descriptor = bridge.directory / (str(child.pid)+".json")
+                    descriptor.chmod(0o644)
+                    self.assertEqual(bridge.probe(), (None, []))
+                finally:
+                    child.communicate(b"q", timeout=5)

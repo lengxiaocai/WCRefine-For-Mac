@@ -1,4 +1,6 @@
 #import "WCRAutoReceive.h"
+#import "WCRConsole.h"
+#include <vector>
 #import "WCRLibcppString.h"
 #import "WCRMessageBlock.h"
 #import "WCRMessageCapture.h"
@@ -868,7 +870,7 @@ std::string CurrentAccount() {
     return AccountFromContextFields();
 }
 
-std::shared_ptr<void> CurrentService() {
+std::shared_ptr<void> CurrentService(uintptr_t descriptorOffset = 0) {
     const NativeProfile *profile = ActiveNativeProfile();
     uintptr_t slide = ActiveSlide();
     void *context = AppContext();
@@ -882,7 +884,7 @@ std::shared_ptr<void> CurrentService() {
     auto centerCall = reinterpret_cast<SharedRetFn>(centerMethod);
     std::shared_ptr<void> center = centerCall(accountContext.get());
     if (!center) return {};
-    uintptr_t descriptor = slide + profile->serviceDescriptor;
+    uintptr_t descriptor = slide + (descriptorOffset ?: profile->serviceDescriptor);
     auto getService = reinterpret_cast<GetServiceFn>(slide + profile->getService);
     std::shared_ptr<void> service = getService(center.get(), &descriptor);
     return service;
@@ -1986,6 +1988,79 @@ void HandleSnapshot(const std::shared_ptr<MessageSnapshot> &snapshot,
     }
 }
 
+}
+
+// arm64 270692, ChatSessionCellViewModel::MarkSessionRead (0x9b7ee4)
+// and ::Delete (0x9b8ae4). Use the same account service center as CurrentService.
+// Reject changed call sites as well as changed callees, including after hot updates.
+#if defined(__arm64__)
+namespace {
+constexpr uintptr_t kSessionService = 0x86b9ea0, kHistoryService = 0x871ed88;
+constexpr uintptr_t kMarkRead = 0x3a40c30, kDeleteSession = 0x3a4327c, kDeleteHistory = 0x36aab7c;
+constexpr NativeCheck kSessionChecks[] = {
+    {0x9b7fa4, {0x52800062, 0x52800023, 0x94c22321}},
+    {0x9b8c94, {0x9100c3e2, 0xaa1403e0, 0x94c22978}},
+    {0x9b8e1c, {0x9100c3e1, 0xaa1403e0, 0x94b3c756}},
+    {kMarkRead, {0xd10303ff, 0xa90957f6, 0xa90a4ff4}},
+    {kDeleteSession, {0xd10303ff, 0xa90957f6, 0xa90a4ff4}},
+    {kDeleteHistory, {0xd10283ff, 0xa9084ff4, 0xa9097bfd}},
+};
+}
+#endif
+
+bool WCRConsoleSessionsReady() {
+#if defined(__arm64__)
+    if (!NSThread.isMainThread) return false;
+    auto profile = WCRCurrentProcessProfile(nil);
+    if (!profile || strcmp(profile->buildVersion, "270692") ||
+        !PrepareRuntime(profile->buildVersion, profile, nil)) return false;
+    ImageInfo image;
+    if (!FindWeChatImage(image) || image.slide != ActiveSlide()) return false;
+    for (const auto &check : kSessionChecks)
+        if (!VerifyCheck(image, check)) return false;
+    uintptr_t key = 0;
+    return ReadValue(reinterpret_cast<void *>(image.slide + kSessionService + 16), key)
+        && key == image.slide + 0x329b7c
+        && ReadValue(reinterpret_cast<void *>(image.slide + kHistoryService + 16), key)
+        && key == image.slide + 0x9bafa0;
+#else
+    return false;
+#endif
+}
+
+bool WCRConsoleMarkRead(NSString *session) {
+#if defined(__arm64__)
+    if (!session.length || !WCRConsoleSessionsReady()) return false;
+    auto service = CurrentService(kSessionService);
+    if (!service) return false;
+    using Mark = void (*)(void *, const std::string &, int, bool);
+    reinterpret_cast<Mark>(ActiveSlide() + kMarkRead)(service.get(), session.UTF8String, 3, true);
+    return true;
+#else
+    (void)session;
+    return false;
+#endif
+}
+
+bool WCRConsoleDeleteChat(NSString *session) {
+#if defined(__arm64__)
+    if (!session.length || !WCRConsoleSessionsReady()) return false;
+    // Resolve both services before making any change. The UI passes a pointer
+    // to a 32-bit option, then a one-element vector of the same raw ID.
+    auto sessions = CurrentService(kSessionService);
+    auto history = CurrentService(kHistoryService);
+    if (!sessions || !history) return false;
+    const std::vector<std::string> ids{session.UTF8String};
+    const int32_t option = 1;
+    using DeleteSession = void (*)(void *, const std::string &, const int32_t *);
+    using DeleteHistory = void (*)(void *, const std::vector<std::string> &);
+    reinterpret_cast<DeleteSession>(ActiveSlide() + kDeleteSession)(sessions.get(), ids.front(), &option);
+    reinterpret_cast<DeleteHistory>(ActiveSlide() + kDeleteHistory)(history.get(), ids);
+    return true;
+#else
+    (void)session;
+    return false;
+#endif
 }
 
 void WCRAutoReceiveDebugLog(NSString *message) {
