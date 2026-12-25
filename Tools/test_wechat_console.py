@@ -308,6 +308,21 @@ class ConsoleTests(unittest.TestCase):
         self.assertNotIn("imageRef",other)
         self.assertIn("未同步",other["text"])
 
+    def test_full_image_may_have_a_second_message_digest(self):
+        image = self.picture_fixture()
+        thumb = next(self.root.rglob("*_t.dat"))
+        other = "b"*32
+        xml = '<msg><img cdnthumbmd5="%s" md5="%s"/></msg>' % ("c"*32, other)
+        self.con.execute("UPDATE %s SET message_content=? WHERE local_type=3" % events.table_for(ROOM), (xml,))
+        ref = next(r["ref"] for r in self.model.messages(ROOM,0,"",80)["rows"] if r["kind"] == 3)
+        self.assertTrue(self.model.picture(ROOM, ref, False)["thumbnail"])
+        thumb.with_name(other+"_h.dat").write_bytes(thumb.read_bytes())
+        self.assertTrue(self.model.picture(ROOM, ref, True)["thumbnail"])
+        full = self.model.picture(ROOM, ref, False)
+        self.assertFalse(full["thumbnail"])
+        self.assertEqual(full["image_bytes"], image)
+        self.assertIn("error", self.model.picture(PEER, ref, False))
+
     def test_image_from_session_only(self):
         image = self.picture_fixture()
         ref=self.model.handle("messages",dict(session=ROOM))["rows"][-1]["ref"]

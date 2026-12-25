@@ -352,7 +352,7 @@ async function preview(button) {
         full.naturalHeight +
         " · 点图缩放，点击空白关闭";
       if (!result.thumbnail) return;
-      label.append(result.preview.endsWith("-unsupported") ? " · 大图格式暂无法解码" : " · 大图尚未同步到本机", retry);
+      label.append(result.preview.endsWith("-unsupported") ? " · 大图格式暂无法解码" : " · 可在微信打开大图后重读", retry);
       if (result.preview.endsWith("-unsupported")) return;
     } catch (e) {
       if (!active()) return;

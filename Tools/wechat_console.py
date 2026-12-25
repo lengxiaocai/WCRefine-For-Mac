@@ -336,19 +336,23 @@ class Console:
         return dict(cursor=cursor,state=state, sessions=result, tasks=tasks, drafts=drafts, reports=reports)
 
     def register_image(self,session,ref,attachment,content,compression):
-        digest=images.extract_md5_from_packed_info(attachment)
-        if not digest:
-            try:
-                raw=history._decompress_content(content,compression)
-                match=re.search(r'\bmd5=["\x27]([0-9a-fA-F]{32})["\x27]',raw)
-                digest=match[1].lower() if match else None
-            except ValueError:
-                return False
-        if not digest:
+        # The packed attachment may only identify a thumbnail. Keep the
+        # message's own image digest too, scoped to this session and reference.
+        packed = images.extract_md5_from_packed_info(attachment)
+        original = None
+        try:
+            raw = history._decompress_content(content, compression)
+            match = re.search(r"""<img\b[^>]*?\smd5\s*=\s*["']([0-9a-f]{32})["']""", raw, re.I)
+            if match:
+                original = match[1].lower()
+        except (ValueError, TypeError, OverflowError):
+            pass
+        digests = tuple(dict.fromkeys(d for d in (packed, original) if d))
+        if not digests:
             return False
         with self.lock:
             key=(session,ref)
-            self.image_refs[key]=digest
+            self.image_refs[key]=digests
             self.image_refs.move_to_end(key)
             if len(self.image_refs)>12000:
                 self.image_refs.popitem(last=False)
@@ -456,8 +460,8 @@ class Console:
     def picture(self, session, ref, thumb):
         # Only accept references from previously returned messages, never browser paths.
         with self.lock:
-            digest = self.image_refs.get((session,ref))
-        if not digest:
+            digests = self.image_refs.get((session,ref))
+        if not digests:
             return {"error":"图片索引不可用，请刷新会话"}
         with self.image_lock:
             if session not in self.resolvers:
@@ -465,12 +469,24 @@ class Console:
                 if len(self.resolvers) > 8:
                     self.resolvers.popitem(last=False)
             resolver = self.resolvers[session]
-            result = resolver.resolve(content_text=digest, in_memory=True, thumbnail=thumb, session_only=True)
-        if "image_bytes" in result:
-            return result
-        if not result.get("image_dat_paths"):
+            preview = None
+            unsupported = False
+            found = False
+            for digest in digests:
+                result = resolver.resolve(content_text=digest, in_memory=True, thumbnail=thumb, session_only=True)
+                found |= bool(result.get("image_dat_paths"))
+                unsupported |= bool(result.get("unsupported") or "wxgf" in result.get("image_error", ""))
+                if "image_bytes" not in result:
+                    continue
+                if thumb or not result["thumbnail"]:
+                    return result
+                if preview is None or result.get("bubble"):
+                    preview = result
+        if preview:
+            return dict(preview, unsupported=unsupported)
+        if not found:
             return {"error":"本机没有图片，请在微信打开后重试"}
-        if "wxgf" in result.get("image_error",""):
+        if unsupported:
             return {"error":"本机仅有微信专用格式"}
         return {"error":"图片暂时无法读取，请重试"}
 
