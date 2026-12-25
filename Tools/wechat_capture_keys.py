@@ -134,8 +134,6 @@ try:
                 function_name = ""
             is_crypto_frame = "CCCryptorCreate" in function_name
             if reason != lldb.eStopReasonBreakpoint and not is_crypto_frame:
-                if reason in (lldb.eStopReasonException,):
-                    break
                 process.Continue()
                 continue
             try:
