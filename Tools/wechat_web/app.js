@@ -60,6 +60,7 @@ let filter = "",
 const stamp = (t) => new Date(t * 1000).toLocaleString("sv-SE").slice(0, 16);
 const today = () => stamp(Date.now() / 1000).slice(0, 10);
 const short = (t) => (!t ? "" : stamp(t).startsWith(today()) ? stamp(t).slice(11) : stamp(t).slice(5, 10));
+const canUse = (s, action) => s?.native && data.state.nativeActions.includes(action);
 const find = (id) => data.sessions.find((s) => s.id === id);
 const title = (s) => s?.prefs.label || s?.name || "未选择会话";
 const group = (s) => s.id.endsWith("@chatroom");
@@ -377,7 +378,18 @@ async function markRead(snapshot) {
     people();
   }
   try {
-    await api("read", { session, seq, nativeUnread, cleared });
+    const sync = canUse(snapshot, "read");
+    const result = await api("read", { session, seq, nativeUnread, cleared, sync });
+    if (result.warning) toast(result.warning);
+    if (result.submitted) {
+      setTimeout(async () => {
+        await reload();
+        if (!data) return;
+        const latest = find(session);
+        if (sid === session && latest?.cleared === cleared && latest.nativeUnread >= nativeUnread)
+          toast("会话簿已读，尚未检测到微信清除未读数");
+      }, 3000);
+    }
   } catch (e) {
     toast("未能保存已读位置");
     await reload();

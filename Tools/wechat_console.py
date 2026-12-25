@@ -1,4 +1,4 @@
-"""Loopback-only console. No model, remote resources, or WeChat send capability."""
+"""Loopback-only console. Client mutations go through the authenticated WCRefine plugin."""
 import contextlib
 from collections import OrderedDict
 import datetime as dt
@@ -85,6 +85,8 @@ class Console:
         self.warning = ""
         with connect(self.store) as s:
             self.account = s.execute("SELECT account FROM monitor").fetchone()[0]
+        self.bridge = wechat_native.Bridge(self.root, self.account)
+        self.command_lock = threading.Lock()
         with connect(self.data, True) as db:
             os.chmod(self.data, 0o600)
             db.executescript("""
@@ -292,7 +294,7 @@ class Console:
             changes = {r[0]:r[1:] for r in db.execute("SELECT session,max(id),max(time) FROM events GROUP BY session")}
         state["pid"] = events.running_pid(Path(str(self.store)+".pid"))
         state["warning"] = self.warning
-        state["nativeActions"] = []
+        _, state["nativeActions"] = self.bridge.probe()
         try:
             with (self.store.parent/"events-login.plist").open("rb") as f:
                 state["login"] = plistlib.load(f)["state"]
@@ -325,6 +327,7 @@ class Console:
             result.append(dict(id=session, name=self.names.get(session, session), prefs=p,
                                preview=previews.get(session, ""), muted=session in muted,
                                unread=0 if session in muted else visible,
+                               native=wechat_native.supported(session, self.account),
                                nativeUnread=count, cleared=cleared, seq=seq, time=max(stamp,self.recent.get(session,0))))
         result.sort(key=lambda r: (r["prefs"].get("pinned",0), r["time"], r["seq"]), reverse=True)
         return dict(cursor=cursor,state=state, sessions=result, tasks=tasks, drafts=drafts, reports=reports)
@@ -491,6 +494,22 @@ class Console:
                                    (row["id"],session,row["sender"],rule["answer"],"待审核",row["time"],
                                     row["shard"]+"#"+str(row["local_id"])))
 
+    def sync_read(self, session, seq, count, cleared):
+        # The native operation clears the entire session, never submit a stale snapshot.
+        try:
+            with connect(self.store) as store:
+                latest = store.execute("SELECT coalesce(max(id),0) FROM events WHERE session=?", (session,)).fetchone()[0]
+            unread = {}
+            self.previews({session}, unread)
+            if latest != seq or unread.get(session) != (count, cleared):
+                return {"ok": True, "warning": "微信未读状态已变化，本次仅保存会话簿已读位置"}
+            result = self.bridge.submit("read", session)
+            if result.get("submitted"):
+                return {"ok": True, "submitted": True}
+            return {"ok": True, "warning": result["error"]}
+        except (OSError, ValueError, sqlite3.Error):
+            return {"ok": True, "warning": wechat_native.UNAVAILABLE["read"]}
+
     def handle(self, action, request):
         if action == "avatar":
             uid=clean(request,"id",256,True)
@@ -596,8 +615,8 @@ class Console:
                 db.execute("INSERT INTO reports VALUES(NULL,?,?,?)",(session,clean(request,"content",16000,True),now))
             else:
                 raise ValueError("未知操作")
-        if action == "read" and count and request.get("sync") is True:
-            return {"ok": True, "warning": wechat_native.UNAVAILABLE["read"]}
+        if action == "read" and count and request.get("sync", True) is True:
+            return self.sync_read(session, seq, count, cleared)
         return {"ok":True}
 
 
