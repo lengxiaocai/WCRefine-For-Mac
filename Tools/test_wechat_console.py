@@ -210,6 +210,47 @@ class ConsoleTests(unittest.TestCase):
             db.execute("INSERT INTO SessionTable VALUES(?,0)",(ROOM,))
         self.assertEqual(len(self.model.overview()["sessions"]),2)
 
+    def test_native_changes_bound_to_snapshot_and_verified_removal(self):
+        path = self.args.wechat_account / "session/session.db"
+        path.parent.mkdir()
+        with console.connect(path, True) as db:
+            db.execute("CREATE TABLE SessionTable(username,unread_count,last_clear_unread_timestamp)")
+            db.execute("CREATE TABLE SessionDeleteTable(username,delete_time)")
+            db.execute("INSERT INTO SessionTable VALUES(?,2,100)", (ROOM,))
+        self.model.handle("prefs", dict(session=ROOM, note="仅成功删除后清理"))
+        self.model.handle("report", dict(session=ROOM, content="保留"))
+        snapshot = next(s for s in self.model.overview()["sessions"] if s["id"] == ROOM)
+        target = dict(session=ROOM, name=snapshot["name"], seq=snapshot["seq"])
+        read = dict(target, nativeUnread=2, cleared=100)
+        delete = dict(target, confirmed=True)
+        with mock.patch.object(self.model.bridge, "submit", return_value={"submitted": True}) as submit:
+            self.assertIn("warning", self.model.handle("read", dict(read, nativeUnread=1)))
+            self.assertIn("error", self.model.handle("send", dict(target, text="文"*1334)))
+            self.assertIn("error", self.model.handle("send", dict(target, name="其他", text="不要发送")))
+            self.assertIn("error", self.model.handle("deletechat", dict(delete, seq=-1)))
+            submit.assert_not_called()
+            self.assertTrue(self.model.handle("read", read)["submitted"])
+            submit.assert_called_once_with("read", ROOM)
+            self.assertTrue(self.model.handle("send", dict(target, text="文"*1333+"!"))["submitted"])
+            submit.assert_called_with("send", ROOM, "文"*1333+"!")
+            submit.return_value = {"error":"未提交"}
+            self.assertIn("error", self.model.handle("deletechat", delete))
+            with console.connect(self.model.data) as db:
+                self.assertFalse(db.execute("SELECT 1 FROM deletion_requests").fetchall())
+            submit.return_value = {"submitted": True}
+            self.assertTrue(self.model.handle("deletechat", delete)["watching"])
+            self.assertIn("error", self.model.handle("deletechat", delete))
+            self.assertEqual(submit.call_count, 4)
+        self.assertEqual(len(self.model.overview()["sessions"]), 2)
+        with console.connect(path, True) as db:
+            db.execute("DELETE FROM SessionTable")
+            db.execute("INSERT INTO SessionDeleteTable VALUES(?,unixepoch())", (ROOM,))
+        result = self.model.overview()
+        self.assertEqual(result["state"]["syncedDeletions"], [ROOM])
+        self.assertEqual(len(result["reports"]), 1)
+        with console.connect(self.model.data) as db:
+            self.assertFalse(db.execute("SELECT 1 FROM prefs WHERE session=?", (ROOM,)).fetchone())
+
     def test_filtered_rules_and_history(self):
         self.model.handle("prefs",dict(session=ROOM,enabled=True,keyword="导出",answer="请从报表页导出"))
         self.insert(ROOM,1,"导出")

@@ -252,6 +252,7 @@ class Console:
     def sync_deletions(self, deleted):
         """Clean console data only after a fresh native deletion for an explicit request."""
         now = int(time.time())
+        completed = []
         with connect(self.data, True) as db:
             requests = db.execute("SELECT * FROM deletion_requests").fetchall()
             for row in requests:
@@ -259,6 +260,7 @@ class Console:
                 start = row["requested"]
                 when = deleted.get(uid, 0)
                 if start <= when <= start + 300:
+                    completed.append(uid)
                     for table in ("prefs", "read_marks", "drafts"):
                         db.execute("DELETE FROM " + table + " WHERE session=?", (uid,))
                     if row["include_records"]:
@@ -284,6 +286,7 @@ class Console:
                 for key in list(self.attachments.refs):
                     if key[0] in deleted:
                         del self.attachments.refs[key]
+        return completed
 
     def overview(self, refresh=False):
         cursor = self.revision()
@@ -302,7 +305,7 @@ class Console:
             state["login"] = ""
         unread, deleted = {}, {}
         previews = self.previews(sessions, unread, deleted)
-        self.sync_deletions(deleted)
+        state["syncedDeletions"] = self.sync_deletions(deleted)
         sessions.difference_update(deleted)
         with connect(self.data) as db:
             marks = {r["session"]:r for r in db.execute("SELECT * FROM read_marks")}
@@ -494,6 +497,47 @@ class Console:
                                    (row["id"],session,row["sender"],rule["answer"],"待审核",row["time"],
                                     row["shard"]+"#"+str(row["local_id"])))
 
+    def submit_chat(self, action, request, session):
+        if action == "deletechat" and request.get("confirmed") is not True:
+            raise ValueError("请核对删除操作")
+        if session not in self.visible or request.get("name") != self.names.get(session, session):
+            return {"error": "会话信息已变化，请刷新后再试"}
+        text = ""
+        if action == "send":
+            text = clean(request, "text", 4000, True)
+            if len(text.encode()) > 4000:
+                return {"error": "含引用的回复不能超过 4000 个 UTF-8 字节，请缩短内容"}
+        if not self.command_lock.acquire(blocking=False):
+            return {"error": "上一条微信操作正在提交"}
+        try:
+            with connect(self.data) as db:
+                if db.execute("SELECT 1 FROM deletion_requests WHERE session=? AND requested>=?",
+                              (session, int(time.time())-300)).fetchone():
+                    return {"error": "正在等待微信删除记录"}
+            path = self.root / "session/session.db"
+            if not path.is_file() or path.is_symlink():
+                return {"error": "无法核对微信会话"}
+            with history._open_db(path, self.root, load_keys(self.args.keys_file)) as db:
+                if not db.execute("SELECT 1 FROM SessionTable WHERE username=?", (session,)).fetchone():
+                    return {"error": "微信中找不到此会话，请刷新列表"}
+                if action == "deletechat" and not {"username", "delete_time"} <= history._table_columns(db, "SessionDeleteTable"):
+                    return {"error": "无法核对微信删除记录，未执行删除"}
+            if action == "deletechat":
+                with connect(self.store) as store:
+                    seq = store.execute("SELECT coalesce(max(id),0) FROM events WHERE session=?", (session,)).fetchone()[0]
+                if type(request.get("seq")) is not int or request["seq"] != seq:
+                    return {"error": "会话有新消息，请刷新后再操作"}
+            start = int(time.time())
+            result = self.bridge.submit(action, session, text)
+            if action == "deletechat" and result.get("submitted"):
+                with connect(self.data, True) as db:
+                    db.execute("INSERT OR REPLACE INTO deletion_requests VALUES(?,?,?)",
+                               (session, start, int(request.get("includeRecords") is True)))
+                result["watching"] = True
+            return result
+        finally:
+            self.command_lock.release()
+
     def sync_read(self, session, seq, count, cleared):
         # The native operation clears the entire session, never submit a stale snapshot.
         try:
@@ -542,9 +586,9 @@ class Console:
             current = s.execute("SELECT coalesce(max(id),0) FROM events").fetchone()[0]
         if session in self.deleted:
             raise ValueError("该会话已在微信删除")
-        if action in ("openchat", "loadimage", "deletechat"):
-            if action == "deletechat" and request.get("confirmed") is not True:
-                raise ValueError("请确认删除")
+        if action in ("send", "deletechat"):
+            return self.submit_chat(action, request, session)
+        if action in ("openchat", "loadimage"):
             return {"error": wechat_native.UNAVAILABLE[action]}
         if action == "watchdelete":
             if request.get("confirmed") is not True or session not in self.visible:
