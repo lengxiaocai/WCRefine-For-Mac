@@ -63,8 +63,11 @@ static NSString *const kWCRDefaultsKeyGroupLeaveEnabled = @"WCRefineMacGroupLeav
 static NSString *const kWCRDefaultsKeyScreenCaptureBypassEnabled = @"WCRefineMacScreenCaptureBypassEnabled";
 static NSString *const kWCRDefaultsKeyAutoUpdateDisabled = @"WCRefineMacAutoUpdateDisabled";
 
-/// 菜单里展示的插件版本号；随功能变更手动递增。
-static NSString *const kWCRPluginVersion = @"1.0.14";
+/// 菜单里展示的插件版本号；构建时从 Resources/Info.plist 自动注入。
+#ifndef WCR_PLUGIN_VERSION
+#define WCR_PLUGIN_VERSION "2.0.0"
+#endif
+static NSString *const kWCRPluginVersion = @WCR_PLUGIN_VERSION;
 
 /// Menu items with a tag >= this value are rebuilt every time the submenu
 /// opens (original-ID rows and the option-key diagnostics entry).
