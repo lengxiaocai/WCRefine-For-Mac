@@ -159,6 +159,34 @@ class Console:
                 queue.control(None,2,min(remaining,1.0))
         return {"changed":True}
 
+    def previews(self, sessions):
+        """Use only the short summaries already provided by WeChat, never cache them on disk."""
+        path = self.root / "session/session.db"
+        previews = {}
+        if not path.is_file() or path.is_symlink():
+            return previews
+        try:
+            with history._open_db(path, self.root, load_keys(self.args.keys_file)) as db:
+                for uid, summary, kind, sub, sender, display in db.execute(
+                    "SELECT username,summary,last_msg_type,last_msg_sub_type,last_msg_sender,"
+                    "last_sender_display_name FROM SessionTable"
+                ):
+                    if uid not in sessions:
+                        continue
+                    base = history._split_msg_type(kind)[0]
+                    text = cards.safe_text(summary, 128) if isinstance(summary, str) else ""
+                    if text.startswith("<") or not text:
+                        label = cards.APP.get(sub, "分享") if base == 49 else cards.LABEL.get(base, "消息")
+                        text = "[" + label + "]"
+                    who = "我" if sender == self.account else (display or self.names.get(sender, ""))
+                    if (uid.endswith("@chatroom") and isinstance(who, str) and who and base not in (10000, 10002)
+                            and not text.startswith((who + "：", who + ":"))):
+                        text = who + "：" + text
+                    previews[uid] = " ".join(text.split())[:96]
+        except (ValueError, OSError, sqlite3.Error):
+            pass  # Optional index. Browsing history must still work without it.
+        return previews
+
     def overview(self, refresh=False):
         cursor = self.revision()
         self.index(refresh)
@@ -179,11 +207,12 @@ class Console:
             drafts = [dict(r) for r in db.execute("SELECT * FROM drafts ORDER BY id DESC")]
             reports = [dict(r) for r in db.execute("SELECT * FROM reports ORDER BY id DESC")]
         self.visible.update(sessions)
+        previews = self.previews(sessions)
         result = []
         for session in sessions:
             p = prefs.get(session, {})
             seq, stamp = changes.get(session, (0, 0))
-            result.append(dict(id=session, name=self.names.get(session, session), prefs=p,
+            result.append(dict(id=session, name=self.names.get(session, session), prefs=p, preview=previews.get(session, ""),
                                seq=seq, time=max(stamp,self.recent.get(session,0))))
         result.sort(key=lambda r: (r["prefs"].get("pinned",0), r["time"], r["seq"]), reverse=True)
         return dict(cursor=cursor,state=state, sessions=result, tasks=tasks, drafts=drafts, reports=reports)
@@ -444,7 +473,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
-        files = {"/":("index.html","text/html"),"/cards.js":("cards.js","text/javascript"),"/app.js":("app.js","text/javascript"),"/app.css":("app.css","text/css"),"/logo.svg":("logo.svg","image/svg+xml")}
+        files = {"/":("index.html","text/html"),"/cards.js":("cards.js","text/javascript"),"/app.js":("app.js","text/javascript"),
+                 "/workspace.js":("workspace.js","text/javascript"),"/app.css":("app.css","text/css"),"/logo.svg":("logo.svg","image/svg+xml")}
         if self.headers.get("Host") != self.server.host or self.path not in files:
             return self.reply(404,{})
         name,mime = files[self.path]

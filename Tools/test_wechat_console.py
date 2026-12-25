@@ -75,6 +75,29 @@ class ConsoleTests(unittest.TestCase):
                 self.assertEqual(exc.code,status)
                 exc.close()
 
+    def test_session_previews_are_optional_scoped_and_plain(self):
+        self.assertTrue(all(not s["preview"] for s in self.model.overview()["sessions"]))
+        path = self.args.wechat_account / "session/session.db"
+        path.parent.mkdir()
+        with console.connect(path, True) as db:
+            db.execute("CREATE TABLE SessionTable(username,summary,last_msg_type,last_msg_sub_type,"
+                       "last_msg_sender,last_sender_display_name)")
+            db.executemany("INSERT INTO SessionTable VALUES(?,?,?,?,?,?)", [
+                (ROOM, "下周\n跟进", 1, 0, PEER, None),
+                (PEER, "<msg><appmsg/></msg>", 49, 6, SELF, None),
+                ("unknown", "不可见", 1, 0, PEER, None),
+            ])
+        previews = {s["id"]: s["preview"] for s in self.model.overview()["sessions"]}
+        self.assertEqual(previews, {ROOM: "小叶：下周 跟进", PEER: "[文件]"})
+        with console.connect(path, True) as db:
+            db.execute("UPDATE SessionTable SET summary=?,last_sender_display_name='小叶' WHERE username=?",
+                       ("小叶：" + "字"*120, ROOM))
+            db.execute("UPDATE SessionTable SET summary='aeskey=hidden' WHERE username=?", (PEER,))
+        self.assertEqual(self.model.previews({ROOM, PEER}), {ROOM: "小叶：" + "字"*93, PEER: "[文件]"})
+        with console.connect(path, True) as db:
+            db.execute("ALTER TABLE SessionTable RENAME TO LegacySessionTable")
+        self.assertEqual(self.model.previews({ROOM}), {})
+
     def test_filtered_rules_and_history(self):
         self.model.handle("prefs",dict(session=ROOM,enabled=True,keyword="导出",answer="请从报表页导出"))
         self.insert(ROOM,1,"导出")
