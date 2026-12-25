@@ -2,7 +2,7 @@
 
 **Mac 微信优化增强工具** · 复制一份微信载入本地动态库，原版 App 不被改写
 
-[![macOS 12+](https://img.shields.io/badge/macOS-12%2B-000000?style=flat-square&logo=apple&logoColor=white)](#环境要求) [![arm64 / x86_64](https://img.shields.io/badge/arch-arm64%20%7C%20x86__64-555555?style=flat-square)](#兼容版本) [![License MIT](https://img.shields.io/badge/license-MIT-07C160?style=flat-square)](LICENSE) [![GitHub stars](https://img.shields.io/github/stars/plumblossom26/WCRefine-For-Mac?style=flat-square&color=07C160)](https://github.com/plumblossom26/WCRefine-For-Mac/stargazers) [![Telegram](https://img.shields.io/badge/Telegram-@WCRefine-26A5E4?style=flat-square&logo=telegram&logoColor=white)](https://t.me/WCRefine)
+[![macOS 12+](https://img.shields.io/badge/macOS-12%2B-000000?style=flat-square&logo=apple&logoColor=white)](#环境要求) [![arm64 / x86_64](https://img.shields.io/badge/arch-arm64%20%7C%20x86__64-555555?style=flat-square)](#兼容版本) [![License MITNC-1.0](https://img.shields.io/badge/license-MITNC--1.0-07C160?style=flat-square)](LICENSE) [![GitHub stars](https://img.shields.io/github/stars/plumblossom26/WCRefine-For-Mac?style=flat-square&color=07C160)](https://github.com/plumblossom26/WCRefine-For-Mac/stargazers) [![Telegram](https://img.shields.io/badge/Telegram-@WCRefine-26A5E4?style=flat-square&logo=telegram&logoColor=white)](https://t.me/WCRefine)
 
 ![WCRefine for Mac 功能示意](Resources/WCRefine-hero.png)
 
@@ -84,6 +84,7 @@ python3 Tools/wechat_skill.py reply --config "$HOME/Library/Application Support/
 自动领取红包与自动接收转账，私聊和群聊独立开关，默认关闭。登录后在 WCRefine →「自动功能相关」中开启，无需打开对应聊天。
 
 - 领取账号始终为当前登录账号；换号后旧绑定失效，旧版红包开关需重新勾选，已提交的请求无法撤销。
+- 群聊红包与群聊转账各自独立支持「群聊生效范围」：可设为全部群聊生效、仅指定群聊生效或排除指定群聊，并支持弹窗多选/手填群 ID 与当前群聊快捷加入或移出。
 - 可设置领取延迟（0–10000 毫秒，默认 300）与领取成功后的自动回复文本，留空关闭。
 - 普通红包先查询可领取状态，普通转账会核对付款人、收款人、金额、编号与有效期；群收款、AA、已屏蔽或无法确认身份的消息会跳过。
 - 同一账号下，同一红包或转账跨会话只排队一次。等待超过 60 秒的消息跳过；请求 20 秒无确认时让下一条继续，已提交的请求不会自动重发。
@@ -95,7 +96,8 @@ python3 Tools/wechat_skill.py reply --config "$HOME/Library/Application Support/
 
 | 微信版本          | 构建号        | 架构     |
 | ------------- | ---------- | ------ |
-| **4.2.1.100** | **270692** | arm64 + x86_64 |
+| **4.2.2.12**  | **270860** | arm64 + x86_64 |
+| 4.2.1.100     | 270692     | arm64 + x86_64 |
 | 4.2.1.99      | 270691     | arm64  |
 | 4.2.1.98      | 270690     | arm64  |
 | 4.2.1.35      | 270627     | arm64 + x86_64 |
@@ -109,13 +111,14 @@ python3 Tools/wechat_skill.py reply --config "$HOME/Library/Application Support/
 
 各构建支持的功能略有差异，完整对照见 [兼容明细](COMPATIBILITY.md)。功能是否可用取决于当前构建，菜单中的不可用项会置灰。
 
-后台自动收款适用构建更少：Apple Silicon 已登记 270390、270604、270690、270692、270627，Intel 已登记 270416、270627、270692；270691 的收款功能保持关闭。
+后台自动收款适用构建更少：Apple Silicon 已登记 270390、270604、270690、270692、270627、270860，Intel 已登记 270416、270627、270692、270860；270691 的收款功能保持关闭。
 
 **官方下载**
 
-- Apple Silicon 与 Intel：[微信 Mac 4.2.1 官方通用安装包](https://dldir1v6.qq.com/weixin/Universal/Mac/WeChatMac_4.2.1.dmg)（4.2.1.100 / 270692，arm64 + x86_64）
+- Apple Silicon 与 Intel：[微信 Mac 4.2.2 官方通用安装包](https://dldir1v6.qq.com/weixin/Universal/Mac/WeChatMac_4.2.2.dmg)（[精确版本 4.2.2.12 / 270860](https://dldir1v6.qq.com/weixin/Universal/Mac/xWeChatMac_universal_4.2.2.12_270860.dmg)，arm64 + x86_64）
+- Apple Silicon 与 Intel（4.2.1）：[微信 Mac 4.2.1 官方通用安装包](https://dldir1v6.qq.com/weixin/Universal/Mac/WeChatMac_4.2.1.dmg)（4.2.1.100 / 270692，arm64 + x86_64）
 - Apple Silicon（精确版本）：[微信 4.2.1.98（270690）](https://dldir1v6.qq.com/weixin/Universal/Mac/xWeChatMac_universal_4.2.1.98_270690.dmg)
-- Intel（x86_64）：推荐使用上述 4.2.1.100 通用安装包；仍兼容 4.2.0.80（270416）
+- Intel（x86_64）：推荐使用上述 4.2.2.12 或 4.2.1.100 通用安装包；仍兼容 4.2.0.80（270416）
 
 安装前可只读检查：
 
@@ -230,7 +233,7 @@ tccutil reset ScreenCapture com.tencent.xinWeChat
 
 ## 许可与边界
 
-项目自有源码以 [`LICENSE`](LICENSE)（MIT）发布。第三方组件和商标边界见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
+项目自有源码以 [`LICENSE`](LICENSE)（MITNC-1.0）发布。第三方组件和商标边界见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
 
 本项目修改的是用户本机微信副本，可能违反微信服务条款或影响账号安全。请在遵守当地法律和软件许可的前提下使用；作者不对账号限制、数据损坏或服务中断承担责任。
 

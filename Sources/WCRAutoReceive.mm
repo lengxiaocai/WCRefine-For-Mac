@@ -5,6 +5,8 @@
 #import "WCRMessageBlock.h"
 #import "WCRMessageCapture.h"
 #import "WCRRecallNotify.h"
+#import "WCRRedPacketGroupFilter.h"
+#import "WCRTransferGroupFilter.h"
 
 #import <CommonCrypto/CommonDigest.h>
 #import <Foundation/Foundation.h>
@@ -12,6 +14,7 @@
 #import <mach-o/dyld.h>
 #import <mach-o/loader.h>
 #import <mach/mach.h>
+#import <objc/message.h>
 
 #include <algorithm>
 #include <atomic>
@@ -30,6 +33,7 @@
 #include <mutex>
 #include <new>
 #include <string>
+#include <string_view>
 #include <sys/time.h>
 #include <type_traits>
 
@@ -222,6 +226,28 @@ constexpr NativeProfile kNativeProfiles[] = {
             {0x5a4e00, {0xd10303ff, 0xa9085ff8, 0xa90957f6}},
         },
     },
+    {
+        "270860",
+        0x437bda4, 0x42b69dc, 0x8f9aaf8, 0x4c3efc,
+        0x415f9fc, 0x415fa04, 0x6274c8,
+        0x486e07c, 0x48d414c,
+        0x8fc0c70, 0x9249038, 0x92490b8,
+        0x92842d0, 0x928ac30, 0x415f960, 0x624480,
+        0xD8, 0x108, 0x180, 0x198, 0x20, 0x40, 0x1B0,
+        {
+            {0x486e07c, {0xd10243ff, 0xa9055ff8, 0xa90657f6}},
+            {0x48d414c, {0xa9be4ff4, 0xa9017bfd, 0x910043fd}},
+            {0x437bda4, {0xb0029928, 0xf9444100, 0xd65f03c0}},
+            {0x42b69dc, {0xa9bb67fa, 0xa9015ff8, 0xa90257f6}},
+            {0x415f9fc, {0xf9401c00, 0x17ffaad9, 0xf9401c00}},
+            {0x415fa04, {0xf9401c00, 0x17ffab9d, 0xf9401c00}},
+            {0x6274c8, {0xd10303ff, 0xa9085ff8, 0xa90957f6}},
+            {0x41455e8, {0xd10543ff, 0xa90f6ffc, 0xa91067fa}},
+            {0x41450cc, {0xa9bd57f6, 0xa9014ff4, 0xa9027bfd}},
+            {0x415f960, {0xd100c3ff, 0xa9014ff4, 0xa9027bfd}},
+            {0x624480, {0xd10303ff, 0xa9085ff8, 0xa90957f6}},
+        },
+    },
 };
 #else
 constexpr NativeCheck IntelEntry(uintptr_t address) {
@@ -306,6 +332,31 @@ constexpr NativeProfile kNativeProfiles[] = {
             IntelTransferField(0x4a8c300, 0x180), IntelTransferField(0x4a8c310, 0x198),
         },
     },
+    {
+        "270860",
+        0x4af8230, 0x4a1a830, 0x8a3c060, 0x534c70,
+        0x489f090, 0x489f0a0, 0x6bafa0,
+        0x50abe50, 0x5124520,
+        0x8a621d8, 0x8ce9a80, 0x8ce9b00,
+        0x8d24ca8, 0x8d2b5f0, 0x489eff0, 0x6b7d70,
+        0xD8, 0x108, 0x180, 0x198, 0x20, 0x40, 0x1B0,
+        {
+            IntelEntry(0x50abe50),
+            {0x5124520, {0x55, 0x48, 0x89, 0xe5, 0x41, 0x56, 0x53, 0x48, 0x89, 0xfb, 0x4c, 0x8b}},
+            {0x4af8230, {0x55, 0x48, 0x89, 0xe5, 0x48, 0x8b, 0x05, 0xf5, 0xcb, 0x64, 0x04, 0x5d}},
+            IntelEntry(0x4a1a830),
+            {0x489f090, {0x55, 0x48, 0x89, 0xe5, 0x48, 0x8b, 0x76, 0x38, 0x5d, 0xe9, 0xd2, 0x7d}},
+            {0x489f0a0, {0x55, 0x48, 0x89, 0xe5, 0x48, 0x8b, 0x76, 0x38, 0x5d, 0xe9, 0x02, 0x81}},
+            IntelEntry(0x6bafa0),
+            {0x4886e70, {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x53, 0x48, 0x81, 0xec}},
+            IntelEntry(0x48871b0),
+            {0x489eff0, {0x55, 0x48, 0x89, 0xe5, 0x41, 0x56, 0x53, 0x48, 0x83, 0xec, 0x10, 0x48}},
+            IntelEntry(0x6b7d70),
+            IntelTransferField(0x51c8e80, 0xd8),
+            {0x51c8ed0, {0x55, 0x48, 0x89, 0xe5, 0x8b, 0x87, 8, 1, 0, 0, 0x5d, 0xc3}},
+            IntelTransferField(0x51c8f10, 0x180), IntelTransferField(0x51c8f20, 0x198),
+        },
+    },
 };
 #endif
 
@@ -350,6 +401,12 @@ ReceiptGate gPrivatePackets, gGroupPackets, gPrivateTransfers, gGroupTransfers;
 NSData *gBoundAccountToken;
 NSString *gPacketStatus;
 NSString *gTransferStatus;
+std::string gPacketStatusSession;
+std::string gPacketStatusSender;
+std::string gTransferStatusSession;
+std::string gTransferStatusSender;
+id gRedPacketGroupFilterObserver = nil;
+id gTransferGroupFilterObserver = nil;
 NSMutableOrderedSet<NSString *> *gSeen;
 NSMutableDictionary<NSString *, NSNumber *> *gSeenTimes;
 ReceiptQueue gPackets(kMaxPendingPackets);
@@ -537,6 +594,7 @@ struct TransferInfoObject {
         }
     }
 };
+
 
 NSError *ReceiveError(NSString *message) {
     return [NSError errorWithDomain:@"WCRefineMac.AutoReceive"
@@ -1240,6 +1298,15 @@ bool Blocked(const Receipt &receipt) {
                 ? kWCRMessageBlockTypeTransfer : kWCRMessageBlockTypeRedPacket);
 }
 
+bool GroupFilterAllows(const Receipt &receipt) {
+    if (!receipt.group) return true;
+    NSString *session = StringValue(receipt.session);
+    if (receipt.kind == ReceiptKind::Transfer) {
+        return WCRTransferGroupFilterAllowsSession(session);
+    }
+    return WCRRedPacketGroupFilterAllowsSession(session);
+}
+
 int64_t MonotonicSeconds() {
     return std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -1279,12 +1346,26 @@ NSString *SeenKey(const Receipt &receipt) {
     return [NSString stringWithFormat:@"r:%@:%@", account, StringValue(receipt.sendID)];
 }
 
-void SetPacketStatus(const char *status) {
+void SetPacketStatus(const char *status, const Receipt *receipt = nullptr) {
     gPacketStatus = status ? StringValue(status) : nil;
+    if (status && receipt) {
+        gPacketStatusSession = receipt->session;
+        gPacketStatusSender = receipt->sender;
+    } else {
+        gPacketStatusSession.clear();
+        gPacketStatusSender.clear();
+    }
 }
 
-void SetTransferStatus(const char *status) {
+void SetTransferStatus(const char *status, const Receipt *receipt = nullptr) {
     gTransferStatus = status ? StringValue(status) : nil;
+    if (status && receipt) {
+        gTransferStatusSession = receipt->session;
+        gTransferStatusSender = receipt->sender;
+    } else {
+        gTransferStatusSession.clear();
+        gTransferStatusSender.clear();
+    }
 }
 
 int64_t ConfiguredDelayMilliseconds(void) {
@@ -1394,7 +1475,9 @@ bool ReceiptQueue::contains(NSString *key) const {
 
 void ReceiptQueue::promote() {
     const auto discard = [](const auto &attempt) {
-        return !Fresh(attempt->created) ||
+        return !attempt ||
+               !GroupFilterAllows(attempt->receipt) ||
+               !Fresh(attempt->created) ||
                !GateFor(attempt->receipt).accepts(attempt->epoch, attempt->createdMs);
     };
     std::erase_if(pending, discard);
@@ -1406,6 +1489,7 @@ void ReceiptQueue::promote() {
 }
 
 void ReceiptQueue::enqueue(const std::shared_ptr<Attempt> &attempt) {
+    if (!attempt) return;
     promote();
     PruneSeen();
     NSString *key = attempt->key;
@@ -1433,10 +1517,12 @@ bool Eligible(const std::shared_ptr<Attempt> &attempt) {
     const bool fresh = Fresh(attempt->created);
     const bool notExpired = !receipt.expiresAt || std::time(nullptr) < receipt.expiresAt;
     const bool blocked = Blocked(receipt);
-    if (!bound || !gate || !fresh || !notExpired || blocked) {
-        AutoLog("eligible reject kind=%s bound=%d gate=%d fresh=%d notExpired=%d blocked=%d",
+    const bool groupAllowed = GroupFilterAllows(receipt);
+    if (!bound || !gate || !fresh || !notExpired || blocked || !groupAllowed) {
+        AutoLog("eligible reject kind=%s bound=%d gate=%d fresh=%d notExpired=%d blocked=%d groupAllowed=%d",
                 receipt.kind == ReceiptKind::Transfer ? "transfer" : "packet",
-                bound ? 1 : 0, gate ? 1 : 0, fresh ? 1 : 0, notExpired ? 1 : 0, blocked ? 1 : 0);
+                bound ? 1 : 0, gate ? 1 : 0, fresh ? 1 : 0, notExpired ? 1 : 0,
+                blocked ? 1 : 0, groupAllowed ? 1 : 0);
         return false;
     }
     return true;
@@ -1451,7 +1537,7 @@ void FinishPacket(std::shared_ptr<Attempt> attempt, const char *status) {
     attempt->stage = PacketStage::Done;
     attempt->subscription = {};
     RetireAttempt(attempt);
-    SetPacketStatus(status);
+    SetPacketStatus(status, &attempt->receipt);
     if (gPackets.current == attempt) {
         gPackets.current.reset();
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC),
@@ -1557,7 +1643,7 @@ void AcquirePacketService(std::shared_ptr<Attempt> attempt) {
         return;
     }
     ++attempt->serviceRetries;
-    SetPacketStatus("等待红包服务就绪");
+    SetPacketStatus("等待红包服务就绪", &attempt->receipt);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                  kServiceRetryDelayMilliseconds * NSEC_PER_MSEC),
                    dispatch_get_main_queue(), ^{
@@ -1571,10 +1657,11 @@ void WCRAutoReceivePump(void) {
     if (gPackets.pending.empty()) return;
     auto attempt = gPackets.pending.front();
     gPackets.pending.pop_front();
+    if (!attempt) return;
     gPackets.current = attempt;
     AutoLog("packet pump start session=%s sendID=%s", attempt->receipt.session.c_str(),
             attempt->receipt.sendID.c_str());
-    SetPacketStatus("正在后台请求新红包");
+    SetPacketStatus("正在后台请求新红包", &attempt->receipt);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                  kFirstRequestDelayMilliseconds * NSEC_PER_MSEC),
                    dispatch_get_main_queue(), ^{
@@ -1659,7 +1746,7 @@ void HandlePacketReply(const std::shared_ptr<Attempt> &attempt,
         }
         attempt->stage = PacketStage::Opening;
         attempt->subscription = {};
-        SetPacketStatus("正在后台拆开红包");
+        SetPacketStatus("正在后台拆开红包", &attempt->receipt);
         RequestPacket(attempt, true, timing);
     }
 }
@@ -1672,7 +1759,7 @@ void CancelCurrentPacket(const char *status) {
             current->stage = PacketStage::Done;
             current->subscription = {};
             RetireAttempt(current);
-            if (status) SetPacketStatus(status);
+            if (status) SetPacketStatus(status, &current->receipt);
         }
     }
     gPackets.pending.clear();
@@ -1692,7 +1779,7 @@ void FinishTransfer(std::shared_ptr<Attempt> attempt, const char *status) {
     attempt->transferStage = TransferStage::Done;
     attempt->subscription = {};
     RetireAttempt(attempt);
-    if (currentGeneration && status) SetTransferStatus(status);
+    if (currentGeneration && status) SetTransferStatus(status, &attempt->receipt);
     if (queue.current == attempt) {
         queue.current.reset();
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC),
@@ -1746,7 +1833,7 @@ void SubmitTransfer(std::shared_ptr<Attempt> attempt) {
         if (!attempt->service) {
             if (attempt->serviceRetries < kMaxServiceRetries) {
                 ++attempt->serviceRetries;
-                SetTransferStatus("等待转账服务就绪");
+                SetTransferStatus("等待转账服务就绪", &attempt->receipt);
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                              kServiceRetryDelayMilliseconds * NSEC_PER_MSEC),
                                dispatch_get_main_queue(), ^{
@@ -1826,10 +1913,11 @@ void PumpTransfer(bool group) {
     if (queue.pending.empty()) return;
     auto attempt = queue.pending.front();
     queue.pending.pop_front();
+    if (!attempt) return;
     queue.current = attempt;
     AutoLog("transfer pump start group=%d session=%s transferID=%s", group ? 1 : 0,
             attempt->receipt.session.c_str(), attempt->receipt.transferID.c_str());
-    SetTransferStatus("正在后台提交转账确认");
+    SetTransferStatus("正在后台提交转账确认", &attempt->receipt);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                  kFirstRequestDelayMilliseconds * NSEC_PER_MSEC),
                    dispatch_get_main_queue(), ^{
@@ -1898,6 +1986,74 @@ void StopAccountMonitor(void) {
     gAccountTimer = nil;
 }
 
+
+void HandleGroupFilterDidChange(BOOL transfer) {
+    if (transfer) {
+        gGroupQueue.promote();
+        if (gGroupQueue.current &&
+            gGroupQueue.current->transferStage == TransferStage::Idle &&
+            !GroupFilterAllows(gGroupQueue.current->receipt)) {
+            FinishTransfer(gGroupQueue.current, "群聊范围已变化，已跳过");
+        }
+        return;
+    }
+    gPackets.promote();
+    if (gPackets.current &&
+        gPackets.current->stage == PacketStage::Idle &&
+        !GroupFilterAllows(gPackets.current->receipt)) {
+        FinishPacket(gPackets.current, "群聊范围已变化，已跳过");
+    }
+}
+
+void StartGroupFilterObservers(void) {
+    NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+    if (!gRedPacketGroupFilterObserver) {
+        gRedPacketGroupFilterObserver =
+            [center addObserverForName:WCRRedPacketGroupFilterDidChangeNotification
+                                object:nil
+                                 queue:nil
+                            usingBlock:^(NSNotification * _Nonnull note) {
+                                (void)note;
+                                if (NSThread.isMainThread) {
+                                    HandleGroupFilterDidChange(NO);
+                                } else {
+                                    dispatch_async(dispatch_get_main_queue(), ^{
+                                        HandleGroupFilterDidChange(NO);
+                                    });
+                                }
+                            }];
+    }
+    if (!gTransferGroupFilterObserver) {
+        gTransferGroupFilterObserver =
+            [center addObserverForName:WCRTransferGroupFilterDidChangeNotification
+                                object:nil
+                                 queue:nil
+                            usingBlock:^(NSNotification * _Nonnull note) {
+                                (void)note;
+                                if (NSThread.isMainThread) {
+                                    HandleGroupFilterDidChange(YES);
+                                } else {
+                                    dispatch_async(dispatch_get_main_queue(), ^{
+                                        HandleGroupFilterDidChange(YES);
+                                    });
+                                }
+                            }];
+    }
+}
+
+void StopGroupFilterObservers(void) {
+    NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+    if (gRedPacketGroupFilterObserver) {
+        [center removeObserver:gRedPacketGroupFilterObserver];
+        gRedPacketGroupFilterObserver = nil;
+    }
+    if (gTransferGroupFilterObserver) {
+        [center removeObserver:gTransferGroupFilterObserver];
+        gTransferGroupFilterObserver = nil;
+    }
+}
+
+
 void HandleSnapshot(const std::shared_ptr<MessageSnapshot> &snapshot,
                     const std::shared_ptr<DisplayStorage> &display) {
     @autoreleasepool {
@@ -1937,25 +2093,28 @@ void HandleSnapshot(const std::shared_ptr<MessageSnapshot> &snapshot,
             return;
         }
         if (!parsed) {
-            AutoLog("snapshot reject: ParseReceipt failed wire=%u from=%s to=%s sender=%s contentLen=%zu head=%.120s",
-                    snapshot->wireType, snapshot->from.c_str(), snapshot->to.c_str(),
-                    snapshot->sender.c_str(), snapshot->content.size(), snapshot->content.c_str());
+            const BOOL isGroup = IsGroupSession(StringValue(snapshot->session));
+            AutoLog("snapshot reject: ParseReceipt failed wire=%u contentLen=%zu isGroup=%d",
+                    snapshot->wireType, snapshot->content.size(), isGroup ? 1 : 0);
             return;
         }
-        const bool transfer = receipt.kind == ReceiptKind::Transfer;
+            const bool transfer = receipt.kind == ReceiptKind::Transfer;
         const bool group = receipt.group;
         const uint64_t capturedEpoch = transfer
             ? (group ? snapshot->groupTransferEpoch : snapshot->privateTransferEpoch)
             : (group ? snapshot->groupPacketEpoch : snapshot->privatePacketEpoch);
         const bool accepted = GateFor(receipt).accepts(capturedEpoch, snapshot->createdMs);
-        AutoLog("snapshot parsed kind=%s group=%d gate=%d created=%u createdMs=%lld display=%d",
+        const bool groupAllowed = GroupFilterAllows(receipt);
+        AutoLog("snapshot parsed kind=%s group=%d gate=%d groupAllowed=%d created=%u createdMs=%lld display=%d",
                 transfer ? "transfer" : "packet", group ? 1 : 0, accepted ? 1 : 0,
-                snapshot->created, static_cast<long long>(snapshot->createdMs),
+                groupAllowed ? 1 : 0, snapshot->created, static_cast<long long>(snapshot->createdMs),
                 display ? 1 : 0);
         if (!accepted ||
             (!transfer && (receipt.kind != ReceiptKind::RedPacket || !display)) ||
-            Blocked(receipt)) {
-            AutoLog("snapshot reject: gate/display/blocked");
+            Blocked(receipt) || !groupAllowed) {
+            AutoLog("snapshot reject: gate=%d display=%d blocked=%d groupAllowed=%d",
+                    accepted ? 1 : 0, display ? 1 : 0, Blocked(receipt) ? 1 : 0,
+                    groupAllowed ? 1 : 0);
             return;
         }
         auto attempt = std::make_shared<Attempt>();
@@ -2318,8 +2477,10 @@ void WCRAutoReceiveSetReplyText(NSString *text, BOOL transfer) {
 }
 
 NSString *WCRAutoReceiveStatusText(BOOL transfer) {
-    NSString *status = transfer ? gTransferStatus : gPacketStatus;
-    return status.length ? status : nil;
+    if (transfer) {
+        return gTransferStatus.length ? gTransferStatus : nil;
+    }
+    return gPacketStatus.length ? gPacketStatus : nil;
 }
 
 BOOL WCRAutoReceiveConfigure(const WCRPatchProfile *profile,
@@ -2342,6 +2503,7 @@ BOOL WCRAutoReceiveConfigure(const WCRPatchProfile *profile,
         }
         lastSignature.clear();
         WCRMessageCaptureSetPostObjectObserver(nullptr);
+        StopGroupFilterObservers();
         if (!gBoundAccountToken) return YES;
         StopAccountMonitor();
         gPrivatePackets.set(false, 0);
@@ -2353,8 +2515,8 @@ BOOL WCRAutoReceiveConfigure(const WCRPatchProfile *profile,
         CancelCurrentPacket(nullptr);
         CancelTransfers(false);
         CancelTransfers(true);
-        gPacketStatus = nil;
-        gTransferStatus = nil;
+        SetPacketStatus(nullptr, nullptr);
+        SetTransferStatus(nullptr, nullptr);
         if (gSeen.count) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, kSeenRetentionSeconds * NSEC_PER_SEC),
                            dispatch_get_main_queue(), ^{
@@ -2429,6 +2591,7 @@ BOOL WCRAutoReceiveConfigure(const WCRPatchProfile *profile,
     if (!groupTransferAccount) CancelTransfers(true);
     WCRMessageCaptureSetPostObjectObserver(WCRAutoReceiveObserveFinalizedObject);
     StartAccountMonitor();
+    StartGroupFilterObservers();
     if (changed) {
         AutoLog("configure applied pktPriv=%d pktGroup=%d trPriv=%d trGroup=%d capture=%d",
                 gPrivatePackets.enabled.load() ? 1 : 0, gGroupPackets.enabled.load() ? 1 : 0,

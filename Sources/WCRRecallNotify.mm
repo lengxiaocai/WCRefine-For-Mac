@@ -21,6 +21,7 @@
 #include <regex>
 #include <set>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <vector>
 
@@ -32,6 +33,7 @@
 // wrap 虚表、vtable+40 和这两个全局。通知文字外壳仍本地构造，不走转换。
 // 转发给自己走微信原生 forward，源 ID 必须是 0。带上原服务器 ID 时，微信
 // 会把已经撤回的那条当成系统消息转出，会话里刚写好的灰色系统提示也会被盖掉。
+
 
 namespace {
 
@@ -170,6 +172,7 @@ static const NotifySites kNotifySites[] = {
     },
     {"270627", 0x48a3c30, 0x48a5390, 0x17c41f0, 0x1841000, 0x8118730, 0x850cde0, 0},
     {"270692", 0x49e66b0, 0x49e7e70, 0x1832230, 0x18aec20, 0x848ced0, 0x8892790, 0},
+    {"270860", 0x5122d60, 0x5124520, 0x1ccb0a0, 0x1d483d0, 0x8d2b5f0, 0x9144e30, 0},
 #else
     {"270627", 0x4146bf4, 0x4147ff4, 0x15e6088, 0x1658008, 0x861e120, 0x8a11280, 0},
     {
@@ -196,6 +199,20 @@ static const NotifySites kNotifySites[] = {
         0x16be3e8,
         0x8988408,
         0x8d8b8c0,
+        0,
+    },
+    {
+        // 270860（4.2.2.12）：复制 0x48d2cf4、析构 0x48d414c、收件人 0x1a66454、
+        // 转发 0x1ad8968 与复读同批入口。转发服务是 0x437bda4 读到的 0x96a0880。
+        // MessageData 布局与 270690/270691/270692 一致（尾部字符串槽位同
+        // kStringOffsets270690，shared_ptr 控制块仍在 +0x320）。转换函数仍不调用。
+        "270860",
+        0x48d2cf4,
+        0x48d414c,
+        0x1a66454,
+        0x1ad8968,
+        0x928ac30,
+        0x96a0880,
         0,
     },
 #endif
@@ -287,8 +304,8 @@ constexpr uint64_t kX86ForwardProbeOffset = 0x3d;
 
 bool Is421Build(const char *build) {
     return build && (strcmp(build, "270604") == 0 || strcmp(build, "270627") == 0 ||
-                     strcmp(build, "270690") == 0 ||
-                     strcmp(build, "270691") == 0 || strcmp(build, "270692") == 0);
+                     strcmp(build, "270690") == 0 || strcmp(build, "270691") == 0 ||
+                     strcmp(build, "270692") == 0 || strcmp(build, "270860") == 0);
 }
 
 bool WideRecipient(const char *build) {
@@ -667,7 +684,8 @@ bool MakeTextShell(uint8_t *bytes) {
     try {
         const bool is270690 = gSites && (strcmp(gSites->build, "270690") == 0 ||
                                          strcmp(gSites->build, "270691") == 0 ||
-                                         strcmp(gSites->build, "270692") == 0);
+                                         strcmp(gSites->build, "270692") == 0 ||
+                                         strcmp(gSites->build, "270860") == 0);
         const size_t *offsets = is270690 ? kStringOffsets270690 : kStringOffsets;
         const size_t count = is270690
             ? (sizeof(kStringOffsets270690) / sizeof(kStringOffsets270690[0]))
@@ -921,6 +939,51 @@ void StoreWrap(const void *wrap) {
         return;
     }
     if (type == 0 || type >= 10000) return;
+
+    {
+        std::string fromUsr;
+        std::string toUsr;
+        std::string senderUsr;
+        const bool hasFrom = ReadLibcppStringAt(wrap, 0x18, fromUsr, 256) && !fromUsr.empty();
+        const bool hasTo = ReadLibcppStringAt(wrap, 0x30, toUsr, 256) && !toUsr.empty();
+        bool hasSender = ReadLibcppStringAt(wrap, 0x48, senderUsr, 256) && !senderUsr.empty();
+        if (!hasSender && hasFrom && fromUsr.size() > 9 &&
+            fromUsr.compare(fromUsr.size() - 9, 9, "@chatroom") == 0) {
+            const size_t contentOffset = gWrapContentOffset.load(std::memory_order_acquire);
+            uint8_t raw[24] = {};
+            if (SafeRead(base + contentOffset, raw, sizeof(raw))) {
+                WCRLibcppStringView view = WCRInspectLibcppString(raw);
+                if (view.valid && view.data && view.length > 2) {
+                    const size_t probeLen = view.length < 130 ? view.length : 130;
+                    char prefixBuf[130] = {};
+                    if (SafeRead(view.data, prefixBuf, probeLen)) {
+                        std::string_view sv(prefixBuf, probeLen);
+                        const size_t colonPos = sv.find(":\n");
+                        if (colonPos != std::string_view::npos && colonPos > 0 && colonPos < 128) {
+                            const size_t anglePos = sv.find('<');
+                            if (anglePos == std::string_view::npos || colonPos < anglePos) {
+                                std::string_view candidate = sv.substr(0, colonPos);
+                                while (!candidate.empty() &&
+                                       (candidate.front() == ' ' || candidate.front() == '\t' ||
+                                        candidate.front() == '\r' || candidate.front() == '\n')) {
+                                    candidate.remove_prefix(1);
+                                }
+                                while (!candidate.empty() &&
+                                       (candidate.back() == ' ' || candidate.back() == '\t' ||
+                                        candidate.back() == '\r' || candidate.back() == '\n')) {
+                                    candidate.remove_suffix(1);
+                                }
+                                if (!candidate.empty()) {
+                                    senderUsr.assign(candidate.data(), candidate.size());
+                                    hasSender = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     if (wantSnapshots && serverID != 0 && SnapshotType(type)) {
         std::lock_guard<std::mutex> lock(gMutex);
@@ -1198,7 +1261,8 @@ void Deliver(BOOL wantSelf, BOOL wantSession, BOOL wantContacts, BOOL wantForwar
     if (![NSThread isMainThread] || !gReady.load(std::memory_order_acquire)) return;
     std::string selfID = UTF8(WCROriginalIDSelfWXID());
     std::string sessionID = UTF8(session);
-    std::string targetID = UTF8(WCRRecallNotifyTargetSession());
+    NSString *targetSession = WCRRecallNotifyTargetSession();
+    std::string targetID = UTF8(targetSession);
     const bool selfOK = RecipientAllowed(selfID);
     if (!RecipientAllowed(targetID)) targetID = selfID;
     const bool targetOK = RecipientAllowed(targetID);
@@ -1302,7 +1366,8 @@ BOOL WCRRecallNotifyPrepare(NSError **error) {
     }
     const bool legacy = strcmp(gSites->build, "270135") == 0;
 #if defined(__x86_64__)
-    if (strcmp(gSites->build, "270627") == 0 || strcmp(gSites->build, "270692") == 0) {
+    if (strcmp(gSites->build, "270627") == 0 || strcmp(gSites->build, "270692") == 0 ||
+        strcmp(gSites->build, "270860") == 0) {
         if (!VerifyX86Forward(slide, gSites->forwardMessage, error)) return NO;
     } else if (strcmp(gSites->build, "270416") == 0) {
         if (!VerifyBytes(slide, gSites->messageCopy, kX86CopyPrologue,

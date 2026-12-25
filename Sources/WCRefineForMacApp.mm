@@ -6,6 +6,11 @@
 #import "WCRMachOInjector.h"
 #import "WCRPatchProfiles.h"
 
+// macOS 14 之前的旧版 SDK 未定义 NSBezelStylePush
+#if __MAC_OS_X_VERSION_MAX_ALLOWED < 140000
+#define NSBezelStylePush NSBezelStyleRounded
+#endif
+
 static NSString *const kWCROriginalBundleIdentifier = @"com.tencent.xinWeChat";
 static NSString *const kWCRGuideSeenDefaultsKey = @"WCRefineMacInstallerGuideSeen";
 
@@ -128,6 +133,8 @@ static void WCRApplyActionStyle(NSButton *button, NSString *symbol, WCRActionRol
     button.imageHugsTitle = YES;
     button.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
     button.controlSize = NSControlSizeRegular;
+    BOOL appliedGlass = NO;
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
     if (@available(macOS 26.0, *)) {
         button.bezelStyle = NSBezelStyleGlass;
         button.borderShape = NSControlBorderShapeCapsule;
@@ -140,7 +147,10 @@ static void WCRApplyActionStyle(NSButton *button, NSString *symbol, WCRActionRol
         } else {
             button.tintProminence = NSTintProminenceNone;
         }
-    } else {
+        appliedGlass = YES;
+    }
+#endif
+    if (!appliedGlass) {
         button.bezelStyle = NSBezelStylePush;
         if (role == WCRActionRolePrimary) button.bezelColor = WCRPrimaryGreen();
         if (role == WCRActionRoleDestructive) button.hasDestructiveAction = YES;
@@ -183,12 +193,15 @@ static NSView *WCRGlassPlate(NSView *content, CGFloat radius, BOOL expandsVertic
     NSView *plate = [[NSView alloc] initWithFrame:NSZeroRect];
     plate.translatesAutoresizingMaskIntoConstraints = NO;
     NSView *glass = nil;
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
     if (@available(macOS 26.0, *)) {
         NSGlassEffectView *effect = [[NSGlassEffectView alloc] initWithFrame:NSZeroRect];
         effect.cornerRadius = radius;
         effect.style = NSGlassEffectViewStyleRegular;
         glass = effect;
-    } else {
+    }
+#endif
+    if (!glass) {
         NSVisualEffectView *effect = [[NSVisualEffectView alloc] initWithFrame:NSZeroRect];
         effect.material = NSVisualEffectMaterialContentBackground;
         effect.blendingMode = NSVisualEffectBlendingModeWithinWindow;
@@ -395,6 +408,8 @@ static void WCRPinFullWidth(NSView *view, NSView *container) {
     self.window.minSize = NSMakeSize(720, 640);
     self.window.titlebarSeparatorStyle = NSTitlebarSeparatorStyleNone;
     NSView *root = self.window.contentView;
+    BOOL appliedGlassChrome = NO;
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
     if (@available(macOS 26.0, *)) {
         // 标题栏不另画底，整窗用一块液态玻璃。内容贴在安全区，避开红绿灯。
         self.window.styleMask |= NSWindowStyleMaskFullSizeContentView;
@@ -412,7 +427,10 @@ static void WCRPinFullWidth(NSView *view, NSView *container) {
             [chrome.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
             [chrome.bottomAnchor constraintEqualToAnchor:root.bottomAnchor],
         ]];
-    } else {
+        appliedGlassChrome = YES;
+    }
+#endif
+    if (!appliedGlassChrome) {
         self.window.backgroundColor = [NSColor windowBackgroundColor];
     }
     NSLayoutGuide *safe = self.window.contentLayoutGuide;

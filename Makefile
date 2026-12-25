@@ -23,13 +23,15 @@ PLUGIN_SOURCES := Sources/WCRefineMac.mm Sources/WCRPatchProfiles.mm \
 	Sources/WCRMessageRepeat.mm Sources/WCRCommentRepeat.mm \
 	Sources/WCRMessageBlock.mm Sources/WCRMessageBlockPicker.mm \
 	Sources/WCRCodexReply.mm Sources/WCRConsole.mm Sources/WCRMessageCapture.mm Sources/WCRGroupLeaveMonitor.mm Sources/WCRAutoReceive.mm \
+	Sources/WCRRedPacketGroupFilter.mm Sources/WCRTransferGroupFilter.mm \
 	Sources/WCRFloatingID.mm Sources/WCRScreenCapture.mm \
 	Sources/WCRAutoUpdate.mm \
 	Sources/WCRContactName.mm \
 	Sources/WCRConfigStore.mm Sources/WCRContactPicker.mm \
 	Sources/WCRSessionSelect.mm Sources/WCRRecallNotify.mm \
 	Sources/WCRMultiSelectLimit.mm Sources/WCRForwardLimit.mm Sources/WCRAutoMerge.mm Sources/WCRMessageFold.mm Sources/WCROtherApps.mm \
-	Sources/WCRGroupName.mm Sources/WCRIDSearch.mm Sources/WCRMessageDecrypt.mm Sources/WCREmoticonSave.mm
+	Sources/WCRGroupName.mm Sources/WCRIDSearch.mm Sources/WCRMessageDecrypt.mm Sources/WCREmoticonSave.mm \
+	Sources/WCRWindowObserverGuard.mm
 PLUGIN_SOURCES += Sources/WCRX86Hook.mm
 CLI_SOURCES := Tools/wcrefine-check.m Sources/WCRPatchProfiles.mm Sources/WCRCodePatch.mm
 WECHAT_KEY_SCANNER := $(BUILD_DIR)/wechat-find-keys
@@ -42,6 +44,7 @@ APP_ICON := Resources/WCRefine.icns
 APP_SOCIAL_ICONS := Resources/GitHubTemplate.png Resources/TelegramTemplate.png
 APP_SIGNATURE := $(BUILD_DIR)/.WCRefine-for-Mac.signed
 VERSION := $(shell /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist 2>/dev/null)
+VERSION_FLAGS := -DWCR_PLUGIN_VERSION=\"$(VERSION)\"
 DIST_NAME := WCRefine-For-Mac-$(VERSION)
 DIST_ARCH := $(if $(filter arm64,$(BUILD_ARCHS)),arm64,x86_64)
 DIST_APP := dist/$(DIST_NAME)-macos-$(DIST_ARCH).zip
@@ -59,7 +62,7 @@ BUNDLE_BINARIES := Contents/MacOS/WCRefine-for-Mac Contents/Resources/WCRefineMa
 
 all: $(BUILD_DIR)/WCRefineMac.dylib $(BUILD_DIR)/wcrefine-check $(WECHAT_KEY_SCANNER) app share
 
-$(BUILD_DIR)/WCRefineMac.dylib: Sources/WCRAutoReceive.h
+$(BUILD_DIR)/WCRefineMac.dylib: Sources/WCRAutoReceive.h Sources/WCRRedPacketGroupFilter.h Sources/WCRTransferGroupFilter.h
 
 app: $(APP_SIGNATURE)
 
@@ -84,11 +87,11 @@ $(PET_STAGE)/pet.js: $(PET_JS) Resources/kimi-pet/index.html
 	cp Resources/kimi-pet/index.html $(PET_STAGE)/index.html
 	cp "$(PET_JS)" $(PET_STAGE)/pet.js
 
-$(BUILD_DIR)/WCRefineMac.dylib: $(PLUGIN_SOURCES) Sources/WCRPatchProfiles.h Sources/WCRLibcppString.h Sources/WCRX86Hook.h Sources/WCRRecallTip.h Sources/WCRCodePatch.h Sources/WCROriginalID.h Sources/WCRVoiceForward.h Sources/WCRVoiceAutoText.h Sources/WCRAvatarRound.h Sources/WCRMessageRepeat.h Sources/WCRMessageDecrypt.h Sources/WCREmoticonSave.h Sources/WCRCommentRepeat.h Sources/WCRMessageBlock.h Sources/WCRCodexReply.h Sources/WCRConsole.h Sources/WCRMessageCapture.h Sources/WCRGroupLeaveMonitor.h Sources/WCRFloatingID.h Sources/WCRScreenCapture.h Sources/WCRAutoUpdate.h Sources/WCRContactName.h Sources/WCRConfigStore.h Sources/WCRContactPicker.h Sources/WCRSessionSelect.h Sources/WCRRecallNotify.h Sources/WCRMultiSelectLimit.h Sources/WCRForwardLimit.h Sources/WCRAutoMerge.h Sources/WCRMessageFold.h Sources/WCRGroupName.h Sources/WCROtherApps.h Sources/WCRIDSearch.h $(PET_STAGE)/pet.js
+$(BUILD_DIR)/WCRefineMac.dylib: $(PLUGIN_SOURCES) Resources/Info.plist Sources/WCRPatchProfiles.h Sources/WCRLibcppString.h Sources/WCRX86Hook.h Sources/WCRRecallTip.h Sources/WCRCodePatch.h Sources/WCROriginalID.h Sources/WCRVoiceForward.h Sources/WCRVoiceAutoText.h Sources/WCRAvatarRound.h Sources/WCRMessageRepeat.h Sources/WCRMessageDecrypt.h Sources/WCREmoticonSave.h Sources/WCRCommentRepeat.h Sources/WCRMessageBlock.h Sources/WCRCodexReply.h Sources/WCRConsole.h Sources/WCRMessageCapture.h Sources/WCRGroupLeaveMonitor.h Sources/WCRFloatingID.h Sources/WCRScreenCapture.h Sources/WCRAutoUpdate.h Sources/WCRContactName.h Sources/WCRConfigStore.h Sources/WCRContactPicker.h Sources/WCRSessionSelect.h Sources/WCRRecallNotify.h Sources/WCRMultiSelectLimit.h Sources/WCRForwardLimit.h Sources/WCRAutoMerge.h Sources/WCRMessageFold.h Sources/WCRGroupName.h Sources/WCROtherApps.h Sources/WCRIDSearch.h Sources/WCRWindowObserverGuard.h $(PET_STAGE)/pet.js
 	@mkdir -p $(BUILD_DIR)
-	$(CXX) $(OBJC_FLAGS) -dynamiclib \
+	$(CXX) $(OBJC_FLAGS) $(VERSION_FLAGS) -dynamiclib \
 		-install_name @rpath/WCRefineMac.dylib \
-		-framework Cocoa -framework Foundation -framework WebKit -framework AVFoundation -framework AVKit -framework UniformTypeIdentifiers \
+		-framework Cocoa -framework Foundation -framework WebKit -framework AVFoundation -framework AVKit -framework UniformTypeIdentifiers -lz \
 		-o $@ $(PLUGIN_SOURCES)
 	codesign --force --sign - --timestamp=none $@
 
@@ -165,15 +168,16 @@ $(SHARE_TEMPLATE)/Contents/MacOS/WCRefineShare: Share/WCRShareViewController.mm
 		-o $@ Share/WCRShareViewController.mm
 	codesign --force --sign - --timestamp=none $@
 
-$(SHARE_APP)/Contents/MacOS/WCRefineShare: Share/WCRShareHost.mm Sources/WCROtherApps.mm Sources/WCROtherApps.h
+$(SHARE_APP)/Contents/MacOS/WCRefineShare: Share/WCRShareHost.mm Sources/WCROtherApps.mm Sources/WCROtherApps.h Resources/Info.plist
 	@mkdir -p $(SHARE_APP)/Contents/MacOS
-	$(CXX) $(OBJC_FLAGS) -framework Cocoa -framework Foundation -framework ApplicationServices \
+	$(CXX) $(OBJC_FLAGS) $(VERSION_FLAGS) -framework Cocoa -framework Foundation -framework ApplicationServices \
 		-o $@ Share/WCRShareHost.mm Sources/WCROtherApps.mm
 
 $(SHARE_SIGNATURE): $(SHARE_APP)/Contents/MacOS/WCRefineShare $(SHARE_TEMPLATE)/Contents/MacOS/WCRefineShare \
-		$(BUILD_DIR)/WCRefineShareHost Share/Info.plist Share/Share.entitlements
+		$(BUILD_DIR)/WCRefineShareHost Share/Info.plist Share/Share.entitlements Resources/Info.plist
 	mkdir -p $(SHARE_APP)/Contents/Resources $(SHARE_APP)/Contents/Helpers
 	cp Share/Info.plist $(SHARE_APP)/Contents/Info.plist
+	/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $(VERSION)" $(SHARE_APP)/Contents/Info.plist
 	cp Share/Share.entitlements $(SHARE_APP)/Contents/Resources/Share.entitlements
 	rm -rf $(SHARE_APP)/Contents/Helpers/WCRefineShare.appex
 	mkdir -p $(SHARE_APP)/Contents/Helpers/WCRefineShare.appex/Contents/MacOS

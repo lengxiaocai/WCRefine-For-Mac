@@ -3,6 +3,10 @@
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 
+#ifndef WCR_PLUGIN_VERSION
+#define WCR_PLUGIN_VERSION "2.0.0"
+#endif
+
 static NSString *const kWCRShareGeneratorVersion = @"3";
 static NSString *const kWCRSharePluginkit = @"/usr/bin/pluginkit";
 static NSString *const kWCRShareLsregister =
@@ -156,7 +160,7 @@ static NSDictionary *WCRShareExtensionInfo(const WCROtherAppSpec *spec,
         @"CFBundleInfoDictionaryVersion" : @"6.0",
         @"CFBundleName" : spec->title,
         @"CFBundlePackageType" : @"XPC!",
-        @"CFBundleShortVersionString" : @"1.0.13",
+        @"CFBundleShortVersionString" : @WCR_PLUGIN_VERSION,
         @"CFBundleVersion" : @"1",
         @"LSMinimumSystemVersion" : @"12.0",
         @"WCRTargetBundleIdentifier" : targetBundleIdentifier,
@@ -181,7 +185,7 @@ static NSDictionary *WCRShareHostInfo(const WCROtherAppSpec *spec,
         @"CFBundleInfoDictionaryVersion" : @"6.0",
         @"CFBundleName" : spec->title,
         @"CFBundlePackageType" : @"APPL",
-        @"CFBundleShortVersionString" : @"1.0.13",
+        @"CFBundleShortVersionString" : @WCR_PLUGIN_VERSION,
         @"CFBundleVersion" : @"1",
         @"LSMinimumSystemVersion" : @"12.0",
         @"LSUIElement" : @YES,

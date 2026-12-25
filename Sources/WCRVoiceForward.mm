@@ -33,6 +33,9 @@ std::atomic<VoiceMenuGateFn> gOriginal{nullptr};
 uint8_t gSavedEntry[kEntryBytes];
 uint8_t *gEntry = nullptr;
 void *gTrampoline = nullptr;
+#if defined(__arm64__)
+uintptr_t gTrampolineEntry = 0;
+#endif
 #if defined(__x86_64__)
 WCRX86Hook gX86Hook = {};
 #endif
@@ -44,7 +47,7 @@ NSError *WCRVoiceForwardError(NSString *message) {
 }
 
 uint32_t WCRVoiceMenuGate(void *message) {
-    if (message) {
+    if (gInstalled.load(std::memory_order_acquire) && message) {
         uint32_t type = 0;
         memcpy(&type, static_cast<const uint8_t *>(message) + kTypeOffset, sizeof(type));
         if (type == kVoiceWireType) return 1;
@@ -122,23 +125,27 @@ BOOL WCRVoiceForwardInstall(const WCRPatchProfile *profile, NSError **error) {
     gInstalled.store(true);
     return YES;
 #else
-    void *trampoline = mmap(nullptr, kTrampolineBytes, PROT_READ | PROT_WRITE,
-                            MAP_ANON | MAP_PRIVATE, -1, 0);
-    if (trampoline == MAP_FAILED) {
-        if (error) *error = WCRVoiceForwardError(@"无法分配语音转发跳板");
-        return NO;
-    }
-    uint8_t *trampolineBytes = static_cast<uint8_t *>(trampoline);
-    memcpy(trampolineBytes, entry, kEntryBytes);
-    uint32_t tail[2] = {0x58000050u, 0xD61F0200u};  // ldr x16, #8; br x16
-    memcpy(trampolineBytes + kEntryBytes, tail, sizeof(tail));
-    uint64_t continueAddress = reinterpret_cast<uint64_t>(entry) + kEntryBytes;
-    memcpy(trampolineBytes + 24, &continueAddress, sizeof(continueAddress));
-    sys_icache_invalidate(trampolineBytes, kTrampolineBytes);
-    if (mprotect(trampoline, kTrampolineBytes, PROT_READ | PROT_EXEC) != 0) {
-        munmap(trampoline, kTrampolineBytes);
-        if (error) *error = WCRVoiceForwardError(@"无法将语音转发跳板设为可执行");
-        return NO;
+    const uint32_t tail[2] = {0x58000050u, 0xD61F0200u};  // ldr x16, #8; br x16
+    if (!gTrampoline || gTrampolineEntry != reinterpret_cast<uintptr_t>(entry)) {
+        void *trampoline = mmap(nullptr, kTrampolineBytes, PROT_READ | PROT_WRITE,
+                                MAP_ANON | MAP_PRIVATE, -1, 0);
+        if (trampoline == MAP_FAILED) {
+            if (error) *error = WCRVoiceForwardError(@"无法分配语音转发跳板");
+            return NO;
+        }
+        uint8_t *trampolineBytes = static_cast<uint8_t *>(trampoline);
+        memcpy(trampolineBytes, entry, kEntryBytes);
+        memcpy(trampolineBytes + kEntryBytes, tail, sizeof(tail));
+        uint64_t continueAddress = reinterpret_cast<uint64_t>(entry) + kEntryBytes;
+        memcpy(trampolineBytes + 24, &continueAddress, sizeof(continueAddress));
+        sys_icache_invalidate(trampolineBytes, kTrampolineBytes);
+        if (mprotect(trampoline, kTrampolineBytes, PROT_READ | PROT_EXEC) != 0) {
+            munmap(trampoline, kTrampolineBytes);
+            if (error) *error = WCRVoiceForwardError(@"无法将语音转发跳板设为可执行");
+            return NO;
+        }
+        gTrampoline = trampoline;
+        gTrampolineEntry = reinterpret_cast<uintptr_t>(entry);
     }
 
     uint8_t patch[kEntryBytes];
@@ -146,21 +153,16 @@ BOOL WCRVoiceForwardInstall(const WCRPatchProfile *profile, NSError **error) {
     uint64_t hookAddress = reinterpret_cast<uint64_t>(&WCRVoiceMenuGate);
     memcpy(patch + 8, &hookAddress, sizeof(hookAddress));
 
-    gTrampoline = trampoline;
-    gOriginal.store(reinterpret_cast<VoiceMenuGateFn>(trampoline), std::memory_order_release);
+    gOriginal.store(reinterpret_cast<VoiceMenuGateFn>(gTrampoline), std::memory_order_release);
     NSError *patchError = nil;
     if (!WCRPatchCodeBytes(entry, patch, sizeof(patch), &patchError)) {
-        gOriginal.store(nullptr, std::memory_order_release);
-        gTrampoline = nullptr;
-        mprotect(trampoline, kTrampolineBytes, PROT_READ | PROT_WRITE);
-        munmap(trampoline, kTrampolineBytes);
         if (error) *error = patchError;
         return NO;
     }
 
     memcpy(gSavedEntry, current, sizeof(current));
     gEntry = entry;
-    gInstalled.store(true);
+    gInstalled.store(true, std::memory_order_release);
     return YES;
 #endif
 }
@@ -178,14 +180,9 @@ BOOL WCRVoiceForwardUninstall(NSError **error) {
         if (error) *error = patchError;
         return NO;
     }
-    gOriginal.store(nullptr, std::memory_order_release);
-    if (gTrampoline) {
-        mprotect(gTrampoline, kTrampolineBytes, PROT_READ | PROT_WRITE);
-        munmap(gTrampoline, kTrampolineBytes);
-        gTrampoline = nullptr;
-    }
+    // 保留跳板和 gOriginal 供在途线程安全执行原函数，重新安装时直接复用。
     gEntry = nullptr;
-    gInstalled.store(false);
+    gInstalled.store(false, std::memory_order_release);
     return YES;
 #endif
 }

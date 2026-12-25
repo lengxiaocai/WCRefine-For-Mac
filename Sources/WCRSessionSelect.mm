@@ -44,6 +44,7 @@ void WCRSessionSelectHook(void *view, void *username) {
 #if defined(__arm64__)
 void *gIsland = nullptr;
 void *gReplay = nullptr;
+uintptr_t gMappedEntry = 0;
 vm_size_t gPage = 0;
 #endif
 
@@ -273,37 +274,43 @@ BOOL WCRSessionSelectInstall(const WCRPatchProfile *profile, NSError **error) {
 
     vm_size_t page = vm_page_size;
     if (page < 0x1000) page = 0x1000;
-    void *island = AllocateIsland(reinterpret_cast<uintptr_t>(entry), page);
-    if (!island) {
-        if (error) *error = SessionError(@"无法在会话切换入口附近分配跳板");
-        return NO;
-    }
-    void *replay = mmap(nullptr, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-    if (replay == MAP_FAILED) {
-        munmap(island, page);
-        if (error) *error = SessionError(@"无法分配会话切换回放跳板");
-        return NO;
-    }
+    void *island = gIsland;
+    void *replay = gReplay;
+    const bool reusing = (island != nullptr && replay != nullptr &&
+                          gMappedEntry == reinterpret_cast<uintptr_t>(entry));
+    if (!reusing) {
+        island = AllocateIsland(reinterpret_cast<uintptr_t>(entry), page);
+        if (!island) {
+            if (error) *error = SessionError(@"无法在会话切换入口附近分配跳板");
+            return NO;
+        }
+        replay = mmap(nullptr, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (replay == MAP_FAILED) {
+            munmap(island, page);
+            if (error) *error = SessionError(@"无法分配会话切换回放跳板");
+            return NO;
+        }
 
-    memcpy(replay, entry, kPatchBytes);
-    Put32(replay, 12, kLdrX16Pc8);
-    Put32(replay, 16, kBrX16);
-    uint64_t resume = reinterpret_cast<uint64_t>(entry) + kPatchBytes;
-    memcpy(static_cast<uint8_t *>(replay) + 20, &resume, sizeof(resume));
-    sys_icache_invalidate(replay, 32);
+        memcpy(replay, entry, kPatchBytes);
+        Put32(replay, 12, kLdrX16Pc8);
+        Put32(replay, 16, kBrX16);
+        uint64_t resume = reinterpret_cast<uint64_t>(entry) + kPatchBytes;
+        memcpy(static_cast<uint8_t *>(replay) + 20, &resume, sizeof(resume));
+        sys_icache_invalidate(replay, 32);
 
-    Put32(island, 0, kLdrX16Pc8);
-    Put32(island, 4, kBrX16);
-    uint64_t stub = reinterpret_cast<uint64_t>(&WCRSessionStub);
-    memcpy(static_cast<uint8_t *>(island) + 8, &stub, sizeof(stub));
-    sys_icache_invalidate(island, 16);
+        Put32(island, 0, kLdrX16Pc8);
+        Put32(island, 4, kBrX16);
+        uint64_t stub = reinterpret_cast<uint64_t>(&WCRSessionStub);
+        memcpy(static_cast<uint8_t *>(island) + 8, &stub, sizeof(stub));
+        sys_icache_invalidate(island, 16);
 
-    if (mprotect(replay, page, PROT_READ | PROT_EXEC) != 0 ||
-        mprotect(island, page, PROT_READ | PROT_EXEC) != 0) {
-        munmap(island, page);
-        munmap(replay, page);
-        if (error) *error = SessionError(@"无法将会话切换跳板设为可执行");
-        return NO;
+        if (mprotect(replay, page, PROT_READ | PROT_EXEC) != 0 ||
+            mprotect(island, page, PROT_READ | PROT_EXEC) != 0) {
+            munmap(island, page);
+            munmap(replay, page);
+            if (error) *error = SessionError(@"无法将会话切换跳板设为可执行");
+            return NO;
+        }
     }
 
     int64_t pages = static_cast<int64_t>(reinterpret_cast<uintptr_t>(island) >> 12) -
@@ -316,18 +323,22 @@ BOOL WCRSessionSelectInstall(const WCRPatchProfile *profile, NSError **error) {
 
     void *previousReplay = gWCRSessionReplay;
     gWCRSessionReplay = replay;
+    std::atomic_thread_fence(std::memory_order_release);
     memcpy(gSavedEntry, entry, kPatchBytes);
     gEntry = entry;
     if (!WCRPatchCodeBytes(entry, patch, kPatchBytes, error)) {
         gWCRSessionReplay = previousReplay;
         gEntry = nullptr;
-        munmap(island, page);
-        munmap(replay, page);
+        if (!reusing) {
+            munmap(island, page);
+            munmap(replay, page);
+        }
         return NO;
     }
 
     gIsland = island;
     gReplay = replay;
+    gMappedEntry = reinterpret_cast<uintptr_t>(entry);
     gPage = page;
     gInstalled.store(true);
     return YES;

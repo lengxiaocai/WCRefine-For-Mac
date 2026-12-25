@@ -20,10 +20,14 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#if __has_feature(ptrauth_calls)
+#include <ptrauth.h>
+#endif
 
 namespace {
 
@@ -35,6 +39,9 @@ constexpr size_t kMinQueryLength = 4;
 constexpr size_t kMaxQueryLength = 128;
 constexpr size_t kMaxExtraResults = 20;
 constexpr size_t kMaxCandidatesPerSql = 120;
+constexpr size_t kMaxSqlBatches = 10;
+constexpr size_t kMaxTierCandidates = 4096;
+constexpr size_t kMaxTotalCandidates = kMaxCandidatesPerSql * kMaxSqlBatches;
 constexpr size_t kMaxMapElements = 500000;
 
 constexpr int kSqliteOk = 0;
@@ -43,7 +50,7 @@ constexpr int kSqliteRow = 100;
 // 270690 arm64 / 270416 x86_64 contact_fts / FTSContactItem ABI 布局：
 //   - std::list node 大小 0xb8 (prev +0x00, next +0x08, item +0x10)
 //   - item 大小 0xa8：
-//       +0x10 search_key (std::string, \x08 分隔各字段: 0=备注, 1=副标题匹配字段, 2=昵称/群名, ...)
+//       +0x10 search_key (std::string, \x08 分隔各字段: 0=备注, 1=描述, 2=昵称/群名, 4=微信号, 6=企业名, ...)
 //       +0x28 local_type (int32_t)
 //       +0x30 username (std::string)
 //       +0x68 fieldIndex (int32_t)
@@ -57,7 +64,7 @@ constexpr int kSqliteRow = 100;
 //       memMap +0x30: unordered_map::__bucket_count
 //       memMap +0x38: unordered_map::__p1_.__next_ (首节点)
 //       memMap +0x40: unordered_map::__p2_ (元素数)
-//       memMap +0x50: std::mutex
+//       memMap +0x50: std::shared_mutex
 //       节点: +0x00 next, +0x08 hash, +0x10 uint32_t rowid, +0x18 std::string username
 //   - WCDB::InnerHandle +0x40 -> sqlite3* (arm64 0x4bfd93c / x86_64 0x3a5ec0)
 #if defined(__x86_64__)
@@ -87,8 +94,8 @@ constexpr size_t kHashNodeRowIdOffset = 0x10;
 constexpr size_t kHashNodeUsernameOffset = 0x18;
 constexpr size_t kInnerHandleRawDbOffset = 0x40;
 
-// 0x25a92b8: fieldIndex=1 走副标题渲染（保留 field 0 备注 / field 2 昵称群名作主标题）。
-constexpr int32_t kMatchedFieldIndex = 1;
+// fieldIndex=4 对应「微信号 / WeChat ID」副标题渲染（保留 field 0 备注 / field 1 描述 / field 2 昵称群名 / field 6 企业名）。
+constexpr int32_t kMatchedFieldIndex = 4;
 
 struct ListNodeHeader {
     ListNodeHeader *prev;
@@ -104,6 +111,8 @@ struct WcdbHandleStorage {
 #if defined(__x86_64__)
 static_assert(sizeof(WcdbHandleStorage) == 0xE0, "x86_64 WCDB Handle size mismatch");
 static_assert(alignof(WcdbHandleStorage) == 16, "x86_64 WCDB Handle alignment mismatch");
+#else
+static_assert(sizeof(WcdbHandleStorage) >= 0xA8, "arm64 WCDB Handle storage too small");
 #endif
 
 using SearchContactFtsFn = std::shared_ptr<void> (*)(
@@ -144,6 +153,11 @@ struct FtsDbAPI {
 std::atomic_bool gInstalled{false};
 std::atomic<SearchContactFtsFn> gOriginal{nullptr};
 std::atomic<FTSContactItemCtorFn> gItemCtor{nullptr};
+std::atomic<WCRIDSearchPostFilterFn> gPostFilter{nullptr};
+std::atomic<WCRIDSearchConcealPredicateFn> gConcealPredicate{nullptr};
+std::atomic_bool gAppendEnabled{true};
+std::atomic<uintptr_t> gCaller2Start{0};
+std::atomic<uintptr_t> gCaller2End{0};
 FtsDbAPI gFtsDbAPI;
 #if defined(__arm64__)
 uint8_t gSavedEntry[kEntryBytes];
@@ -155,6 +169,7 @@ void *gTrampoline = nullptr;
 #if defined(__x86_64__)
 WCRX86Hook gX86Hook = {};
 #endif
+std::mutex gIDSearchMutex;
 std::mutex gLogMutex;
 
 #if defined(__x86_64__)
@@ -174,6 +189,8 @@ struct IDSearchX86Sites {
     uint64_t sqliteColumnInt64;
     uint64_t sqliteColumnText;
     uint64_t sqliteColumnBytes;
+    uint64_t caller2Start;
+    uint64_t caller2End;
 };
 
 const IDSearchX86Sites kIDSearchX86Sites[] = {
@@ -190,14 +207,23 @@ const IDSearchX86Sites kIDSearchX86Sites[] = {
         0x5b611c0,
         0x5b61250,
         0x5b60fe0,
+        0,
+        0,
     },
     {
         "270627", 0x2898f90, 0x4797c50, 0x528a540, 0x528cee0, 0x528cd80,
         0x5495350, 0x54c4110, 0x54c39c0, 0x54c49e0, 0x54c4a70, 0x54c4810,
+        0, 0,
     },
     {
         "270692", 0x29793f0, 0x48dd5b0, 0x53eef10, 0x53f18b0, 0x53f1750,
         0x57d9f30, 0x5808cf0, 0x58085a0, 0x58095c0, 0x5809650, 0x58093f0,
+        0x29a91f0, 0x29a96f0,
+    },
+    {
+        "270860", 0x2f15480, 0x5015d70, 0x5b4ea20, 0x5b513c0, 0x5b51260,
+        0x5f5cfb0, 0x5f8bd70, 0x5f8b620, 0x5f8c640, 0x5f8c6d0, 0x5f8c470,
+        0x2f44f60, 0x2f45460,
     },
 };
 
@@ -316,18 +342,6 @@ bool FindWeChatSlide(uintptr_t *slide) {
     return false;
 }
 
-#if defined(__arm64__)
-bool CheckPrologue4(uintptr_t address, const uint32_t expected[4]) {
-    uint8_t actual[16];
-    uint8_t exp[16];
-    memcpy(actual, reinterpret_cast<const void *>(address), 16);
-    for (int k = 0; k < 4; ++k) {
-        memcpy(exp + 4 * k, &expected[k], 4);
-    }
-    return memcmp(actual, exp, 16) == 0;
-}
-#endif
-
 bool IsReadable(const void *address, size_t length) {
     if (!address || length == 0) return false;
     uintptr_t current = reinterpret_cast<uintptr_t>(address);
@@ -359,6 +373,19 @@ bool IsReadable(const void *address, size_t length) {
     return true;
 }
 
+#if defined(__arm64__)
+bool CheckPrologue4(uintptr_t address, const uint32_t expected[4]) {
+    if (!IsReadable(reinterpret_cast<const void *>(address), 16)) return false;
+    uint8_t actual[16];
+    uint8_t exp[16];
+    memcpy(actual, reinterpret_cast<const void *>(address), 16);
+    for (int k = 0; k < 4; ++k) {
+        memcpy(exp + 4 * k, &expected[k], 4);
+    }
+    return memcmp(actual, exp, 16) == 0;
+}
+#endif
+
 #if defined(__x86_64__)
 bool CheckX86Window(uintptr_t address, const uint8_t *expected, size_t length,
                     NSString *label, NSError **error) {
@@ -381,19 +408,12 @@ bool CheckX86Window(uintptr_t address, const uint8_t *expected, size_t length,
 
 bool IsCanceled(void *cancelFlag) {
     if (!cancelFlag) return false;
-#if defined(__x86_64__)
     void *token = nullptr;
     if (!IsReadable(cancelFlag, sizeof(token))) return false;
     memcpy(&token, cancelFlag, sizeof(token));
     if (!token || !IsReadable(token, 1)) return false;
-    uint8_t flags = 0;
-    memcpy(&flags, token, 1);
-    return (flags & 0x01u) != 0;
-#else
-    if (!IsReadable(cancelFlag, 1)) return false;
-    auto *canceled = reinterpret_cast<std::atomic<bool> *>(cancelFlag);
-    return canceled->load(std::memory_order_relaxed);
-#endif
+    auto *flag = reinterpret_cast<const std::atomic<uint8_t> *>(token);
+    return (flag->load(std::memory_order_acquire) & 0x01u) != 0;
 }
 
 bool ReadLibcppString(const void *object, std::string &out) {
@@ -435,12 +455,57 @@ bool IsIDSeparatorChar(unsigned char c) {
     return c == '_' || c == '-' || c == '@' || c == '.';
 }
 
+bool IsChatroomUsername(const std::string &u) {
+    return u.ends_with("@chatroom") || u.ends_with("@im.chatroom");
+}
+
+bool IsGenericIDToken(const std::string &token) {
+    return token == "wxid" ||
+           token == "wxid_" ||
+           token == "gh_" ||
+           token == "chatroom" ||
+           token == "@chatroom" ||
+           token == "im.chatroom" ||
+           token == "@im.chatroom" ||
+           token == "openim" ||
+           token == "@openim";
+}
+
+bool ValidateParsedTokens(const std::vector<std::string> &tokens) {
+    if (tokens.empty()) return false;
+
+    bool hasAlnum = false;
+    std::string joined;
+    for (const std::string &tok : tokens) {
+        joined.append(tok);
+        for (unsigned char c : tok) {
+            if (std::isalnum(c)) hasAlnum = true;
+        }
+    }
+    if (!hasAlnum) return false;
+
+    if (IsGenericIDToken(joined)) return false;
+    if (tokens.size() == 2 && tokens[0] == "im" && tokens[1] == "chatroom") return false;
+
+    if (joined.starts_with("wxid_") && joined.size() < 7) return false;
+    if (tokens.size() == 2 && tokens[0] == "wxid" && tokens[1].size() < 2) return false;
+
+    if (joined.starts_with("gh_") && joined.size() < 5) return false;
+    if (tokens.size() == 2 && tokens[0] == "gh" && tokens[1].size() < 2) return false;
+
+    return true;
+}
+
 bool ParseQueryTokens(const std::string &raw, std::vector<std::string> &outTokens) {
     outTokens.clear();
     std::string trimmed = TrimASCII(raw);
     if (trimmed.empty() || trimmed.size() > kMaxQueryLength * 2) return false;
 
-    if (trimmed.find(" OR ") != std::string::npos) return false;
+    if (trimmed.find(" OR ") != std::string::npos ||
+        trimmed.find(" AND ") != std::string::npos ||
+        trimmed.find(" NOT ") != std::string::npos) {
+        return false;
+    }
 
     const bool hasFtsOps =
         trimmed.find('+') != std::string::npos ||
@@ -456,65 +521,72 @@ bool ParseQueryTokens(const std::string &raw, std::vector<std::string> &outToken
             if (!IsIDQueryChar(c)) return false;
         }
         outTokens.push_back(LowerASCII(trimmed));
-        return true;
-    }
+    } else {
+        size_t pos = 0;
+        size_t totalChars = 0;
+        while (pos <= trimmed.size()) {
+            size_t plusPos = trimmed.find('+', pos);
+            std::string part = (plusPos == std::string::npos)
+                ? trimmed.substr(pos)
+                : trimmed.substr(pos, plusPos - pos);
 
-    size_t pos = 0;
-    size_t totalChars = 0;
-    while (pos <= trimmed.size()) {
-        size_t plusPos = trimmed.find('+', pos);
-        std::string part = (plusPos == std::string::npos)
-            ? trimmed.substr(pos)
-            : trimmed.substr(pos, plusPos - pos);
-
-        size_t a = 0;
-        while (a < part.size()) {
-            unsigned char c = static_cast<unsigned char>(part[a]);
-            if (std::isspace(c) || c == '"' || c == '*' || c == '^' || c == '(' || c == ')') {
-                ++a;
-            } else {
-                break;
-            }
-        }
-        size_t b = part.size();
-        while (b > a) {
-            unsigned char c = static_cast<unsigned char>(part[b - 1]);
-            if (std::isspace(c) || c == '"' || c == '*' || c == '^' || c == '(' || c == ')') {
-                --b;
-            } else {
-                break;
-            }
-        }
-        std::string token = part.substr(a, b - a);
-        if (!token.empty()) {
-            size_t tpos = 0;
-            while (tpos < token.size()) {
-                while (tpos < token.size() &&
-                       (std::isspace(static_cast<unsigned char>(token[tpos])) ||
-                        token[tpos] == '"' || token[tpos] == '*')) {
-                    ++tpos;
+            size_t a = 0;
+            while (a < part.size()) {
+                unsigned char c = static_cast<unsigned char>(part[a]);
+                if (std::isspace(c) || c == '"' || c == '*' || c == '^' || c == '(' || c == ')') {
+                    ++a;
+                } else {
+                    break;
                 }
-                size_t tstart = tpos;
-                while (tpos < token.size() &&
-                       !std::isspace(static_cast<unsigned char>(token[tpos])) &&
-                       token[tpos] != '"' && token[tpos] != '*') {
-                    ++tpos;
+            }
+            size_t b = part.size();
+            while (b > a) {
+                unsigned char c = static_cast<unsigned char>(part[b - 1]);
+                if (std::isspace(c) || c == '"' || c == '*' || c == '^' || c == '(' || c == ')') {
+                    --b;
+                } else {
+                    break;
                 }
-                if (tpos > tstart) {
-                    std::string sub = token.substr(tstart, tpos - tstart);
-                    for (unsigned char c : sub) {
-                        if (!IsIDQueryChar(c)) return false;
+            }
+            std::string token = part.substr(a, b - a);
+            if (!token.empty()) {
+                size_t tpos = 0;
+                while (tpos < token.size()) {
+                    while (tpos < token.size() &&
+                           (std::isspace(static_cast<unsigned char>(token[tpos])) ||
+                            token[tpos] == '"' || token[tpos] == '*')) {
+                        ++tpos;
                     }
-                    totalChars += sub.size();
-                    outTokens.push_back(LowerASCII(sub));
+                    size_t tstart = tpos;
+                    while (tpos < token.size() &&
+                           !std::isspace(static_cast<unsigned char>(token[tpos])) &&
+                           token[tpos] != '"' && token[tpos] != '*') {
+                        ++tpos;
+                    }
+                    if (tpos > tstart) {
+                        std::string sub = token.substr(tstart, tpos - tstart);
+                        for (unsigned char c : sub) {
+                            if (!IsIDQueryChar(c)) {
+                                outTokens.clear();
+                                return false;
+                            }
+                        }
+                        totalChars += sub.size();
+                        outTokens.push_back(LowerASCII(sub));
+                    }
                 }
             }
+            if (plusPos == std::string::npos) break;
+            pos = plusPos + 1;
         }
-        if (plusPos == std::string::npos) break;
-        pos = plusPos + 1;
+
+        if (outTokens.empty() || totalChars < kMinQueryLength || totalChars > kMaxQueryLength) {
+            outTokens.clear();
+            return false;
+        }
     }
 
-    if (outTokens.empty() || totalChars < kMinQueryLength || totalChars > kMaxQueryLength) {
+    if (!ValidateParsedTokens(outTokens)) {
         outTokens.clear();
         return false;
     }
@@ -578,12 +650,14 @@ struct FtsRowData {
 };
 
 /// 直接在 contact_fts.db 的 WCDB 连接池上同步批量查询候选项的真实 local_type 与 search_key。
-/// 只有真正在 contact_fts 表里的好友/群聊才会返回记录，群内非好友（只在 chatroom_member_fts）会被天然过滤。
+/// 仅查询可渲染的 local_type IN (1, 2, 5)，群内陌生人/OpenIM 陌生人（3/4/6/7）被天然过滤。
 bool QueryContactFtsRows(void *engine,
                          const std::vector<MatchedEntry> &candidates,
+                         size_t beginIdx,
+                         size_t count,
                          std::unordered_map<uint32_t, FtsRowData> &outRows) {
     outRows.clear();
-    if (!engine || candidates.empty()) return false;
+    if (!engine || beginIdx >= candidates.size() || count == 0) return false;
     if (!gFtsDbAPI.getHandle || !gFtsDbAPI.getInnerHandle || !gFtsDbAPI.handleDtor ||
         !gFtsDbAPI.prepareV2 || !gFtsDbAPI.step || !gFtsDbAPI.finalize ||
         !gFtsDbAPI.columnInt64 || !gFtsDbAPI.columnText || !gFtsDbAPI.columnBytes) {
@@ -616,14 +690,18 @@ bool QueryContactFtsRows(void *engine,
     // 270690 的联系人 FTS 表名由 0x25cf850("contact_fts", 5) 拼出，即 contact_fts_v5。
     // 拼接纯整型 rowid 列表（uint32_t，无注入风险）。
     std::string inClause;
-    const size_t limit = std::min(candidates.size(), kMaxCandidatesPerSql);
+    const size_t available = candidates.size() - beginIdx;
+    const size_t limit = std::min(std::min(count, available), kMaxCandidatesPerSql);
+    if (limit == 0) return false;
     inClause.reserve(limit * 8);
     for (size_t i = 0; i < limit; ++i) {
         if (i > 0) inClause.push_back(',');
-        inClause.append(std::to_string(candidates[i].rowid));
+        inClause.append(std::to_string(candidates[beginIdx + i].rowid));
     }
 
-    std::string sql = "SELECT rowid, local_type, search_key FROM contact_fts_v5 WHERE rowid IN (" + inClause + ")";
+    std::string sql =
+        "SELECT rowid, local_type, search_key FROM contact_fts_v5 WHERE rowid IN (" +
+        inClause + ") AND local_type IN (1, 2, 5)";
 
     void *stmt = nullptr;
     int rc = gFtsDbAPI.prepareV2(rawDb, sql.c_str(), static_cast<int>(sql.size()), &stmt, nullptr);
@@ -647,7 +725,8 @@ bool QueryContactFtsRows(void *engine,
             gFtsDbAPI.finalize(findStmt);
         }
         if (!tableName.empty()) {
-            sql = "SELECT rowid, local_type, search_key FROM " + tableName + " WHERE rowid IN (" + inClause + ")";
+            sql = "SELECT rowid, local_type, search_key FROM " + tableName +
+                  " WHERE rowid IN (" + inClause + ") AND local_type IN (1, 2, 5)";
             rc = gFtsDbAPI.prepareV2(rawDb, sql.c_str(), static_cast<int>(sql.size()), &stmt, nullptr);
         }
         if (rc != kSqliteOk || !stmt) {
@@ -676,8 +755,8 @@ bool QueryContactFtsRows(void *engine,
     return true;
 }
 
-/// 保留微信原始 search_key 的所有字段（尤其是 field 0 备注、field 2 昵称/群名），
-/// 仅将 field 1（kMatchedFieldIndex）替换为原始 username，以便副标题高亮显示命中的 ID。
+/// 保留微信原始 search_key 的所有字段（备注 field 0、描述 field 1、昵称/群名 field 2、OpenIM 企业名 field 6 等），
+/// 仅将 field 4（kMatchedFieldIndex，「微信号 / WeChat ID」）写入原始 username，以便副标题按微信号高亮展示。
 std::string BuildSearchKeyWithMatchedID(const std::string &realSearchKey,
                                         const std::string &username) {
     std::vector<std::string> fields;
@@ -691,8 +770,8 @@ std::string BuildSearchKeyWithMatchedID(const std::string &realSearchKey,
         fields.push_back(realSearchKey.substr(pos, sep - pos));
         pos = sep + 1;
     }
-    if (fields.size() < 4) {
-        fields.resize(4);
+    if (fields.size() < 5) {
+        fields.resize(5);
     }
     // 若备注和昵称/群名都为空，用 username 兜底到 field 2，避免主标题空白。
     if (fields[0].empty() && fields[2].empty()) {
@@ -734,7 +813,7 @@ void AppendIDMatches(void *engine,
     }
     void *memMap = nullptr;
     memcpy(&memMap, static_cast<const uint8_t *>(mapper) + kMapperMemMapOffset, sizeof(memMap));
-    if (!memMap || !IsReadable(memMap, kMemMapMutexOffset + sizeof(std::mutex))) {
+    if (!memMap || !IsReadable(memMap, kMemMapMutexOffset + sizeof(std::shared_mutex))) {
         return;
     }
 
@@ -758,14 +837,19 @@ void AppendIDMatches(void *engine,
         }
     }
 
-    // 加锁扫描内存中的 rowid -> username 映射表，只拷贝命中项后立即释放锁。
-    std::vector<MatchedEntry> matches;
-    matches.reserve(64);
-    size_t diagElements = 0;
+    // 加共享锁扫描内存中的 rowid -> username 映射表，分三层收集命中项后立即释放锁。
+    WCRIDSearchConcealPredicateFn concealPred = gConcealPredicate.load(std::memory_order_acquire);
+    std::vector<MatchedEntry> exactMatches;
+    std::vector<MatchedEntry> prefixMatches;
+    std::vector<MatchedEntry> substrMatches;
+    exactMatches.reserve(8);
+    prefixMatches.reserve(64);
+    substrMatches.reserve(64);
     size_t diagScanned = 0;
     {
-        auto *mu = reinterpret_cast<std::mutex *>(static_cast<uint8_t *>(memMap) + kMemMapMutexOffset);
-        std::lock_guard<std::mutex> lock(*mu);
+        auto *mu = reinterpret_cast<std::shared_mutex *>(
+            static_cast<uint8_t *>(memMap) + kMemMapMutexOffset);
+        std::shared_lock<std::shared_mutex> lock(*mu);
 
         size_t bucketCount = 0;
         size_t elementCount = 0;
@@ -773,7 +857,6 @@ void AppendIDMatches(void *engine,
         memcpy(&bucketCount, static_cast<const uint8_t *>(memMap) + kMemMapBucketCountOffset, sizeof(bucketCount));
         memcpy(&elementCount, static_cast<const uint8_t *>(memMap) + kMemMapElementCountOffset, sizeof(elementCount));
         memcpy(&nodePtr, static_cast<const uint8_t *>(memMap) + kMemMapFirstNodeOffset, sizeof(nodePtr));
-        diagElements = elementCount;
 
         if (bucketCount == 0 || elementCount == 0 || elementCount > kMaxMapElements) {
             return;
@@ -789,14 +872,20 @@ void AppendIDMatches(void *engine,
             if (rowid != 0 &&
                 ReadLibcppString(nodeBytes + kHashNodeUsernameOffset, username) &&
                 !username.empty() &&
-                existing.find(username) == existing.end()) {
+                existing.find(username) == existing.end() &&
+                (!concealPred || !concealPred(username.data(), username.size()))) {
                 size_t matchPos = 0;
                 size_t matchLen = 0;
                 int score = MatchTokensInternal(username, tokens, &matchPos, &matchLen);
-                if (score > 0) {
-                    matches.push_back(MatchedEntry{rowid, std::move(username), matchPos, matchLen, score});
-                    if (matches.size() >= kMaxCandidatesPerSql * 2 && score < 3) {
-                        matches.pop_back();
+                if (score == 3) {
+                    exactMatches.push_back(MatchedEntry{rowid, std::move(username), matchPos, matchLen, score});
+                } else if (score == 2) {
+                    if (prefixMatches.size() < kMaxTierCandidates) {
+                        prefixMatches.push_back(MatchedEntry{rowid, std::move(username), matchPos, matchLen, score});
+                    }
+                } else if (score == 1) {
+                    if (substrMatches.size() < kMaxTierCandidates) {
+                        substrMatches.push_back(MatchedEntry{rowid, std::move(username), matchPos, matchLen, score});
                     }
                 }
             }
@@ -808,77 +897,106 @@ void AppendIDMatches(void *engine,
         }
     }
 
-    if (matches.empty()) return;
+    if (IsCanceled(cancelFlag)) return;
+    if (exactMatches.empty() && prefixMatches.empty() && substrMatches.empty()) return;
 
-    // 排序：精确匹配 > 前缀匹配 > 子串匹配，同分按长度升序。
-    std::stable_sort(matches.begin(), matches.end(), [](const MatchedEntry &a, const MatchedEntry &b) {
-        if (a.score != b.score) return a.score > b.score;
+    // 各层按匹配起始位置升序、用户名长度升序排序，再严格按 精确 > 前缀 > 子串 拼接。
+    auto tierCompare = [](const MatchedEntry &a, const MatchedEntry &b) {
+        if (a.matchPos != b.matchPos) return a.matchPos < b.matchPos;
         return a.username.size() < b.username.size();
-    });
-    if (matches.size() > kMaxCandidatesPerSql) {
-        matches.resize(kMaxCandidatesPerSql);
-    }
+    };
+    std::stable_sort(exactMatches.begin(), exactMatches.end(), tierCompare);
+    std::stable_sort(prefixMatches.begin(), prefixMatches.end(), tierCompare);
+    std::stable_sort(substrMatches.begin(), substrMatches.end(), tierCompare);
 
-    std::unordered_map<uint32_t, FtsRowData> ftsRows;
-    const bool sqlOk = QueryContactFtsRows(engine, matches, ftsRows);
+    std::vector<MatchedEntry> candidates;
+    const size_t totalFound = exactMatches.size() + prefixMatches.size() + substrMatches.size();
+    candidates.reserve(std::min(totalFound, kMaxTotalCandidates));
+    auto appendTier = [&](std::vector<MatchedEntry> &tier) {
+        for (MatchedEntry &entry : tier) {
+            if (candidates.size() >= kMaxTotalCandidates) break;
+            candidates.push_back(std::move(entry));
+        }
+    };
+    appendTier(exactMatches);
+    appendTier(prefixMatches);
+    appendTier(substrMatches);
 
     size_t appended = 0;
     size_t filteredOut = 0;
-    int32_t lastLocalType = -1;
 
-    for (const MatchedEntry &m : matches) {
-        if (appended >= kMaxExtraResults) break;
-        if (existing.find(m.username) != existing.end()) continue;
+    for (size_t batch = 0;
+         batch < kMaxSqlBatches &&
+         appended < kMaxExtraResults &&
+         batch * kMaxCandidatesPerSql < candidates.size();
+         ++batch) {
+        if (IsCanceled(cancelFlag)) return;
 
-        auto it = ftsRows.find(m.rowid);
-        if (it == ftsRows.end()) {
-            // 不在 contact_fts 表中（例如仅在群里的非好友成员），过滤掉。
-            ++filteredOut;
-            continue;
+        const size_t beginIdx = batch * kMaxCandidatesPerSql;
+        const size_t batchCount = std::min(kMaxCandidatesPerSql, candidates.size() - beginIdx);
+        std::unordered_map<uint32_t, FtsRowData> ftsRows;
+        if (!QueryContactFtsRows(engine, candidates, beginIdx, batchCount, ftsRows)) {
+            break;
         }
 
-        existing.insert(m.username);
-        int32_t localType = it->second.localType;
-        lastLocalType = localType;
-        std::string searchKey = BuildSearchKeyWithMatchedID(it->second.searchKey, m.username);
-        std::string matchedSubstr = m.username.substr(m.matchPos, m.matchLen);
+        for (size_t i = 0; i < batchCount && appended < kMaxExtraResults; ++i) {
+            const MatchedEntry &m = candidates[beginIdx + i];
+            if (existing.find(m.username) != existing.end()) continue;
+            // Re-check right before appending in case lock state flipped during SQLite query.
+            WCRIDSearchConcealPredicateFn liveConcealPred = gConcealPredicate.load(std::memory_order_acquire);
+            if (liveConcealPred && liveConcealPred(m.username.data(), m.username.size())) continue;
 
-        void *rawNode = ::operator new(kListNodeSize);
-        auto *nodeBytes = static_cast<uint8_t *>(rawNode);
-        memset(nodeBytes, 0, kListItemOffset);
-        uint8_t *itemBytes = nodeBytes + kListItemOffset;
+            auto it = ftsRows.find(m.rowid);
+            if (it == ftsRows.end()) {
+                // 不在 contact_fts 表中或 local_type 不在可渲染白名单内，过滤掉。
+                ++filteredOut;
+                continue;
+            }
 
-        itemCtor(itemBytes, &searchKey, &localType);
+            int32_t localType = it->second.localType;
+            const bool renderable =
+                (localType == 1 || localType == 5) ||
+                (localType == 2 && IsChatroomUsername(m.username));
+            if (!renderable) {
+                ++filteredOut;
+                continue;
+            }
 
-        *reinterpret_cast<std::string *>(itemBytes + kItemUsernameOffset) = m.username;
-        *reinterpret_cast<int32_t *>(itemBytes + kItemFieldIndexOffset) = kMatchedFieldIndex;
-        *reinterpret_cast<int32_t *>(itemBytes + kItemSubIndexOffset) = 0;
-        *reinterpret_cast<int32_t *>(itemBytes + kItemMatchExtraOffset) = 0;
-        *reinterpret_cast<std::string *>(itemBytes + kItemMatchedSubstrOffset) = matchedSubstr;
-        *reinterpret_cast<uint32_t *>(itemBytes + kItemRowIdOffset) = m.rowid;
+            existing.insert(m.username);
+            std::string searchKey = BuildSearchKeyWithMatchedID(it->second.searchKey, m.username);
+            std::string matchedSubstr = m.username.substr(m.matchPos, m.matchLen);
 
-        auto *newNode = reinterpret_cast<ListNodeHeader *>(nodeBytes);
-        ListNodeHeader *oldTail = sentinel->prev;
-        newNode->prev = oldTail;
-        newNode->next = sentinel;
-        oldTail->next = newNode;
-        sentinel->prev = newNode;
+            void *rawNode = ::operator new(kListNodeSize);
+            auto *nodeBytes = static_cast<uint8_t *>(rawNode);
+            memset(nodeBytes, 0, kListItemOffset);
+            uint8_t *itemBytes = nodeBytes + kListItemOffset;
 
-        size_t listSize = 0;
-        memcpy(&listSize, static_cast<const uint8_t *>(listHead) + kListSizeOffset, sizeof(listSize));
-        listSize += 1;
-        memcpy(static_cast<uint8_t *>(listHead) + kListSizeOffset, &listSize, sizeof(listSize));
-        ++appended;
+            itemCtor(itemBytes, &searchKey, &localType);
+
+            *reinterpret_cast<std::string *>(itemBytes + kItemUsernameOffset) = m.username;
+            *reinterpret_cast<int32_t *>(itemBytes + kItemFieldIndexOffset) = kMatchedFieldIndex;
+            *reinterpret_cast<int32_t *>(itemBytes + kItemSubIndexOffset) = 0;
+            *reinterpret_cast<int32_t *>(itemBytes + kItemMatchExtraOffset) = static_cast<int32_t>(m.matchPos);
+            *reinterpret_cast<std::string *>(itemBytes + kItemMatchedSubstrOffset) = matchedSubstr;
+            *reinterpret_cast<uint32_t *>(itemBytes + kItemRowIdOffset) = m.rowid;
+
+            auto *newNode = reinterpret_cast<ListNodeHeader *>(nodeBytes);
+            ListNodeHeader *oldTail = sentinel->prev;
+            newNode->prev = oldTail;
+            newNode->next = sentinel;
+            oldTail->next = newNode;
+            sentinel->prev = newNode;
+
+            size_t listSize = 0;
+            memcpy(&listSize, static_cast<const uint8_t *>(listHead) + kListSizeOffset, sizeof(listSize));
+            listSize += 1;
+            memcpy(static_cast<uint8_t *>(listHead) + kListSizeOffset, &listSize, sizeof(listSize));
+            ++appended;
+        }
     }
 
-    char diagBuf[256];
-    std::snprintf(diagBuf, sizeof(diagBuf),
-                  "sql=%d rows=%zu appended=%zu filtered=%zu lt=%d tokens=%zu existing=%zu elems=%zu",
-                  sqlOk ? 1 : 0, ftsRows.size(), appended, filteredOut,
-                  lastLocalType, tokens.size(), existingCount, diagElements);
-    AppendDiagLog(diagBuf);
     if (appended > 0) {
-        os_log_debug(IDSearchLog(), "appended %zu id-search matches", appended);
+        os_log_debug(IDSearchLog(), "appended %zu id-search matches (filtered=%zu)", appended, filteredOut);
     }
 }
 
@@ -887,6 +1005,15 @@ std::shared_ptr<void> WCRSearchContactFtsHook(void *engine,
                                               uint32_t isPinyin,
                                               void *cancelFlag,
                                               uint32_t flag) {
+    void *rawRet = __builtin_return_address(0);
+#if __has_feature(ptrauth_calls)
+    rawRet = ptrauth_strip(rawRet, ptrauth_key_return_address);
+#endif
+    uintptr_t retAddr = reinterpret_cast<uintptr_t>(rawRet);
+#if defined(__arm64__)
+    retAddr &= 0x0000FFFFFFFFFFFFULL;
+#endif
+
     SearchContactFtsFn original = gOriginal.load(std::memory_order_acquire);
 #if defined(__x86_64__)
     if (!original) original = gX86Hook.original<SearchContactFtsFn>();
@@ -895,10 +1022,30 @@ std::shared_ptr<void> WCRSearchContactFtsHook(void *engine,
     if (!original) return result;
 
     result = original(engine, query, isPinyin, cancelFlag, flag);
-    if (isPinyin == 0 && gInstalled.load(std::memory_order_acquire) && query && result.get()) {
+
+    // 先执行过滤谓词，避免虚增 existingCount。
+    if (result.get()) {
+        if (auto filter = gPostFilter.load(std::memory_order_acquire)) {
+            filter(result.get());
+        }
+    }
+
+    const uintptr_t c2Start = gCaller2Start.load(std::memory_order_acquire);
+    const uintptr_t c2End = gCaller2End.load(std::memory_order_acquire);
+    const bool fromCaller2 = (c2Start != 0 && retAddr >= c2Start && retAddr < c2End);
+
+    if (!fromCaller2 &&
+        gAppendEnabled.load(std::memory_order_acquire) &&
+        isPinyin == 0 &&
+        gInstalled.load(std::memory_order_acquire) &&
+        query &&
+        result.get()) {
         std::string queryCopy;
         if (ReadLibcppString(query, queryCopy)) {
             AppendIDMatches(engine, queryCopy, cancelFlag, result.get());
+        }
+        if (auto filter = gPostFilter.load(std::memory_order_acquire)) {
+            filter(result.get());
         }
     }
     return result;
@@ -928,6 +1075,7 @@ BOOL WCRIDSearchSupportsProfile(const WCRPatchProfile *profile) {
 }
 
 BOOL WCRIDSearchInstall(const WCRPatchProfile *profile, NSError **error) {
+    std::lock_guard<std::mutex> lock(gIDSearchMutex);
     if (gInstalled.load(std::memory_order_acquire)) return YES;
     if (!WCRIDSearchSupportsProfile(profile)) {
         if (error) *error = IDSearchError(@"当前微信构建尚未登记原始 ID 搜索入口");
@@ -963,21 +1111,27 @@ BOOL WCRIDSearchInstall(const WCRPatchProfile *profile, NSError **error) {
     static constexpr uint32_t search421[] = {
         0xE5894855, 0x56415741, 0x54415541, 0xEC814853, 0x00000CC8, 0xB885894C, 0x48FFFFF3, 0x8948D389};
     static_assert(sizeof(search421) == sizeof(kX86ContactFtsSearchWindow));
-    const bool appStore = strcmp(sites->build, "270627") == 0;
-    if (appStore || strcmp(sites->build, "270692") == 0) {
+    const bool is270627 = strcmp(sites->build, "270627") == 0;
+    const bool is270692 = strcmp(sites->build, "270692") == 0;
+    const bool is270860 = strcmp(sites->build, "270860") == 0;
+    if (is270627 || is270692 || is270860) {
         entryWindow = reinterpret_cast<const uint8_t *>(search421);
         struct Probe {
             uintptr_t address;
             uint32_t words[8];
             NSString *label;
         };
+        const uint32_t ctorW6 = is270860 ? 0x2086E800u : (is270627 ? 0x7126E800u : 0x5196E800u);
+        const uint32_t ctorW7 = is270860 ? 0x570F028Eu : (is270627 ? 0x570F026Du : 0x570F028Au);
+        const uint32_t getHandleW4 = is270860 ? 0xDDD5CB05u : (is270627 ? 0xAEBAAB05u : 0xCF10DB05u);
+        const uint32_t getInnerW4 = is270860 ? 0x02DDAC2Cu : (is270627 ? 0x02AE910Cu : 0x02CEE73Cu);
         const Probe probes[] = {
             {ctorAddr, {0xE5894855, 0x56415741, 0x49535441, 0x8949D789, 0xFB8948F4, 0x000030BF,
-                        appStore ? 0x7126E800u : 0x5196E800u, appStore ? 0x570F026Du : 0x570F028Au}, @"搜索结果构造"},
+                        ctorW6, ctorW7}, @"搜索结果构造"},
             {getHandleAddr, {0xE5894855, 0x48535641, 0x4860EC83, 0x8B48FB89,
-                             appStore ? 0xAEBAAB05u : 0xCF10DB05u, 0x008B4802, 0xE8458948, 0x10C68348}, @"WCDB Handle"},
+                             getHandleW4, 0x008B4802, 0xE8458948, 0x10C68348}, @"WCDB Handle"},
             {getInnerAddr, {0xE5894855, 0x56415741, 0xEC834853, 0x058B4878,
-                            appStore ? 0x02AE910Cu : 0x02CEE73Cu, 0x48008B48, 0x48E04589, 0x00D0878B}, @"WCDB InnerHandle"},
+                            getInnerW4, 0x48008B48, 0x48E04589, 0x00D0878B}, @"WCDB InnerHandle"},
             {handleDtorAddr, {0xE5894855, 0x48535641, 0x4810EC83, 0xC748FB89, 0x0000D087, 0, 0x45C74800, 0xE8}, @"WCDB Handle 析构"},
             {prepareAddr, {0xE5894855, 0x10EC8348, 0x4CC98949, 0xB9240489, 0x80, 0xE8C03145, 0xFFFFF8B4, 0x10C48348}, @"SQLite prepare"},
             {stepAddr, {0xE5894855, 0x56415741, 0x54415541, 0xEC834853, 0xFF854818, 0x02BA840F, 0x89490000, 0x3F8B4CFE}, @"SQLite step"},
@@ -1026,12 +1180,21 @@ BOOL WCRIDSearchInstall(const WCRPatchProfile *profile, NSError **error) {
     gFtsDbAPI.columnText = reinterpret_cast<SqliteColumnTextFn>(colTextAddr);
     gFtsDbAPI.columnBytes = reinterpret_cast<SqliteColumnBytesFn>(colBytesAddr);
     gItemCtor.store(reinterpret_cast<FTSContactItemCtorFn>(ctorAddr), std::memory_order_release);
+    if (sites->caller2Start != 0 && sites->caller2End > sites->caller2Start) {
+        gCaller2Start.store(slide + sites->caller2Start, std::memory_order_release);
+        gCaller2End.store(slide + sites->caller2End, std::memory_order_release);
+    } else {
+        gCaller2Start.store(0, std::memory_order_release);
+        gCaller2End.store(0, std::memory_order_release);
+    }
 
     auto *entry = reinterpret_cast<uint8_t *>(entryAddr);
     if (!WCRX86HookInstall(&gX86Hook, entry,
                            entryWindow, sizeof(kX86ContactFtsSearchWindow),
                            kX86HookLength,
                            reinterpret_cast<void *>(&WCRSearchContactFtsHook), error)) {
+        gCaller2Start.store(0, std::memory_order_release);
+        gCaller2End.store(0, std::memory_order_release);
         gItemCtor.store(nullptr, std::memory_order_release);
         return NO;
     }
@@ -1120,7 +1283,23 @@ BOOL WCRIDSearchInstall(const WCRPatchProfile *profile, NSError **error) {
     gItemCtor.store(reinterpret_cast<FTSContactItemCtorFn>(ctorAddr), std::memory_order_release);
     gOriginal.store(reinterpret_cast<SearchContactFtsFn>(trampoline), std::memory_order_release);
 
+    uintptr_t c2Start = 0;
+    uintptr_t c2End = 0;
+    if (profile->buildVersion) {
+        if (strcmp(profile->buildVersion, "270692") == 0) {
+            c2Start = slide + 0x25f7d14;
+            c2End = slide + 0x25f81a8;
+        } else if (strcmp(profile->buildVersion, "270860") == 0) {
+            c2Start = slide + 0x2af7eb4;
+            c2End = slide + 0x2af8348;
+        }
+    }
+    gCaller2Start.store(c2Start, std::memory_order_release);
+    gCaller2End.store(c2End, std::memory_order_release);
+
     if (!WCRPatchCodeBytes(entry, patch, sizeof(patch), error)) {
+        gCaller2Start.store(0, std::memory_order_release);
+        gCaller2End.store(0, std::memory_order_release);
         gOriginal.store(nullptr, std::memory_order_release);
         gItemCtor.store(nullptr, std::memory_order_release);
         gEntry = nullptr;
@@ -1134,6 +1313,7 @@ BOOL WCRIDSearchInstall(const WCRPatchProfile *profile, NSError **error) {
 }
 
 BOOL WCRIDSearchUninstall(NSError **error) {
+    std::lock_guard<std::mutex> lock(gIDSearchMutex);
     if (!gInstalled.load(std::memory_order_acquire)) return YES;
     gInstalled.store(false, std::memory_order_release);
 #if defined(__x86_64__)
@@ -1141,6 +1321,8 @@ BOOL WCRIDSearchUninstall(NSError **error) {
         gInstalled.store(true, std::memory_order_release);
         return NO;
     }
+    gCaller2Start.store(0, std::memory_order_release);
+    gCaller2End.store(0, std::memory_order_release);
     gEntry = nullptr;
     AppendDiagLog("uninstalled x86_64 hook on contact_fts");
     return YES;
@@ -1149,6 +1331,8 @@ BOOL WCRIDSearchUninstall(NSError **error) {
         gInstalled.store(true, std::memory_order_release);
         return NO;
     }
+    gCaller2Start.store(0, std::memory_order_release);
+    gCaller2End.store(0, std::memory_order_release);
     AppendDiagLog("uninstalled hook on contact_fts");
     return YES;
 #endif
@@ -1156,6 +1340,18 @@ BOOL WCRIDSearchUninstall(NSError **error) {
 
 BOOL WCRIDSearchIsInstalled(void) {
     return gInstalled.load(std::memory_order_acquire) ? YES : NO;
+}
+
+void WCRIDSearchSetPostFilter(WCRIDSearchPostFilterFn filter) {
+    gPostFilter.store(filter, std::memory_order_release);
+}
+
+void WCRIDSearchSetConcealPredicate(WCRIDSearchConcealPredicateFn predicate) {
+    gConcealPredicate.store(predicate, std::memory_order_release);
+}
+
+void WCRIDSearchSetAppendIDMatchesEnabled(BOOL enabled) {
+    gAppendEnabled.store(enabled ? true : false, std::memory_order_release);
 }
 
 BOOL WCRIDSearchQueryEligible(NSString *query) {

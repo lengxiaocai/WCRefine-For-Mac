@@ -320,13 +320,18 @@ BOOL WCRInstallEnhancedCopyWithOptions(NSURL *sourceApp,
         WCRReport(progress, @"复制微信副本（约 1–2 分钟）…");
         // XPlayer 的 vk_swiftshader_icd.json 用扩展属性承载签名元数据。
         // 关闭扩展属性复制会让视频组件和朋友圈辅助进程签名校验失败。
-        if (!WCRRunProcess(@"/usr/bin/ditto",
-                           @[@"--noclone",
-                             @"--nopersistRootless",
-                             @"--nohfsCompression",
-                             sourceApp.path,
-                             temporaryApp.path],
-                           &operationError)) {
+        // macOS 12 的 ditto 不支持 --noclone（macOS 13 随 APFS clone 引入）。
+        NSMutableArray<NSString *> *dittoArgs = [NSMutableArray array];
+        if (@available(macOS 13.0, *)) {
+            [dittoArgs addObject:@"--noclone"];
+        }
+        [dittoArgs addObjectsFromArray:@[
+            @"--nopersistRootless",
+            @"--nohfsCompression",
+            sourceApp.path,
+            temporaryApp.path,
+        ]];
+        if (!WCRRunProcess(@"/usr/bin/ditto", dittoArgs, &operationError)) {
             @throw operationError;
         }
 
@@ -398,6 +403,14 @@ BOOL WCRInstallEnhancedCopyWithOptions(NSURL *sourceApp,
         if (bundleIdentifier.length > 0) {
             info[@"CFBundleName"] = info[@"CFBundleDisplayName"];
         }
+        // 在增强版副本 Info.plist 中关闭 Sparkle 自动更新与安装启动服务，
+        // 避免后台更新覆盖增强副本；不修改 Sparkle.framework 本体以保持深度签名校验通过。
+        info[@"SUEnableAutomaticChecks"] = @NO;
+        info[@"SUAutomaticallyUpdate"] = @NO;
+        info[@"SUAllowsAutomaticUpdates"] = @NO;
+        info[@"SUEnableInstallerLauncherService"] = @NO;
+        [info removeObjectForKey:@"SUPublicEDKey"];
+        [info removeObjectForKey:@"SUFeedURL"];
         if (![info writeToFile:infoPath atomically:YES]) {
             @throw WCRInstallError(@"无法写入副本 Info.plist");
         }

@@ -62,17 +62,16 @@ uint8_t *gEntry = nullptr;
 void *gTrampoline = nullptr;
 uintptr_t gTrampolineEntry = 0;
 
+using TranscribeFn = void (*)(void *, int);
 #if defined(__x86_64__)
 using CtorFn = void *(*)(void *, void *, void *, uint32_t);
-using TranscribeFn = void (*)(void *, int);
 WCRX86Hook gX86Hook = {};
 #else
 using CtorFn = void *(*)(void *, uint64_t, uint64_t, uint64_t);
-using TranscribeFn = int64_t (*)(void *, int);
-CtorFn gOriginal = nullptr;
+std::atomic<CtorFn> gOriginal{nullptr};
 #endif
-TranscribeFn gTranscribe = nullptr;
-uintptr_t gMessageDataVtable = 0;
+std::atomic<TranscribeFn> gTranscribe{nullptr};
+std::atomic<uintptr_t> gMessageDataVtable{0};
 
 std::mutex gSeenMutex;
 struct SeenVoice {
@@ -179,28 +178,11 @@ bool IsAddressRangeReadable(const void *address, size_t length) {
     return true;
 }
 
-bool ReadBytes(const void *object, uint64_t offset, void *out, size_t size) {
-    if (!object || !out || size == 0) return false;
+bool ReadLibcppStringVerified(const void *object, uint64_t offset, std::string &out) {
     const auto *slot = reinterpret_cast<const uint8_t *>(object) + offset;
-    if (!IsAddressRangeReadable(slot, size)) return false;
-    memcpy(out, slot, size);
-    return true;
-}
-
-bool ReadU32(const void *object, uint64_t offset, uint32_t *out) {
-    return ReadBytes(object, offset, out, sizeof(*out));
-}
-
-bool ReadU64(const void *object, uint64_t offset, uint64_t *out) {
-    return ReadBytes(object, offset, out, sizeof(*out));
-}
-
-bool ReadLibcppString(const void *object, uint64_t offset, std::string &out) {
-    const auto *slot = reinterpret_cast<const uint8_t *>(object) + offset;
-    if (!IsAddressRangeReadable(slot, 24)) return false;
     WCRLibcppStringView view = WCRInspectLibcppString(slot);
     if (!view.valid || !view.data || view.length == 0 || view.length > 8192) return false;
-    if (!IsAddressRangeReadable(view.data, view.length)) return false;
+    if (view.isLong && !IsAddressRangeReadable(view.data, view.length)) return false;
     out.assign(view.data, view.length);
     return true;
 }
@@ -251,24 +233,27 @@ struct VoiceMessage {
     uint64_t serverID = 0;
 };
 
-// MessageData：虚表 0xa002468，类型 dword 在 +8，发送者是 +0x10 的 libc++ 字符串。
+// MessageData：虚表在 +0，类型 dword 在 +8，发送者是 +0x10 的 libc++ 字符串。
 bool MessageDataMatches(const void *object, VoiceMessage *out) {
-    if (!object || gMessageDataVtable == 0 || !IsAddressRangeReadable(object, 0x98)) return false;
+    const uintptr_t expectedVtable = gMessageDataVtable.load(std::memory_order_acquire);
+    if (!object || expectedVtable == 0 || !IsAddressRangeReadable(object, 0x98)) return false;
+    const auto *base = reinterpret_cast<const uint8_t *>(object);
     uint64_t vtable = 0;
-    if (!ReadU64(object, 0, &vtable)) return false;
-    if ((vtable & kPointerMask) != (gMessageDataVtable & kPointerMask)) return false;
+    memcpy(&vtable, base, sizeof(vtable));
+    if ((vtable & kPointerMask) != (expectedVtable & kPointerMask)) return false;
     uint32_t type = 0;
-    if (!ReadU32(object, kMessageDataTypeOffset, &type) || type != kVoiceWireType) return false;
+    memcpy(&type, base + kMessageDataTypeOffset, sizeof(type));
+    if (type != kVoiceWireType) return false;
     std::string from;
     std::string to;
-    if (!ReadLibcppString(object, kMessageDataFromOffset, from) || !IsID(from)) return false;
-    if (!ReadLibcppString(object, kMessageDataToOffset, to) || !IsID(to)) return false;
+    if (!ReadLibcppStringVerified(object, kMessageDataFromOffset, from) || !IsID(from)) return false;
+    if (!ReadLibcppStringVerified(object, kMessageDataToOffset, to) || !IsID(to)) return false;
     std::string realSender;
-    if (ReadLibcppString(object, kMessageDataRealSenderOffset, realSender) && IsID(realSender)) {
+    if (ReadLibcppStringVerified(object, kMessageDataRealSenderOffset, realSender) && IsID(realSender)) {
         out->realSender = std::move(realSender);
     }
     uint64_t serverID = 0;
-    ReadU64(object, kMessageDataServerIDOffset, &serverID);
+    memcpy(&serverID, base + kMessageDataServerIDOffset, sizeof(serverID));
     out->from = std::move(from);
     out->to = std::move(to);
     out->serverID = serverID;
@@ -318,7 +303,8 @@ bool BeginAttempt(uint64_t serverID, void *viewModel, int *attempt) {
 }
 
 void TranscribeViewModel(void *viewModel) {
-    if (!viewModel || !gInstalled.load() || !gTranscribe) return;
+    TranscribeFn fn = gTranscribe.load(std::memory_order_acquire);
+    if (!viewModel || !gInstalled.load(std::memory_order_acquire) || !fn) return;
     if (gDepth > 0) {
         static int reentryLogs = 0;
         if (reentryLogs < 8) {
@@ -380,17 +366,11 @@ void TranscribeViewModel(void *viewModel) {
         VoiceLog("call", viewModel, matched ? 1 : 0, serverID, 1, detail);
     }
 
-    TranscribeFn fn = gTranscribe;
     gDepth += 1;
-    int64_t result = 0;
     bool threw = false;
     try {
         @try {
-#if defined(__x86_64__)
             fn(viewModel, 1);
-#else
-            result = fn(viewModel, 1);
-#endif
         } @catch (__unused NSException *exception) {
             threw = true;
         }
@@ -406,8 +386,8 @@ void TranscribeViewModel(void *viewModel) {
     }
     char afterDetail[96];
     snprintf(afterDetail, sizeof(afterDetail),
-             "called attempt=%d result=%lld",
-             attempt, (long long)result);
+             "called attempt=%d",
+             attempt);
     VoiceLog("called", viewModel, matched ? 1 : 0, serverID, 0, afterDetail);
 }
 
@@ -438,7 +418,8 @@ extern "C" void *WCRVoiceAutoTextViewModelHook(void *viewModel, uint64_t a2, uin
     if (!logged.exchange(true)) {
         VoiceLog("hook", viewModel, 0, 0, 0, "first-view-model");
     }
-    void *result = gOriginal ? gOriginal(viewModel, a2, a3, a4) : viewModel;
+    CtorFn original = gOriginal.load(std::memory_order_acquire);
+    void *result = original ? original(viewModel, a2, a3, a4) : viewModel;
     if (result) {
         try {
             @try {
@@ -494,12 +475,12 @@ BOOL WCRVoiceAutoTextInstall(const WCRPatchProfile *profile, NSError **error) {
     gTrampoline = gX86Hook.trampoline;
     gTrampolineEntry = reinterpret_cast<uintptr_t>(entry);
     gEntry = entry;
-    gTranscribe = reinterpret_cast<TranscribeFn>(transcribe);
+    gTranscribe.store(reinterpret_cast<TranscribeFn>(transcribe), std::memory_order_release);
     uint64_t vtableOffset = profile->messageDataVtableAddress != 0
         ? profile->messageDataVtableAddress
         : kMessageDataVtableOffset;
-    gMessageDataVtable = slide + vtableOffset;
-    gInstalled.store(true);
+    gMessageDataVtable.store(slide + vtableOffset, std::memory_order_release);
+    gInstalled.store(true, std::memory_order_release);
     WCRVoiceAutoTextNoteInstalled();
     return YES;
 #else
@@ -534,20 +515,17 @@ BOOL WCRVoiceAutoTextInstall(const WCRPatchProfile *profile, NSError **error) {
 
     memcpy(gSavedEntry, entry, sizeof(gSavedEntry));
     gEntry = entry;
-    gOriginal = reinterpret_cast<CtorFn>(gTrampoline);
-    gTranscribe = reinterpret_cast<TranscribeFn>(transcribe);
+    gOriginal.store(reinterpret_cast<CtorFn>(gTrampoline), std::memory_order_release);
+    gTranscribe.store(reinterpret_cast<TranscribeFn>(transcribe), std::memory_order_release);
     uint64_t vtableOffset = profile->messageDataVtableAddress != 0
         ? profile->messageDataVtableAddress
         : kMessageDataVtableOffset;
-    gMessageDataVtable = slide + vtableOffset;
+    gMessageDataVtable.store(slide + vtableOffset, std::memory_order_release);
     if (!WCRPatchCodeBytes(entry, patch, sizeof(patch), error)) {
         gEntry = nullptr;
-        gOriginal = nullptr;
-        gTranscribe = nullptr;
-        gMessageDataVtable = 0;
         return NO;
     }
-    gInstalled.store(true);
+    gInstalled.store(true, std::memory_order_release);
     WCRVoiceAutoTextNoteInstalled();
     return YES;
 #endif
@@ -557,7 +535,7 @@ BOOL WCRVoiceAutoTextUninstall(NSError **error) {
     if (!gInstalled.load()) return YES;
 #if defined(__x86_64__)
     if (!WCRX86HookUninstall(&gX86Hook, error)) return NO;
-    gInstalled.store(false);
+    gInstalled.store(false, std::memory_order_release);
     gEntry = nullptr;
     std::lock_guard<std::mutex> lock(gSeenMutex);
     gSeen.clear();
@@ -566,11 +544,10 @@ BOOL WCRVoiceAutoTextUninstall(NSError **error) {
     if (gEntry && !WCRPatchCodeBytes(gEntry, gSavedEntry, sizeof(gSavedEntry), error)) {
         return NO;
     }
-    gInstalled.store(false);
+    // 保留 gOriginal 指向已映射的跳板，避免在途构造函数跳过原实现导致对象未初始化。
+    gInstalled.store(false, std::memory_order_release);
     gEntry = nullptr;
-    gOriginal = nullptr;
-    gTranscribe = nullptr;
-    gMessageDataVtable = 0;
+    gTranscribe.store(nullptr, std::memory_order_release);
     std::lock_guard<std::mutex> lock(gSeenMutex);
     gSeen.clear();
     return YES;

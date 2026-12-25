@@ -332,6 +332,17 @@ static const RepeatSites kRepeatSites[] = {
         0x7182764, 0x71829da, 0x6eaed10, 0x49e66b0, 0x49e7e70, 0x1832230,
         0x18aec20, 0x888c0b0, 0xd7f0b0, 0xd7f580, 0x22c6c0, 0x848ced0,
     },
+    {
+        // 270860（4.2.2.12）x86_64：菜单 0xf369c0，添加项 0xf36330，标题 0x76a5290。
+        // operator new 0x78f7e14，1 参 operator delete 0x78f808a，标题释放 0x7641960。
+        // 菜单样式 0x913e230（*0x8bbb410），动作表 0x8dde2b8（+0x10 clone 0x63a85fc，
+        // +0x28 dtor 0x63a865e，+0x30 invoke 0x63a8668）。
+        // 菜单项复制 0xf37370 序言改为先 mov r15,rsi，与 270692 末尾 4 字节不同。
+        "270860",
+        0xf369c0, 0xf36330, 0x76a5290, 0x8dde2b8, 0x63a85fc, 0x63a8668,
+        0x78f7e14, 0x78f808a, 0x7641960, 0x5122d60, 0x5124520, 0x1ccb0a0,
+        0x1d483d0, 0x913e230, 0xf37370, 0xf37820, 0x256ec0, 0x8d2b5f0,
+    },
 #else
     {
         "270627",
@@ -391,6 +402,33 @@ static const RepeatSites kRepeatSites[] = {
         0x1f4544,
         0x8988408,
     },
+    {
+        // 270860（4.2.2.12）：菜单 0xdf69b4，添加项 0xdf63c4，标题 0x6cbfe18（+0x10 改用 ccmp）。
+        // operator new 0x6ece3cc，1 参 operator delete 0x6ece8b8，标题释放 0x6c6727c。
+        // 菜单样式 0x9699d80（*0x911a320，BSS），动作表 0x933ed60（+0x10 clone 0x5a7f92c，
+        // +0x28 dtor 0x5a7f998，+0x30 invoke 0x5a7f99c）。
+        // 消息复制 0x48d2cf4 / 析构 0x48d414c 布局与 270692 一致，虚表 0x928ac30。
+        // 转发 0x1ad8968 序言及 +0x48 处的 ldrb w8,[x21,#0x47] 与 270604+ 一致。
+        "270860",
+        0xdf69b4,
+        0xdf63c4,
+        0x6cbfe18,
+        0x933ed60,
+        0x5a7f92c,
+        0x5a7f99c,
+        0x6ece3cc,
+        0x6ece8b8,
+        0x6c6727c,
+        0x48d2cf4,
+        0x48d414c,
+        0x1a66454,
+        0x1ad8968,
+        0x9699d80,
+        0xdf7194,
+        0xdf7698,
+        0x214e90,
+        0x928ac30,
+    },
 #endif
 };
 
@@ -400,9 +438,15 @@ static const RepeatSites *gSites = nullptr;
 static bool Is421Build(const char *build) {
     return build && (strcmp(build, "270604") == 0 || strcmp(build, "270627") == 0 ||
                      strcmp(build, "270690") == 0 ||
-                     strcmp(build, "270691") == 0 || strcmp(build, "270692") == 0);
+                     strcmp(build, "270691") == 0 || strcmp(build, "270692") == 0 ||
+                     strcmp(build, "270860") == 0);
 }
 #endif
+
+static bool Uses270690MessageLayout(const char *build) {
+    return build && (strcmp(build, "270690") == 0 || strcmp(build, "270691") == 0 ||
+                     strcmp(build, "270692") == 0 || strcmp(build, "270860") == 0);
+}
 
 static const RepeatSites *RepeatSitesFor(const char *build) {
     if (!build) return nullptr;
@@ -1097,9 +1141,7 @@ static std::vector<std::string> CollectMessagePathCandidates(const uint8_t *sour
         0xD0, 0x108, 0x120, 0x140, 0x158, 0x170, 0x188, 0x1A0, 0x1B8,
         0x1E0, 0x1F8, 0x248, 0x260, 0x278, 0x290, 0x2A8, 0x2C0, 0x2E0, 0x2F8
     };
-    const bool is270690 = gSites && (strcmp(gSites->build, "270690") == 0 ||
-                                     strcmp(gSites->build, "270691") == 0 ||
-                                     strcmp(gSites->build, "270692") == 0);
+    const bool is270690 = Uses270690MessageLayout(gSites ? gSites->build : nullptr);
     const size_t *offsets = is270690 ? kCandidateOffsets270690 : kCandidateOffsetsPre270690;
     const size_t countOffsets = is270690
         ? (sizeof(kCandidateOffsets270690) / sizeof(kCandidateOffsets270690[0]))
@@ -1250,9 +1292,7 @@ static void CollectEmoticonFields(void *menuObject,
         0x10, 0x28, 0x40, 0x78, 0xB8, 0xD0, 0x108, 0x120, 0x140, 0x158, 0x170, 0x188,
         0x1A0, 0x1B8, 0x1E0, 0x1F8, 0x248, 0x260, 0x278, 0x290, 0x2A8, 0x2C0, 0x2E0, 0x2F8
     };
-    const bool is270690 = gSites && (strcmp(gSites->build, "270690") == 0 ||
-                                     strcmp(gSites->build, "270691") == 0 ||
-                                     strcmp(gSites->build, "270692") == 0);
+    const bool is270690 = Uses270690MessageLayout(gSites ? gSites->build : nullptr);
     const size_t *offsets = is270690 ? kOffsets270690 : kOffsetsPre270690;
     const size_t countOffsets = is270690
         ? (sizeof(kOffsets270690) / sizeof(kOffsets270690[0]))
@@ -1860,8 +1900,9 @@ extern "C" void WCRMessageRepeatInvokeStub(void) {}
 BOOL WCRVerifyIntel421Forward(uintptr_t slide, const char *build, uint64_t copy, uint64_t destroy,
                               uint64_t recipient, uint64_t forward, uint64_t vtable, NSError **error) {
     const RepeatSites *sites = RepeatSitesFor(build);
-    const bool appStore = strcmp(build, "270627") == 0;
-    if (!slide || !sites || (!appStore && strcmp(build, "270692") != 0) ||
+    const bool appStore = build && strcmp(build, "270627") == 0;
+    const bool supportedWeb = build && (strcmp(build, "270692") == 0 || strcmp(build, "270860") == 0);
+    if (!slide || !sites || (!appStore && !supportedWeb) ||
         sites->messageCopy != copy || sites->messageDestroy != destroy ||
         sites->addRecipient != recipient || sites->forwardMessage != forward ||
         sites->messageDataVtable != vtable) {
@@ -1962,10 +2003,17 @@ static BOOL EnsureMenuHookInstalled(const WCRPatchProfile *profile, NSError **er
     static const uint8_t kAddRecipientProbe[10] = {
         0xBF, 0x40, 0x00, 0x00, 0x00, 0xE8, 0x8A, 0x2E, 0xCA, 0x05};
     const bool legacyIntel = strcmp(gSites->build, "270416") == 0;
+    const bool is270860 = strcmp(gSites->build, "270860") == 0;
     const uint32_t title421[] = {0xE5894855, 0x89485053, 0xFF8548FB, 0x83C0940F};
     const uint32_t free421Store[] = {0xE5894855, 0xAD058D48, 0x480190CA, 0x0674C739};
     const uint32_t free421Web[] = {0xE5894855, 0x2D058D48, 0x480197D6, 0x0674C739};
-    const uint32_t *free421 = strcmp(gSites->build, "270627") == 0 ? free421Store : free421Web;
+    const uint32_t free422[] = {0xE5894855, 0x1D058D48, 0x4801A99D, 0x0674C739};
+    const uint32_t menuItemCopyPrologue270860[] = {
+        0xE5894855, 0x56415741, 0x54415541, 0x89495053};
+    const uint32_t *free421 = is270860 ? free422
+                                       : (strcmp(gSites->build, "270627") == 0 ? free421Store : free421Web);
+    const uint32_t *menuItemCopyPrologue = is270860 ? menuItemCopyPrologue270860
+                                                    : kMenuItemCopyPrologue270416;
     if (!VerifyEntry(slide, gSites->addMenuItem, kAddMenuItemPrologue270416,
                      "复读添加菜单项", error) ||
         !VerifyX86StackFrame(slide, gSites->addMenuItem, 0x288, true,
@@ -1991,7 +2039,7 @@ static BOOL EnsureMenuHookInstalled(const WCRPatchProfile *profile, NSError **er
         !VerifyEntry(slide, gSites->qstringFree, legacyIntel ? kQStringFreePrologue270416 : free421,
                      "复读标题释放", error) ||
         !VerifyForwardEntry(slide, error) ||
-        !VerifyEntry(slide, gSites->menuItemCopy, kMenuItemCopyPrologue270416,
+        !VerifyEntry(slide, gSites->menuItemCopy, menuItemCopyPrologue,
                      "复读菜单项复制", error) ||
         !VerifyEntry(slide, gSites->menuItemMove, kMenuItemMovePrologue270416,
                      "复读菜单项移动", error) ||
@@ -2008,9 +2056,12 @@ static BOOL EnsureMenuHookInstalled(const WCRPatchProfile *profile, NSError **er
         0xa9ba6ffc, 0xa90167fa, 0xa9025ff8, 0xa90357f6};
     static const uint32_t titlePrologue[4] = {0xd100c3ff, 0xa9014ff4, 0xa9027bfd, 0x910083fd};
     // 前 16 字节和对象方法 0x1dd89d0 相同。后面这 4 条才是 fromUtf8：
-    // cbz x0 / cmn w1,#-1 / b.ne / mov x19,x0。
+    // 270604..270692 为 cbz x0 / cmn w1,#-1 / b.ne / mov x19,x0；
+    // 270860 编译器改写成 cmn w1,#1 / ccmp x0,#0,#4,eq / b.eq / mov x19,x0。
     static const uint32_t titleFollow270604[4] = {
         0xb4000100, 0x3100043f, 0x540000c1, 0xaa0003f3};
+    static const uint32_t titleFollow270860[4] = {
+        0x3100043f, 0xfa400804, 0x540000c0, 0xaa0003f3};
     static const uint32_t messageCopyPrologue[4] = {0xa9bd57f6, 0xa9014ff4, 0xa9027bfd, 0x910083fd};
     // 270604 的消息复制序言不同：x20 直接接在 x19 后面入栈。
     static const uint32_t messageCopyPrologue270604[4] = {
@@ -2047,8 +2098,10 @@ static BOOL EnsureMenuHookInstalled(const WCRPatchProfile *profile, NSError **er
         !VerifyEntry(slide, gSites->menuItemDestroy, itemDestroyPrologue, "复读菜单项析构", error)) {
         return NO;
     }
+    const uint32_t *titleFollow =
+        (strcmp(gSites->build, "270860") == 0) ? titleFollow270860 : titleFollow270604;
     if (Is421Build(gSites->build) &&
-        !VerifyEntry(slide, gSites->makeTitle + 16, titleFollow270604, "复读标题构造", error)) {
+        !VerifyEntry(slide, gSites->makeTitle + 16, titleFollow, "复读标题构造", error)) {
         return NO;
     }
 #endif
