@@ -15,6 +15,7 @@ import threading
 import time
 
 import wechat_events as events
+import wechat_expressions as expressions
 import wechat_cards as cards
 import wechat_history as history
 import wechat_image as images
@@ -475,7 +476,17 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         files = {"/":("index.html","text/html"),"/cards.js":("cards.js","text/javascript"),"/app.js":("app.js","text/javascript"),
                  "/workspace.js":("workspace.js","text/javascript"),"/app.css":("app.css","text/css"),"/logo.svg":("logo.svg","image/svg+xml")}
-        if self.headers.get("Host") != self.server.host or self.path not in files:
+        if self.headers.get("Host") != self.server.host:
+            return self.reply(404,{})
+        if self.path == "/expressions.json":
+            return self.reply(200, expressions.catalog()[0])
+        face = re.fullmatch(r"/expressions/([0-9]{1,3})[.]png", self.path)
+        if face:
+            icons = expressions.catalog()[1]
+            i = int(face[1])
+            if i < len(icons):
+                return self.reply(200, icons[i], "image/png")
+        if self.path not in files:
             return self.reply(404,{})
         name,mime = files[self.path]
         self.reply(200,(WEB/name).read_bytes(),mime)

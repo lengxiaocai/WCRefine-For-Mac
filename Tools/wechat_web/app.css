@@ -1377,8 +1377,23 @@ blockquote b {
   max-height: 140px;
 }
 .sticker {
-  padding: 9px;
+  width: 140px;
+  max-width: 100%;
+  height: 140px;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  padding: 0;
+  cursor: zoom-in;
 }
+.sticker:not(:has(img)) {
+  cursor: pointer;
+  font-size: 12px;
+}
+.sticker:has(img):hover {
+  background: transparent;
+}
+
 .cover:hover {
   background: #28282e;
 }
@@ -1502,4 +1517,24 @@ blockquote:has(.quoted-photo) {
 }
 .media-body img + p {
   margin-top: 12px;
+}
+.wx-face {
+  position: relative;
+  display: inline-block;
+  width: 1.45em;
+  height: 1.45em;
+  vertical-align: -0.32em;
+  overflow: hidden;
+  white-space: nowrap;
+  color: transparent;
+}
+.wx-face img {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  width: 100%;
+  pointer-events: none;
+}
+.snippet .wx-face {
+  font-size: 12px;
 }

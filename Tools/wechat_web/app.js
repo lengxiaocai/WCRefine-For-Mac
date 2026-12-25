@@ -440,7 +440,7 @@ function records() {
           "</small></div>" +
           (t.title ? "<h3>" + esc(t.category) + " · " + esc(t.title) + "</h3>" : "") +
           "<p>" +
-          esc(t.content || t.detail || t.answer || "") +
+          withFaces(t.content || t.detail || t.answer || "") +
           "</p>" +
           (t.due
             ? '<span class="badge ' +
@@ -918,6 +918,12 @@ function paused() {
   return document.hidden || $("#palette").open || $("#modal").open || viewer.open || mediaView.open;
 }
 async function live() {
+  try {
+    const response = await fetch("/expressions.json");
+    if (response.ok) expressions = await response.json();
+  } catch {
+    /* Bracketed labels remain readable if the local bundle is unavailable. */
+  }
   await reload();
   while (true) {
     if (paused() || updating) {

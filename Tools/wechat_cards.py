@@ -30,25 +30,33 @@ AVATAR_HOSTS = {"wx.qlogo.cn","wework.qpic.cn","mmhead.c2c.wechat.com","mmhead.h
 STICKER_HOSTS = {"vweixinf.tc.qq.com","wxapp.tc.qq.com"}
 
 
-def official_image(value, hosts, limit):
-    """Use only the original approved host, with TLS, no cookies, proxies or redirects."""
+def official_image(value, hosts, limit, *, sticker_md5=""):
+    """Use only approved image hosts. Never send cookies or follow redirects."""
     try:
         u=urlsplit(link(value))
         if u.hostname not in hosts or u.port not in (None,80,443) or not u.path.startswith("/"):
             return None
-        client=http.client.HTTPSConnection(u.hostname,timeout=4)
+        # Some original WeChat sticker URLs are HTTP-only. Limit this to the
+        # exact CDN download endpoint and require a matching message digest.
+        legacy = (u.scheme == "http" and u.hostname == "vweixinf.tc.qq.com"
+                  and u.port in (None, 80) and re.fullmatch(r"/[0-9]+/[0-9]+/stodownload", u.path)
+                  and digest(sticker_md5))
+        transport = http.client.HTTPConnection if legacy else http.client.HTTPSConnection
+        client=transport(u.hostname,timeout=4)
         try:
             client.request("GET",u.path+("?"+u.query if u.query else ""),headers={"Accept":"image/*"})
             res=client.getresponse()
             if res.status!=200:
                 return None
             payload=res.read(limit+1)
+            if legacy and hashlib.md5(payload).hexdigest() != sticker_md5:
+                return None
             fmt=images._detect_format(payload)
             if fmt in FORMATS and len(payload)<=limit:
                 return {"payload":payload,"mime":FORMATS[fmt]}
         finally:
             client.close()
-    except (ValueError,OSError,http.client.HTTPException):
+    except (ValueError,OSError,http.client.HTTPException,UnicodeError):
         return None
     return None
 
@@ -284,6 +292,7 @@ class Attachments:
         self.root=db.parent
         self.keys_file=keys_file
         self.refs=OrderedDict()
+        self.stickers=OrderedDict()
         self.lock=threading.Lock()
 
     def remember(self,session,ref,record):
@@ -291,6 +300,11 @@ class Attachments:
             return
         with self.lock:
             key=(session,ref)
+            if record.get("kind") == "emoji" and record.get("md5") and record.get("urls"):
+                self.stickers[record["md5"]] = record
+                self.stickers.move_to_end(record["md5"])
+                if len(self.stickers) > 1000:
+                    self.stickers.popitem(last=False)
             self.refs[key]=record
             self.refs.move_to_end(key)
             if len(self.refs)>12000:
@@ -317,6 +331,8 @@ class Attachments:
     def resolve(self,session,ref,mode):
         with self.lock:
             r=self.refs.get((session,ref))
+            if r and r["kind"] == "emoji" and not r.get("urls"):
+                r = self.stickers.get(r.get("md5"), r)
         if not r:
             return {"error":"附件索引已失效，请重新搜索此消息"}
         kind=r["kind"]
@@ -328,17 +344,18 @@ class Attachments:
                     mime=("image/png" if path.suffix.lower()==".png" else "image/jpeg") if mode=="poster" else "video/mp4"
                     return {"path":path,"mime":mime}
             return {"error":"本机尚无视频封面" if mode=="poster" else "本机没有完整视频，请在微信中下载后重试"}
-        if kind=="emoji" and mode=="remote-sticker":
-            for url in r.get("urls",[]):
-                result=official_image(url,STICKER_HOSTS,8*1024*1024)
+        if kind == "emoji" and mode in ("emoji", "remote-sticker", "sticker"):
+            if mode != "remote-sticker":
+                result = sticker(self.root, r)
                 if result:
-                    return result
-            return {"error":"微信官方表情暂不可用或链接已过期"}
-        if kind==mode=="emoji":
-            result=sticker(self.root,r)
-            if result:
-                return {"payload":result[0],"mime":result[1]}
-            return {"error":"本机暂无可显示的表情副本"}
+                    return {"payload": result[0], "mime": result[1]}
+            if mode != "emoji" and r.get("urls"):
+                for url in r["urls"]:
+                    result = official_image(url, STICKER_HOSTS, 8*1024*1024, sticker_md5=r.get("md5", ""))
+                    if result:
+                        return result
+                return {"error":"微信官方表情暂不可用或链接已过期"}
+            return {"error":"本机暂未同步可显示的表情，且没有下载地址"}
         if kind=="file" and mode in ("download","document"):
             path=self.file(r)
             if not path:

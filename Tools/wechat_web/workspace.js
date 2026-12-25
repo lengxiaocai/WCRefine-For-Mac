@@ -99,7 +99,7 @@ function people() {
             "</b><time>" +
             short(s.time) +
             "</time></span>" +
-            (compact ? "" : '<span class="snippet cut">' + esc(preview) + "</span>") +
+            (compact ? "" : '<span class="snippet cut">' + withFaces(preview) + "</span>") +
             '<span class="chips">' +
             badges.join("") +
             "</span>",

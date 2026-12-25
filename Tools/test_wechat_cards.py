@@ -57,6 +57,37 @@ class CardTests(unittest.TestCase):
             response.status=302
             self.assertIsNone(cards.official_image("https://wx.qlogo.cn/p",cards.AVATAR_HOSTS,50))
 
+    def test_auto_sticker_validates_original_cdn_and_prefers_local(self):
+        image = b"GIF89aexample"
+        md5 = hashlib.md5(image).hexdigest()
+        url = "http://vweixinf.tc.qq.com/110/20401/stodownload?filekey=demo"
+        card, record = parse(47, f'<msg><emoji md5="{md5}" cdnurl="{url}"/></msg>')
+        self.assertNotIn("filekey", str(card))
+        at = cards.Attachments(Path("/fixture/db_storage"), None)
+        at.remember("group", "ref", record)
+        with mock.patch.object(cards.http.client, "HTTPConnection") as client:
+            response = client.return_value.getresponse.return_value
+            response.status = 200
+            response.read.return_value = image
+            with mock.patch.object(cards, "sticker", return_value=(image, "image/gif")):
+                self.assertEqual(at.resolve("group", "ref", "sticker")["payload"], image)
+                client.assert_not_called()
+            self.assertEqual(at.resolve("group", "ref", "sticker")["payload"], image)
+            self.assertIn("error", at.resolve("other", "ref", "sticker"))
+            at.remember("group", "own", dict(kind="emoji", md5=md5))
+            self.assertEqual(at.resolve("group", "own", "sticker")["payload"], image)
+            response.read.return_value = b"GIF89adifferent"
+            self.assertIn("error", at.resolve("group", "ref", "sticker"))
+            response.status = 302
+            self.assertIn("error", at.resolve("group", "ref", "sticker"))
+            client.reset_mock()
+            with mock.patch.object(cards.http.client, "HTTPSConnection") as tls:
+                tls.return_value.getresponse.return_value.status = 404
+                for item in [url.replace("http:", "https:"), url.replace("stodownload", "other"),
+                             url.replace("tc.qq.com", "example.org")]:
+                    self.assertIsNone(cards.official_image(item, cards.STICKER_HOSTS, 1024, sticker_md5=md5))
+                client.assert_not_called()
+
     def test_file_integrity_and_session_scope(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d)

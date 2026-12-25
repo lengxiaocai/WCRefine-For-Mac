@@ -18,6 +18,25 @@ function safeLink(value) {
     return null;
   }
 }
+let expressions = {};
+function withFaces(text) {
+  return String(text ?? "")
+    .split(/(\[[^\[\]\r\n]{1,32}\])/g)
+    .map((token) => {
+      const id = expressions[token];
+      if (!Number.isInteger(id)) return esc(token);
+      return (
+        '<span class="wx-face" title="' +
+        esc(token) +
+        '">' +
+        esc(token) +
+        '<img alt="" loading="lazy" draggable="false" src="/expressions/' +
+        id +
+        '.png"></span>'
+      );
+    })
+    .join("");
+}
 function richText(text) {
   return text
     .split(/(https?:\/\/[^\s<>"'，。！？、；（）]+)/gi)
@@ -25,7 +44,7 @@ function richText(text) {
       const url = safeLink(part);
       return url
         ? '<a rel="noopener noreferrer" target="_blank" href="' + esc(url.href) + '">' + esc(part) + "</a>"
-        : esc(part);
+        : withFaces(part);
     })
     .join("");
 }
@@ -56,7 +75,7 @@ function renderMessage(m, i) {
               "",
               'class="cover quoted-video" aria-label="查看引用视频" data-id="' + i + '"',
             )
-          : esc(c.quote.text)) +
+          : withFaces(c.quote.text)) +
       "</blockquote></div>"
     );
   }
@@ -73,7 +92,7 @@ function renderMessage(m, i) {
   } else if (c.action === "file") {
     buttons = btn("document", "预览", "", attrs) + btn("download", "另存为", "", attrs);
   } else if (c.action === "emoji") {
-    cover = '<button type="button" class="sticker" data-do="sticker" ' + attrs + ">加载表情…</button>";
+    return '<button type="button" class="sticker" data-do="sticker" ' + attrs + ">加载表情…</button>";
   } else if (c.items?.length) buttons = btn("items", "查看 " + c.items.length + " 条记录", "", attrs);
   if (c.coordinates) buttons += btn("coords", "复制坐标", "copy", attrs);
   if (link)
@@ -102,8 +121,8 @@ function renderMessage(m, i) {
     esc(meta) +
     "</small></div>" +
     cover +
-    (title ? "<b>" + esc(title) + "</b>" : "") +
-    (c.detail ? "<p>" + esc(c.detail) + "</p>" : "") +
+    (title ? "<b>" + withFaces(title) + "</b>" : "") +
+    (c.detail ? "<p>" + withFaces(c.detail) + "</p>" : "") +
     (c.coordinates ? "<small>" + esc(c.coordinates) + "</small>" : "") +
     (buttons ? '<div class="actions">' + buttons + "</div>" : "") +
     "</section>"
@@ -141,15 +160,26 @@ function messageForButton(button) {
   }
   return m;
 }
-async function cover(button, session, remote = false) {
+const pendingCovers = new Map();
+async function cover(button, session) {
   const m = messageForButton(button);
-  if (!m) return;
+  if (!m || button.disabled || !button.isConnected || session !== sid) return;
   const poster = m.card.action === "video";
   const key = JSON.stringify([session, m.ref, m.card.action]);
+  if (!poster) {
+    button.disabled = true;
+    button.textContent = "加载表情…";
+  }
   try {
     let url = thumbCache.get(key);
     if (!url) {
-      const result = await getAttachment(session, m, poster ? "poster" : remote ? "remote-sticker" : "emoji");
+      if (!pendingCovers.has(key)) {
+        pendingCovers.set(
+          key,
+          getAttachment(session, m, poster ? "poster" : "sticker").finally(() => pendingCovers.delete(key)),
+        );
+      }
+      const result = await pendingCovers.get(key);
       if (!button.isConnected || session !== sid) return;
       url = URL.createObjectURL(result.blob);
       thumbCache.set(key, url);
@@ -171,8 +201,15 @@ async function cover(button, session, remote = false) {
       button.title = e.message;
       return;
     }
-    button.textContent = m.card.remote && !remote ? "从微信加载表情" : e.message;
+    const invalid = thumbCache.get(key);
+    if (invalid) {
+      URL.revokeObjectURL(invalid);
+      thumbCache.delete(key);
+    }
+    button.textContent = "表情未加载 · 点击重试";
     button.title = e.message;
+  } finally {
+    if (!poster) button.disabled = false;
   }
 }
 async function cardAction(b) {
@@ -201,7 +238,7 @@ async function cardAction(b) {
             " · " +
             esc(item.time) +
             "</small><p>" +
-            esc(item.text) +
+            withFaces(item.text) +
             "</p></article>",
         )
         .join("") + (c.items.length === 100 ? "<small>最多预览前 100 条</small>" : "");
@@ -213,10 +250,7 @@ async function cardAction(b) {
       panel("微信表情").append(img.cloneNode());
       return;
     }
-    if (c.remote && confirm("将向微信官方表情服务器请求这一张表情。仅请求该表情，不发送聊天正文。继续吗？")) {
-      b.textContent = "正在读取…";
-      await cover(b, session, true);
-    } else if (!c.remote) await cover(b, session);
+    await cover(b, session);
     return;
   }
   if (action === "download") {
