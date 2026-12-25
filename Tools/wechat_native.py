@@ -1,4 +1,4 @@
-"""Select an explicitly opened unread chat in WeChat's visible macOS session list."""
+"""Select an explicitly opened chat in WeChat's visible macOS session list."""
 import json
 import os
 import re
@@ -22,12 +22,9 @@ def _action(action, *args):
     return {}
 
 
-def unread_row(tree, name, count):
-    """Match only direct children of the chat list, never a message or search result."""
-    if not name or not count or any(c in name for c in "\r\n\t"):
-        return None
+def _session_rows(tree):
+    """Return only direct children of the chat list, never messages or search results."""
     depth = None
-    matches = []
     for line in tree.splitlines():
         indent = len(line) - len(line.lstrip())
         row = line.strip()
@@ -41,11 +38,21 @@ def unread_row(tree, name, count):
             continue
         if indent != depth + 1:
             continue
-        match = re.match(r"(\d+) text " + re.escape(name) + r"\s+\[(\d+)(\+?)条\]", row)
+        match = re.fullmatch(r"(\d+) text (.+)", row)
         if match:
-            matches.append(match)
+            yield match[1], match[2]
+
+
+def unread_row(tree, name, count):
+    if not name or not count or any(c in name for c in "\r\n\t"):
+        return None
+    matches = []
+    for index, label in _session_rows(tree):
+        match = re.match(re.escape(name) + r"\s+\[(\d+)(\+?)条\]", label)
+        if match:
+            matches.append((index, *match.groups()))
     if len(matches) == 1:
-        index, shown, plus = matches[0].groups()
+        index, shown, plus = matches[0]
         if int(shown) == count or (plus and int(shown) <= count):
             return index
     return None
@@ -66,4 +73,42 @@ def select_unread(name, count):
                 return "微信未响应会话选择"
     except (OSError, subprocess.TimeoutExpired, ValueError, AttributeError):
         return "暂时无法连接微信窗口"
+    return ""
+
+
+def session_row(tree, name, names):
+    """Resolve the longest known title before the preview and refuse ambiguous rows."""
+    if not name or any(c in name for c in "\r\n\t"):
+        return None
+    longer = [n for n in names if n.startswith(name + " ")]
+    rows = [idx for idx, text in _session_rows(tree)
+            if (text == name or text.startswith(name + " "))
+            and not any(text == n or text.startswith(n + " ") for n in longer)]
+    return rows[0] if len(rows) == 1 else None
+
+
+def _show_wechat():
+    # Only run in response to a user's explicit "open WeChat" action.
+    subprocess.run(["/usr/bin/osascript", "-e", 'tell application id "com.tencent.xinWeChat" to reopen',
+                    "-e", 'tell application id "com.tencent.xinWeChat" to activate'],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=True)
+
+
+def open_chat(name, names):
+    """Switch to the matched chat. Never paste, type or send a message."""
+    with _LOCK:
+        try:
+            _show_wechat()
+            snapshot = _action("get-app-state").get("snapshot", {})
+            window = snapshot.get("window", {}).get("id")
+            row = session_row(snapshot.get("treeText", ""), name, names)
+            if not window or not row:
+                return "未能定位微信会话，请在微信中手动选择并核对收件人"
+            result = _action("click", "--window-id", str(window), "--element-index", row, "--full-tree")
+            tree = result.get("snapshot", {}).get("treeText", "")
+            if not any(re.fullmatch(r"\s*\d+ text " + re.escape(name) + r"(?:\s*[（(]\d+[）)])?", line)
+                       for line in tree.splitlines()):
+                return "未能核实微信当前会话，请手动核对收件人"
+        except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
+            return "微信窗口暂不可用，请在微信中手动选择会话"
     return ""

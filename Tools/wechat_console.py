@@ -498,6 +498,14 @@ class Console:
             if not s.execute("SELECT 1 FROM cursors WHERE session=?", (session,)).fetchone():
                 raise ValueError("未找到此会话")
             current = s.execute("SELECT coalesce(max(id),0) FROM events").fetchone()[0]
+        if action == "openchat":
+            if not self.native_read:
+                return {"warning": "当前服务未连接微信客户端"}
+            name = self.names.get(session)
+            names = [self.names.get(uid, uid) for uid in tuple(self.visible)]
+            if not name or names.count(name) != 1:
+                return {"warning": "微信会话重名或名称不可用，请手动选择会话"}
+            return {"warning": wechat_native.open_chat(name, names)}
         if action == "attachment":
             return self.attachments.resolve(session,clean(request,"ref",100,True),clean(request,"mode",20,True))
         if action == "image":

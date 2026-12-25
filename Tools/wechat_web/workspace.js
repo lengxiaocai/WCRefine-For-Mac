@@ -185,6 +185,7 @@ function chat(readOnOpen = false) {
     "</div>" +
     '<div id="messages" class="scroll"><div class="empty">正在读取记录…</div></div>' +
     '<div class="bottom"><div class="toolbar">' +
+    btn("compose", "回复", "reply", 'class="main" aria-label="回复消息"') +
     btn("add", "新增事项<kbd>N</kbd>", "ledger") +
     btn("summary", "生成总结<kbd>S</kbd>", "spark") +
     btn("prefs", s.prefs.enabled ? '拟稿已开<i class="dot"></i>' : "回复设置<kbd>R</kbd>", "reply") +
@@ -309,6 +310,7 @@ function commandList() {
   const word = $("#commandInput").value.trim().toLowerCase();
   const actions = [
     ...Object.entries(pages).map(([id, label]) => ["nav", id, label, id, ""]),
+    ["compose", "", "回复消息", "reply", ""],
     ["add", "", "新增事项", "add", "N"],
     ["summary", "", "生成总结", "spark", "S"],
     ["prefs", "", "会话设置", "prefs", "R"],

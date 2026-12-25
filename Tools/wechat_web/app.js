@@ -414,13 +414,20 @@ async function loadChat(keep = false, readOnOpen = false) {
             "</time></div>" +
             renderMessage(m, i) +
             "</div>" +
+            '<div class="messageActions">' +
+            btn(
+              "compose",
+              "",
+              "reply",
+              'data-id="' + i + '" class="plus" title="回复这条消息" aria-label="回复这条消息"',
+            ) +
             btn(
               "from",
               "",
               "add",
               'data-id="' + i + '" class="plus" title="记入台账" aria-label="记入台账"',
             ) +
-            "</article>"
+            "</div></article>"
           );
         })
         .join("") || '<div class="empty">没有匹配的聊天记录</div>');
@@ -834,6 +841,65 @@ function summary() {
     },
   );
 }
+function replyText() {
+  const f = $("#editor"),
+    body = f.elements.answer.value.trim();
+  if (!body) throw Error("请输入回复内容");
+  return (f.elements.includeQuote?.checked ? f.dataset.quote + "\n" : "") + body;
+}
+async function copyReply(button) {
+  try {
+    await navigator.clipboard.writeText(replyText());
+    button.textContent = "已复制";
+    $("#failure").hidden = true;
+  } catch (e) {
+    $("#failure").hidden = false;
+    $("#failure").textContent = e.message;
+  }
+}
+function composeReply(message) {
+  const session = sid,
+    s = find(session);
+  if (!s) return toast("请先选择会话");
+  const excerpt = message
+    ? String(message.text || message.card?.title || "[" + (message.card?.label || "消息") + "]")
+        .replace(/\s+/g, " ")
+        .slice(0, 140)
+    : "";
+  const quote = message ? "「" + message.who + "：" + excerpt + "」" : "";
+  modal(
+    "回复消息",
+    '<div class="replyTarget">' +
+      avatar(title(s), session) +
+      '<div class="grow"><b class="cut">' +
+      esc(title(s)) +
+      '</b><small class="cut">' +
+      esc((s.name !== title(s) ? s.name + " · " : "") + session) +
+      "</small></div></div>" +
+      (message
+        ? "<blockquote>" +
+          withFaces(quote) +
+          "</blockquote>" +
+          check("includeQuote", "复制时附上这段原文", true)
+        : "") +
+      field("回复内容", "answer", "", 4000, 5, true) +
+      '<div class="note">复制后请在微信核对会话，粘贴并发送。</div>',
+    "复制并打开微信",
+    async () => {
+      const text = replyText();
+      await navigator.clipboard.writeText(text);
+      const result = await api("openchat", { session });
+      if (result.warning) throw Error("回复已复制。" + result.warning);
+      $("#modal").close();
+      toast("回复已复制，请在微信粘贴并发送");
+      return false;
+    },
+    btn("copyReply", "仅复制", "copy"),
+  );
+  $("#editor").dataset.quote = quote;
+  $("#editor textarea").focus();
+  watchAvatars($("#editor"));
+}
 async function act(b) {
   const id = b.dataset.id,
     record = () =>
@@ -843,6 +909,10 @@ async function act(b) {
   const fromPalette = b.closest("#palette");
   if (fromPalette) fromPalette.close();
   switch (b.dataset.do) {
+    case "compose":
+      return composeReply(id ? messages[+id] : null);
+    case "copyReply":
+      return copyReply(b);
     case "commands":
       return palette();
     case "details":

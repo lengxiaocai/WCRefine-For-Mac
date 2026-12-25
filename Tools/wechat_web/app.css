@@ -1561,3 +1561,46 @@ blockquote:has(.quoted-photo) {
 #types button {
   padding-inline: 2px;
 }
+.replyTarget,
+.messageActions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.messageActions {
+  flex-direction: column;
+  gap: 4px;
+  align-self: center;
+}
+.replyTarget .cut {
+  max-width: 100%;
+}
+#editor blockquote {
+  margin: 0;
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+#chat {
+  container-type: inline-size;
+}
+@container (max-width:630px) {
+  .toolbar kbd {
+    display: none;
+  }
+  .toolbar button {
+    padding-inline: 9px;
+    gap: 5px;
+  }
+}
+@container (max-width:495px) {
+  .toolbar button svg {
+    display: none;
+  }
+  .toolbar button {
+    padding-inline: 7px;
+    font-size: 12px;
+  }
+  .toolbar button[data-do="details"] {
+    display: none;
+  }
+}

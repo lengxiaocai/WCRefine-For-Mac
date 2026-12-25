@@ -34,3 +34,14 @@ class NativeReadTests(unittest.TestCase):
         with mock.patch.object(native, "_action", return_value=dict(snapshot=snapshot)) as action:
             self.assertTrue(native.select_unread("未知会话", 1))
             action.assert_called_once_with("get-app-state")
+
+    def test_open_selected_chat_without_typing_or_sending(self):
+        tree = TREE.replace("    ", "\t").replace("[4条] ", "")
+        names = ["小组", "小组二", "小组 2"]
+        self.assertEqual(native.session_row(tree, "小组", names), "5")
+        self.assertIsNone(native.session_row(tree, "小组", names[:2]))
+        with mock.patch.object(native, "_show_wechat"), mock.patch.object(native, "_action",
+                side_effect=[{"snapshot":{"window":{"id":3}, "treeText":tree}},
+                             {"snapshot":{"treeText":"   10 text 小组(12)"}}]) as act:
+            self.assertEqual(native.open_chat("小组", names), "")
+            self.assertEqual([c.args[0] for c in act.call_args_list], ["get-app-state", "click"])
