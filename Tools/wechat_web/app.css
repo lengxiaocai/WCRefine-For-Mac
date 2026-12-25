@@ -1604,3 +1604,64 @@ blockquote:has(.quoted-photo) {
     display: none;
   }
 }
+.threadRow {
+  position: relative;
+}
+.threadRow .chips {
+  padding-right: 26px;
+}
+.threadRow button[data-do="deleteChat"] {
+  position: absolute;
+  bottom: 15px;
+  right: 9px;
+  color: #878790;
+  width: 28px;
+  height: 28px;
+}
+.threadRow button[data-do="deleteChat"] svg {
+  width: 15px;
+  height: 15px;
+}
+.threadRow button[data-do="deleteChat"]:hover,
+button.dangerLink:hover {
+  color: #bd3027;
+  background: #ffefed;
+}
+.compact .threadRow button[data-do="deleteChat"] {
+  top: 7px;
+  bottom: auto;
+}
+.compact .threadRow .identity {
+  padding-right: 28px;
+}
+button.dangerLink {
+  color: #bc382d;
+  width: 100%;
+  border-color: #f1dbd9;
+  box-shadow: none;
+}
+button.main.danger {
+  background: #bf372c;
+  border-color: #bf372c;
+}
+button.main.danger:hover {
+  background: #a42b22;
+}
+.deleteNote {
+  line-height: 1.75;
+}
+#deleteNotice {
+  margin: 8px 12px 0;
+  padding: 10px;
+  border-radius: 10px;
+  background: #fff5e9;
+  color: #7f4c21;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+#deleteNotice button {
+  font-size: 12px;
+  padding: 4px 8px;
+  margin: 6px 0 0;
+  display: flex;
+}

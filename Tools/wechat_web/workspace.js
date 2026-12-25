@@ -113,34 +113,39 @@ function people() {
           n ? chip(n + " 项待办", "ledger", "red") : "",
         ];
         const preview = s.preview || s.prefs.note || "暂无消息预览";
-        return btn(
-          "person",
-          '<span class="identity">' +
-            avatar(title(s), s.id) +
-            '<b class="cut">' +
-            esc(title(s)) +
-            "</b>" +
-            unreadBadge(s.unread) +
-            "<time>" +
-            short(s.time) +
-            "</time></span>" +
-            (compact ? "" : '<span class="snippet cut">' + withFaces(preview) + "</span>") +
-            '<span class="chips">' +
-            badges.join("") +
-            "</span>",
-          "",
-          'data-id="' +
-            esc(s.id) +
-            '" class="person ' +
-            (s.id === sid ? "active" : "") +
-            '" aria-pressed="' +
-            (s.id === sid) +
-            '"',
+        return (
+          '<div class="threadRow">' +
+          btn(
+            "person",
+            '<span class="identity">' +
+              avatar(title(s), s.id) +
+              '<b class="cut">' +
+              esc(title(s)) +
+              "</b>" +
+              unreadBadge(s.unread) +
+              "<time>" +
+              short(s.time) +
+              "</time></span>" +
+              (compact ? "" : '<span class="snippet cut">' + withFaces(preview) + "</span>") +
+              '<span class="chips">' +
+              badges.join("") +
+              "</span>",
+            "",
+            'data-id="' +
+              esc(s.id) +
+              '" class="person ' +
+              (s.id === sid ? "active" : "") +
+              '" aria-pressed="' +
+              (s.id === sid) +
+              '"',
+          ) +
+          quickButton("deleteChat", "删除聊天", "trash", 'data-session="' + esc(s.id) + '"') +
+          "</div>"
         );
       })
       .join("") || '<div class="empty">没有匹配的会话</div>';
   if (active)
-    Array.from(box.children)
+    Array.from(box.querySelectorAll(".person"))
       .find((b) => b.dataset.id === active)
       ?.focus({ preventScroll: true });
   watchAvatars(box);
@@ -277,7 +282,9 @@ function renderInspector() {
         .map((t) => item("readSummary", t, stamp(t.created), "reports"))
         .join("") || "<p>暂无已保存的总结</p>",
     ) +
-    "</div>";
+    '<div class="detailblock">' +
+    btn("deleteChat", "删除聊天", "trash", 'class="dangerLink" data-session="' + esc(s.id) + '"') +
+    "</div></div>";
   box.querySelector(".scroll").scrollTop = scrollTop || 0;
   watchAvatars(box);
 }

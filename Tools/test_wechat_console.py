@@ -174,6 +174,42 @@ class ConsoleTests(unittest.TestCase):
             click.assert_called_once()
             self.assertFalse(any(s["nativeUnread"] for s in self.model.overview()["sessions"]))
 
+    def test_delete_only_after_verified_native_removal(self):
+        path = self.args.wechat_account / "session/session.db"
+        path.parent.mkdir()
+        with console.connect(path, True) as db:
+            db.execute("CREATE TABLE SessionTable(username,is_hidden)")
+            db.execute("CREATE TABLE SessionDeleteTable(username,delete_time)")
+            db.executemany("INSERT INTO SessionTable VALUES(?,0)",[(ROOM,),(PEER,)])
+        self.model.native_read = True
+        self.model.overview()
+        for uid in (ROOM,PEER):
+            self.model.handle("report",dict(session=uid,content="独立记录"))
+            self.model.handle("task",dict(session=uid,title="事项",status="待处理",category="跟进"))
+            self.model.handle("prefs",dict(session=uid,note="备注"))
+        request=dict(session=ROOM,name="产品交流小组",includeRecords=True)
+        with mock.patch.object(console.wechat_native,"open_delete_menu",return_value="") as menu:
+            with self.assertRaises(ValueError):
+                self.model.handle("deletechat",request)
+            menu.assert_not_called()
+            self.model.handle("deletechat",dict(request,confirmed=True))
+            self.assertEqual(menu.call_count,1)
+        with console.connect(path, True) as db:
+            db.execute("UPDATE SessionTable SET is_hidden=1 WHERE username=?",(ROOM,))
+            db.execute("INSERT INTO SessionDeleteTable VALUES(?,unixepoch())",(ROOM,))
+        self.assertEqual(len(self.model.overview()["reports"]),2)
+        with console.connect(path, True) as db:
+            db.execute("DELETE FROM SessionTable WHERE username=?",(ROOM,))
+        snapshot=self.model.overview()
+        self.assertEqual([s["id"] for s in snapshot["sessions"]],[PEER])
+        for table in ("reports","tasks"):
+            self.assertEqual([s["session"] for s in snapshot[table]],[PEER])
+        with self.assertRaises(ValueError):
+            self.model.handle("messages",dict(session=ROOM))
+        with console.connect(path, True) as db:
+            db.execute("INSERT INTO SessionTable VALUES(?,0)",(ROOM,))
+        self.assertEqual(len(self.model.overview()["sessions"]),2)
+
     def test_filtered_rules_and_history(self):
         self.model.handle("prefs",dict(session=ROOM,enabled=True,keyword="导出",answer="请从报表页导出"))
         self.insert(ROOM,1,"导出")

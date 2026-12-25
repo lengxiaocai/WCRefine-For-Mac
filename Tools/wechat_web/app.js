@@ -10,6 +10,7 @@ const esc = (v) =>
     (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c],
   );
 const paths = {
+  trash: "M3 6h18M9 6V3h6v3M5 6l1 13a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2l1-13M10 10v7m4-7v7",
   users:
     "M15 20v-2a5 5 0 0 0-5-5H7a5 5 0 0 0-5 5v2M12 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0M16 4a3.5 3.5 0 0 1 0 7m1 3a5 5 0 0 1 5 5v1",
   user: "M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1",
@@ -516,7 +517,9 @@ function records() {
             : "") +
           (t.sender ? "<small>发送者 " + esc(t.sender) + "</small>" : "") +
           '</div><div class="actions">' +
-          btn("goto", t.source ? "查看原消息" : "打开会话", "", attr) +
+          (find(t.session)
+            ? btn("goto", t.source ? "查看原消息" : "打开会话", "", attr)
+            : "<small>会话已删除</small>") +
           (page === "ledger"
             ? btn("edit", "编辑", "", attr)
             : page === "reply"
@@ -580,8 +583,22 @@ async function reload(force = false) {
       for (const [id, entry] of faces) if (!entry.urls.length || entry.urls.length > 1) forgetFace(id);
     }
     data = await api("overview", { refresh: force });
-    if (!find(sid) && data.sessions.length) {
-      sid = data.sessions[0].id;
+    if (deleting && !find(deleting)) {
+      deleting = "";
+      updateDeletionBanner();
+      toast("微信已删除该聊天，会话簿已同步");
+    }
+    if (!find(sid) && (sid || data.sessions.length)) {
+      if (sid) {
+        clearImages();
+        messages = [];
+        version++;
+        query = focusRef = "";
+        day = marked = 0;
+        limit = 80;
+        $("main").classList.remove("detail");
+      }
+      sid = data.sessions[0]?.id || "";
       force = true;
     }
     if (!before) {
@@ -841,6 +858,61 @@ function summary() {
     },
   );
 }
+let deleting = "",
+  deleteTimer;
+function updateDeletionBanner(warning = "") {
+  clearTimeout(deleteTimer);
+  const box = $("#deleteNotice");
+  box.hidden = !deleting;
+  box.replaceChildren();
+  if (!deleting) return;
+  const info = document.createElement("span");
+  info.textContent =
+    "「" + title(find(deleting)) + "」" + (warning || "请在微信菜单选择「删除聊天」并确认。");
+  box.append(info);
+  box.insertAdjacentHTML("beforeend", btn("cancelDelete", "停止等待"));
+  deleteTimer = setTimeout(() => {
+    deleting = "";
+    updateDeletionBanner();
+    toast("未收到微信删除确认");
+  }, 300000);
+}
+function confirmDelete(id) {
+  const s = find(id);
+  if (!s) return;
+  if (deleting) return toast("请先完成上一次删除，或停止等待");
+  const linked = [...data.tasks, ...data.reports].some((t) => t.session === id);
+  modal(
+    "删除聊天",
+    '<div class="replyTarget">' +
+      avatar(title(s), id) +
+      '<div class="grow"><b class="cut">' +
+      esc(s.name) +
+      '</b><small class="cut">' +
+      esc(id) +
+      "</small></div></div>" +
+      '<p class="deleteNote">将切换到微信，请核对会话，选择「删除聊天」并确认。这会删除本机微信中的聊天记录，无法从会话簿恢复。</p>' +
+      '<div class="note">微信确认删除后，会话簿会清除该会话的本机设置、草稿和监听记录。选择「不显示」不会删除聊天记录。</div>' +
+      (linked ? check("includeRecords", "同时删除该会话的事项台账和已保存总结", false) : ""),
+    "打开微信删除菜单",
+    async (values) => {
+      const result = await api("deletechat", {
+        session: id,
+        name: s.name,
+        confirmed: true,
+        includeRecords: !!values.includeRecords,
+      });
+      deleting = id;
+      updateDeletionBanner(result.warning);
+      $("#modal").close();
+      await reload();
+      return false;
+    },
+  );
+  $("#editor [type=submit]").classList.add("danger");
+  $("#editor .actions [data-do=close]").focus();
+  watchAvatars($("#editor"));
+}
 function replyText() {
   const f = $("#editor"),
     body = f.elements.answer.value.trim();
@@ -909,6 +981,13 @@ async function act(b) {
   const fromPalette = b.closest("#palette");
   if (fromPalette) fromPalette.close();
   switch (b.dataset.do) {
+    case "deleteChat":
+      return confirmDelete(b.dataset.session);
+    case "cancelDelete":
+      if (deleting && find(deleting)) await api("canceldelete", { session: deleting });
+      deleting = "";
+      updateDeletionBanner();
+      return;
     case "compose":
       return composeReply(id ? messages[+id] : null);
     case "copyReply":

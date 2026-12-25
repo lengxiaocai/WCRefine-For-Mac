@@ -45,3 +45,16 @@ class NativeReadTests(unittest.TestCase):
                              {"snapshot":{"treeText":"   10 text 小组(12)"}}]) as act:
             self.assertEqual(native.open_chat("小组", names), "")
             self.assertEqual([c.args[0] for c in act.call_args_list], ["get-app-state", "click"])
+
+    def test_menu_does_not_select_a_destructive_command(self):
+        snapshot = dict(window={"id":123},treeText=TREE.replace("    ","\t"))
+        with mock.patch.object(native,"_show_wechat"), mock.patch.object(native,"_action",
+                side_effect=[{"snapshot":snapshot},{"action":{"delivery":"foreground"}}]) as action:
+            self.assertEqual(native.open_delete_menu("小组",["小组","小组 2"]),"")
+            self.assertEqual(action.call_count,2)
+            action.assert_called_with("click","--window-id","123","--element-index","5",
+                                      "--mouse-button","right","--restore-window","--full-tree")
+        with mock.patch.object(native,"_show_wechat"), mock.patch.object(native,"_action",
+                return_value={"snapshot":snapshot}) as action:
+            self.assertTrue(native.open_delete_menu("不在列表",["不在列表"]))
+            action.assert_called_once()

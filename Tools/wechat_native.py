@@ -112,3 +112,22 @@ def open_chat(name, names):
         except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
             return "微信窗口暂不可用，请在微信中手动选择会话"
     return ""
+
+
+def open_delete_menu(name, names):
+    """Hand the verified row to WeChat. Only the user chooses and confirms deletion."""
+    with _LOCK:
+        try:
+            _show_wechat()
+            snapshot = _action("get-app-state").get("snapshot", {})
+            window = snapshot.get("window", {}).get("id")
+            row = session_row(snapshot.get("treeText", ""), name, names)
+            if not window or not row:
+                return "微信列表里未找到唯一匹配的会话，请在微信中核对后右键选择「删除聊天」"
+            result = _action("click", "--window-id", str(window), "--element-index", row,
+                             "--mouse-button", "right", "--restore-window", "--full-tree")
+            if not result.get("action"):
+                return "微信菜单未能展开，请在微信中右键该会话，选择「删除聊天」并确认"
+        except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
+            return "微信窗口暂不可用，请在微信中核对会话并选择「删除聊天」"
+    return ""

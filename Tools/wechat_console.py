@@ -79,6 +79,7 @@ class Console:
         self.mute_revision = None
         self.group_tiles = {}
         self.visible = set()
+        self.deleted = set()
         self.avatar_slots = threading.BoundedSemaphore(4)
         self.refresh_at = 0
         self.native_read = False
@@ -89,6 +90,8 @@ class Console:
             os.chmod(self.data, 0o600)
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS owner(account TEXT PRIMARY KEY);
+                CREATE TABLE IF NOT EXISTS deletion_requests(
+                    session TEXT PRIMARY KEY, requested INTEGER, include_records INTEGER);
                 CREATE TABLE IF NOT EXISTS read_marks(session TEXT PRIMARY KEY, seq INTEGER,
                     unread INTEGER, cleared INTEGER);
                 CREATE TABLE IF NOT EXISTS prefs(session TEXT PRIMARY KEY, label TEXT, note TEXT,
@@ -204,7 +207,7 @@ class Console:
                 queue.control(None,2,min(remaining,1.0))
         return {"changed":True}
 
-    def previews(self, sessions, unread=None):
+    def previews(self, sessions, unread=None, deleted=None):
         """Use only the short summaries already provided by WeChat, never cache them on disk."""
         path = self.root / "session/session.db"
         previews = {}
@@ -212,6 +215,12 @@ class Console:
             return previews
         try:
             with history._open_db(path, self.root, load_keys(self.args.keys_file)) as db:
+                if deleted is not None and {"username", "delete_time"} <= history._table_columns(db, "SessionDeleteTable"):
+                    # A hidden row or an unread-count change is never proof of deletion.
+                    deleted.update({uid:ts for uid, ts in db.execute("""
+                        SELECT d.username,d.delete_time FROM SessionDeleteTable d
+                        WHERE NOT EXISTS (SELECT 1 FROM SessionTable s WHERE s.username=d.username)
+                    """) if uid in sessions and isinstance(ts, int)})
                 fields = ("username", "summary", "last_msg_type", "last_msg_sub_type",
                           "last_msg_sender", "last_sender_display_name", "unread_count", "last_clear_unread_timestamp")
                 columns = history._table_columns(db, "SessionTable")
@@ -239,6 +248,42 @@ class Console:
             pass  # Optional index. Browsing history must still work without it.
         return previews
 
+    def sync_deletions(self, deleted):
+        """Clean console data only after a fresh native deletion for an explicit request."""
+        now = int(time.time())
+        with connect(self.data, True) as db:
+            requests = db.execute("SELECT * FROM deletion_requests").fetchall()
+            for row in requests:
+                uid = row["session"]
+                start = row["requested"]
+                when = deleted.get(uid, 0)
+                if start <= when <= start + 300:
+                    for table in ("prefs", "read_marks", "drafts"):
+                        db.execute("DELETE FROM " + table + " WHERE session=?", (uid,))
+                    if row["include_records"]:
+                        for table in ("tasks", "reports"):
+                            db.execute("DELETE FROM " + table + " WHERE session=?", (uid,))
+                    # Keep the scanner's high-water mark so it cannot replay old messages.
+                    with connect(self.store, True) as store:
+                        store.execute("DELETE FROM events WHERE session=? AND time<=?", (uid, when))
+                elif not when and now <= start + 300:
+                    continue
+                db.execute("DELETE FROM deletion_requests WHERE session=? AND requested=?", (uid, start))
+        if deleted:
+            with self.lock:
+                for key in list(self.image_refs):
+                    if key[0] in deleted:
+                        del self.image_refs[key]
+                for uid in deleted:
+                    self.recent.pop(uid, None)
+            with self.image_lock:
+                for uid in deleted:
+                    self.resolvers.pop(uid, None)
+            with self.attachments.lock:
+                for key in list(self.attachments.refs):
+                    if key[0] in deleted:
+                        del self.attachments.refs[key]
+
     def overview(self, refresh=False):
         cursor = self.revision()
         self.index(refresh)
@@ -248,20 +293,25 @@ class Console:
             changes = {r[0]:r[1:] for r in db.execute("SELECT session,max(id),max(time) FROM events GROUP BY session")}
         state["pid"] = events.running_pid(Path(str(self.store)+".pid"))
         state["warning"] = self.warning
+        state["nativeActions"] = ["openchat", "deletechat"] if self.native_read else []
         try:
             with (self.store.parent/"events-login.plist").open("rb") as f:
                 state["login"] = plistlib.load(f)["state"]
         except (OSError, KeyError, plistlib.InvalidFileException):
             state["login"] = ""
+        unread, deleted = {}, {}
+        previews = self.previews(sessions, unread, deleted)
+        self.sync_deletions(deleted)
+        sessions.difference_update(deleted)
         with connect(self.data) as db:
             marks = {r["session"]:r for r in db.execute("SELECT * FROM read_marks")}
             prefs = {r["session"]:dict(r) for r in db.execute("SELECT * FROM prefs")}
             tasks = [dict(r) for r in db.execute("SELECT * FROM tasks ORDER BY updated DESC,id DESC")]
             drafts = [dict(r) for r in db.execute("SELECT * FROM drafts ORDER BY id DESC")]
             reports = [dict(r) for r in db.execute("SELECT * FROM reports ORDER BY id DESC")]
+        self.visible.difference_update(deleted)
         self.visible.update(sessions)
-        unread = {}
-        previews = self.previews(sessions, unread)
+        self.deleted = set(deleted)
         muted = self.muted_sessions(sessions)
         result = []
         for session in sessions:
@@ -498,6 +548,26 @@ class Console:
             if not s.execute("SELECT 1 FROM cursors WHERE session=?", (session,)).fetchone():
                 raise ValueError("未找到此会话")
             current = s.execute("SELECT coalesce(max(id),0) FROM events").fetchone()[0]
+        if session in self.deleted:
+            raise ValueError("该会话已在微信删除")
+        if action == "deletechat":
+            if not self.native_read or request.get("confirmed") is not True or session not in self.visible:
+                raise ValueError("请确认要在本机微信中删除的会话")
+            name = self.names.get(session)
+            names = [self.names.get(uid, uid) for uid in tuple(self.visible)]
+            if not name or names.count(name) != 1 or name != request.get("name"):
+                return {"error": "会话重名或名称已变化，请在微信中核对并删除"}
+            with history._open_db(self.root/"session/session.db", self.root, load_keys(self.args.keys_file)) as db:
+                if not db.execute("SELECT 1 FROM SessionTable WHERE username=?", (session,)).fetchone():
+                    return {"error": "微信中找不到此会话，请刷新列表"}
+            with connect(self.data, True) as db:
+                db.execute("INSERT OR REPLACE INTO deletion_requests VALUES(?,?,?)",
+                           (session,int(time.time()),int(request.get("includeRecords") is True)))
+            return {"warning": wechat_native.open_delete_menu(name, names)}
+        if action == "canceldelete":
+            with connect(self.data, True) as db:
+                db.execute("DELETE FROM deletion_requests WHERE session=?", (session,))
+            return {"ok":True}
         if action == "openchat":
             if not self.native_read:
                 return {"warning": "当前服务未连接微信客户端"}
