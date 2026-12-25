@@ -122,6 +122,18 @@ class ConsoleTests(unittest.TestCase):
                 exc.close()
         self.assertFalse(list(self.root.rglob("*.png")))
 
+    @unittest.skipUnless(hasattr(events.select, "kqueue"), "macOS kqueue")
+    def test_live_cursor_does_not_drop_changes_between_requests(self):
+        old=self.model.overview()["cursor"]
+        self.assertFalse(self.model.wait_for_change(old,0.02)["changed"])
+        self.insert(ROOM,2,"新增跟进")
+        self.scan()
+        self.assertTrue(self.model.wait_for_change(old,0.02)["changed"])
+        latest=self.model.overview()["cursor"]
+        self.assertNotEqual(old,latest)
+        self.model.handle("report",dict(session=ROOM,content="保存记录"))
+        self.assertTrue(self.model.wait_for_change(latest,0.02)["changed"])
+
     def test_ledger(self):
         task=dict(session=ROOM,title="核对报表",category="需求",status="待处理",source="message_0.db#1")
         self.model.handle("task",task)

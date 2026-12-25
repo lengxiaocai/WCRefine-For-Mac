@@ -6,6 +6,7 @@
     <title>会话簿 · 微信会话管理</title>
     <link rel="icon" href="/logo.svg" />
     <link rel="stylesheet" href="/app.css" />
+    <script defer src="/cards.js"></script>
     <script defer src="/app.js"></script>
   </head>
   <body>
@@ -30,6 +31,7 @@
       <section id="chat"><div id="intro" class="empty">正在读取本机会话…</div></section>
       <section id="work" hidden></section>
     </main>
+    <dialog id="mediaView" aria-label="查看附件"></dialog>
     <dialog id="viewer" aria-label="查看图片"></dialog>
     <dialog id="modal"><form id="editor"></form></dialog>
     <div id="toast" role="status" hidden></div>

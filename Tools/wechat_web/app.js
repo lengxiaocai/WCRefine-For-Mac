@@ -56,9 +56,66 @@ const selected = (x, y) => (x === y ? " selected" : "");
 const avatar = (name, id) =>
   '<span class="avatar a' +
   ([...id].reduce((a, c) => a + c.codePointAt(0), 0) % 6) +
+  '" data-avatar="' +
+  esc(id) +
   '">' +
   esc([...name.trim()][0] || "微") +
   "</span>";
+const faces = new Map(),
+  loadingFaces = new Map(),
+  faceObservers = new WeakMap();
+async function loadFace(el) {
+  const id = el.dataset.avatar;
+  if (!id || !el.isConnected) return;
+  if (!faces.has(id)) {
+    if (!loadingFaces.has(id)) {
+      const promise = api("avatar", { id })
+        .then((r) => {
+          const url = r.blob ? URL.createObjectURL(r.blob) : "";
+          faces.set(id, url);
+          if (faces.size > 300) {
+            const oldest = faces.keys().next().value;
+            if (faces.get(oldest)) URL.revokeObjectURL(faces.get(oldest));
+            faces.delete(oldest);
+          }
+          return url;
+        })
+        .catch(() => "")
+        .finally(() => loadingFaces.delete(id));
+      loadingFaces.set(id, promise);
+    }
+    await loadingFaces.get(id);
+  }
+  if (el.isConnected && faces.get(id)) {
+    const img = new Image();
+    img.alt = "";
+    img.src = faces.get(id);
+    img.onload = () => {
+      if (el.isConnected) el.replaceChildren(img);
+    };
+  }
+}
+function watchAvatars(root) {
+  if (!root) return;
+  const key = root.id || "header";
+  const old = faceObservers.get(root);
+  if (old) old.disconnect();
+  const obs = new IntersectionObserver(
+    (entries) => {
+      for (const x of entries)
+        if (x.isIntersecting) {
+          obs.unobserve(x.target);
+          loadFace(x.target);
+        }
+    },
+    { root: key === "header" ? null : root, rootMargin: "100px" },
+  );
+  faceObservers.set(root, obs);
+  root.querySelectorAll("[data-avatar]").forEach((el) => {
+    if (faces.has(el.dataset.avatar)) loadFace(el);
+    else obs.observe(el);
+  });
+}
 const btn = (action, label, symbol = "", attr = "") =>
   '<button type="button" data-do="' +
   action +
@@ -90,7 +147,15 @@ async function api(action, params = {}) {
     },
     body: JSON.stringify(params),
   });
-  if (action === "image" && r.ok)
+  if (action === "avatar" && r.ok && r.headers.get("Content-Type")?.startsWith("image/"))
+    return { blob: await r.blob() };
+  if (
+    (action === "image" ||
+      (action === "attachment" &&
+        params.mode !== "document" &&
+        !r.headers.get("Content-Type")?.startsWith("application/json"))) &&
+    r.ok
+  )
     return { blob: await r.blob(), thumbnail: r.headers.get("X-Thumbnail") === "1" };
   const result = await r.json();
   if (r.status === 403) {
@@ -103,7 +168,7 @@ async function api(action, params = {}) {
     data = null;
     throw Error("请按 ⌘ + 空格，搜索「会话簿」并回车，打开已授权的管理台。");
   }
-  if (!r.ok) throw Error(result.error);
+  if (!r.ok || result.error) throw Error(result.error);
   if (launchKey) {
     localStorage.setItem("consoleKey", launchKey);
     sessionStorage.removeItem("key");
@@ -180,6 +245,7 @@ function people() {
         );
       })
       .join("") || '<div class="empty">没有匹配的会话</div>';
+  watchAvatars($("#people"));
 }
 function chat() {
   const s = find(sid);
@@ -191,6 +257,7 @@ function chat() {
   $("#chat").innerHTML =
     "<header>" +
     btn("back", "", "back", 'class="back" aria-label="返回列表"') +
+    avatar(title(s), s.id) +
     '<div class="grow"><h2 class="cut">' +
     esc(title(s)) +
     '</h2><small class="cut" title="' +
@@ -216,6 +283,7 @@ function chat() {
     " 项待办</span>" +
     btn("add", "新增事项", "add", 'class="main"') +
     "</div>";
+  watchAvatars($("#chat header"));
   loadChat();
 }
 let imageObserver,
@@ -268,12 +336,13 @@ function observeImages(box) {
       for (const entry of entries)
         if (entry.isIntersecting && entry.target.isConnected) {
           imageObserver.unobserve(entry.target);
-          thumbnail(entry.target, session);
+          if (entry.target.classList.contains("photo")) thumbnail(entry.target, session);
+          else cover(entry.target, session);
         }
     },
     { root: box, rootMargin: "240px 0px" },
   );
-  for (const el of box.querySelectorAll(".photo")) imageObserver.observe(el);
+  for (const el of box.querySelectorAll(".photo,.cover,.sticker")) imageObserver.observe(el);
 }
 const viewer = $("#viewer");
 viewer.addEventListener("close", () => {
@@ -315,6 +384,7 @@ async function preview(button) {
   }
 }
 async function loadChat(keep = false) {
+  const requestedSeq = find(sid)?.seq;
   const v = ++version,
     box = $("#messages");
   if (!box) return;
@@ -350,9 +420,7 @@ async function loadChat(keep = false) {
             "<time>" +
             stamp(m.time).slice(11) +
             "</time></div>" +
-            (m.kind === 3
-              ? btn("retry", "正在加载…", "", 'class="photo" data-ref="' + esc(m.ref) + '"')
-              : '<div class="bubble">' + esc(m.text) + "</div>") +
+            renderMessage(m, i) +
             "</div>" +
             btn(
               "from",
@@ -365,13 +433,14 @@ async function loadChat(keep = false) {
         })
         .join("") || '<div class="empty">没有匹配的聊天记录</div>');
     observeImages(box);
+    watchAvatars(box);
     const hit = $(".hit");
     if (focusRef) {
       if (hit) hit.scrollIntoView({ block: "center" });
       else toast("最近 5000 条记录中找不到原消息");
       focusRef = "";
     } else box.scrollTop = keep && (!bottom || limit > 80) ? box.scrollHeight - prev : box.scrollHeight;
-    marked = find(sid).seq;
+    marked = requestedSeq;
   } catch (e) {
     box.textContent = e.message;
   }
@@ -495,6 +564,9 @@ async function reload(force = false) {
   updating = true;
   try {
     const before = data;
+    if (force) {
+      for (const [id, url] of faces) if (!url) faces.delete(id);
+    }
     data = await api("overview", { refresh: force });
     if (!sid) sid = data.sessions[0]?.id || "";
     if (!before) {
@@ -505,7 +577,16 @@ async function reload(force = false) {
     if (page === "chat") {
       people();
       if (force) chat();
-      else if (find(sid)?.seq !== marked) loadChat(true);
+      else if (find(sid)?.seq !== marked) {
+        const box = $("#messages");
+        if (
+          box &&
+          (query || box.scrollHeight - box.scrollTop - box.clientHeight > 90 || limit > 80 || focusRef)
+        ) {
+          if (!$("#jump"))
+            $(".bottom")?.insertAdjacentHTML("afterbegin", btn("jump", "查看新消息", "", "id=jump"));
+        } else if (box) await loadChat(true);
+      }
     } else records();
   } catch (e) {
     $("#status").textContent = "连接失败";
@@ -749,6 +830,20 @@ async function act(b) {
         (t) => t.id === +id,
       );
   switch (b.dataset.do) {
+    case "jump":
+      limit = 80;
+      query = "";
+      day = 0;
+      chat();
+      break;
+    case "media":
+    case "document":
+    case "items":
+    case "sticker":
+    case "coords":
+    case "download":
+    case "closeMedia":
+      return cardAction(b);
     case "preview":
       return preview(b);
     case "retry":
@@ -833,7 +928,43 @@ document.addEventListener("keydown", (e) => {
   if (e.target.id === "search" && e.key === "Enter" && !e.isComposing) $("[data-do=search]").click();
 });
 $("#refresh").onclick = () => reload(true);
-reload();
-setInterval(() => {
-  if (data && !document.hidden && !$("#modal").open && !viewer.open) reload();
-}, 12000);
+function sleepUntilRetry(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+function paused() {
+  return document.hidden || $("#modal").open || viewer.open || mediaView.open;
+}
+async function live() {
+  await reload();
+  while (true) {
+    if (paused() || updating) {
+      await sleepUntilRetry(250);
+      continue;
+    }
+    try {
+      if (!data) {
+        await sleepUntilRetry(2500);
+        if (!data && localStorage.getItem("consoleKey")) await reload();
+        continue;
+      }
+      const changed = await api("changes", { cursor: data.cursor });
+      if (!paused() && (changed.changed || $("#status").classList.contains("error"))) await reload();
+    } catch (e) {
+      $("#status").textContent = "重新连接中";
+      $("#status").className = "error";
+      await sleepUntilRetry(1200);
+      if (!paused() && data) await reload();
+    }
+  }
+}
+for (const dialog of [mediaView, viewer, $("#modal")])
+  dialog.addEventListener("close", () => {
+    if (data && !paused()) reload();
+  });
+document.addEventListener("visibilitychange", () => {
+  if (data && !paused()) reload();
+});
+window.addEventListener("focus", () => {
+  if (data && !paused()) reload();
+});
+live();

@@ -796,3 +796,183 @@ form .row > label {
   min-width: min(80vw, 360px);
   font-size: 13px;
 }
+.bubble a,
+.msgcard a {
+  color: #126854;
+  text-decoration: underline;
+  overflow-wrap: anywhere;
+}
+blockquote {
+  font-size: 13px;
+  color: #516862;
+  background: #00000007;
+  margin: 10px 0 0;
+  padding: 8px 12px;
+  border-left: 3px solid #89af9f;
+  white-space: pre-wrap;
+  max-height: 150px;
+  overflow: auto;
+}
+blockquote b {
+  display: block;
+  margin-bottom: 3px;
+}
+.msgcard {
+  width: min(312px, 100%);
+  min-width: min(230px, 48vw);
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px;
+  gap: 10px;
+  align-items: stretch;
+  overflow-wrap: anywhere;
+  text-align: left;
+  white-space: pre-wrap;
+}
+.msgcard small {
+  font-size: 12px;
+}
+.msgcard p {
+  color: #556b64;
+  max-height: 135px;
+  overflow: auto;
+  font-size: 13px;
+}
+.msgcard b {
+  max-height: 240px;
+  overflow: auto;
+}
+.msgcard .actions {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+.msgcard .actions button {
+  font-size: 13px;
+  padding: 6px 12px;
+  color: var(--accent);
+}
+.money {
+  background: #fff3dd;
+  border-color: #eed4aa;
+}
+.money .badge {
+  background: #ffe1b0;
+  color: #944614;
+}
+.systemline {
+  font-size: 13px;
+  color: var(--muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.cover,
+.sticker {
+  width: 100%;
+  min-height: 56px;
+  background: var(--paper);
+  color: #576b66;
+  font-size: 13px;
+  white-space: normal;
+  padding: 0;
+  overflow: hidden;
+}
+.cover {
+  position: relative;
+  height: 155px;
+  background: #132521;
+  color: #fff;
+}
+.cover:after {
+  content: "▶";
+  position: absolute;
+  display: grid;
+  place-items: center;
+  background: #112e25a6;
+  color: white;
+  width: 44px;
+  height: 44px;
+  font-size: 17px;
+  border: 1px solid #ffffff80;
+  border-radius: 50%;
+}
+.cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.sticker img {
+  max-width: 100%;
+  max-height: 140px;
+}
+.sticker {
+  padding: 9px;
+}
+.cover:hover {
+  background: #18362c;
+}
+.cover span {
+  margin-top: 84px;
+}
+#mediaView {
+  padding: 20px;
+  width: min(680px, 94vw);
+}
+#mediaView h2 {
+  overflow-wrap: anywhere;
+  max-height: 88px;
+  overflow: auto;
+}
+.media-body {
+  margin-top: 14px;
+  max-height: 70dvh;
+  white-space: pre-wrap;
+  overflow: auto;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.media-body video,
+.media-body audio {
+  display: block;
+  width: 100%;
+  max-height: 64dvh;
+}
+.media-body img {
+  display: block;
+  max-width: 100%;
+  margin: auto;
+}
+.media-body article {
+  border-top: 1px solid var(--line);
+  padding: 10px 0;
+}
+#jump {
+  color: white;
+  background: var(--accent);
+  font-size: 13px;
+}
+.bottom {
+  flex-wrap: wrap;
+}
+.hit .msgcard {
+  outline: 2px solid #e1a544;
+}
+.avatar {
+  overflow: hidden;
+}
+.avatar img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+  grid-area: 1 / 1;
+}
+.avatar:has(img) {
+  background: var(--line);
+  display: flex;
+}
+@media (max-width: 550px) {
+  #chat header .avatar {
+    display: none;
+  }
+}

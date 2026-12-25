@@ -15,6 +15,7 @@ import threading
 import time
 
 import wechat_events as events
+import wechat_cards as cards
 import wechat_history as history
 import wechat_image as images
 from wechat_sqlcipher import load_keys
@@ -66,10 +67,14 @@ class Console:
         self.store = args.store.absolute()
         self.data = self.store.with_name("console.sqlite")
         self.lock = threading.Lock()
+        self.attachments = cards.Attachments(self.root, args.keys_file)
         self.image_lock = threading.Lock()
         self.image_refs = OrderedDict()
         self.resolvers = OrderedDict()
         self.names, self.recent = {}, {}
+        self.avatars = {}
+        self.visible = set()
+        self.avatar_slots = threading.BoundedSemaphore(4)
         self.refresh_at = 0
         self.warning = ""
         with connect(self.store) as s:
@@ -97,8 +102,15 @@ class Console:
                 return
             keys = load_keys(self.args.keys_file)
             with history._open_db(self.root/"contact/contact.db", self.root, keys) as db:
-                self.names = {u: r or n or a or u for u, r, n, a in db.execute(
-                    "SELECT username,remark,nick_name,alias FROM contact") if u}
+                cols = history._table_columns(db,"contact")
+                extra = ",".join(k if k in cols else "NULL" for k in ("small_head_url","big_head_url"))
+                names, avatars = {}, {}
+                for u,r,n,a,small,big in db.execute("SELECT username,remark,nick_name,alias,"+extra+" FROM contact"):
+                    if u:
+                        names[u]=r or n or a or u
+                        if small or big:
+                            avatars[u]=small or big
+                self.names,self.avatars=names,avatars
             latest = {}
             for path in history._message_db_paths(self.root):
                 with history._open_db(path, self.root, keys) as db:
@@ -113,7 +125,24 @@ class Console:
             self.recent = latest
             self.refresh_at = time.monotonic() + 600
 
+    def revision(self):
+        with connect(self.store) as db:
+            n, error = db.execute("SELECT (SELECT coalesce(max(id),0) FROM events),error FROM monitor").fetchone()
+        return "%s-%s-%s" % (n,self.data.stat().st_mtime_ns,error)
+
+    def wait_for_change(self, cursor, timeout=22):
+        # Register before checking the cursor. An update between requests is not lost.
+        deadline = time.monotonic()+timeout
+        with events.notifications([self.store,self.data]) as queue:
+            while self.revision() == cursor:
+                remaining=deadline-time.monotonic()
+                if remaining<=0:
+                    return {"changed":False}
+                queue.control(None,2,min(remaining,1.0))
+        return {"changed":True}
+
     def overview(self, refresh=False):
+        cursor = self.revision()
         self.index(refresh)
         with connect(self.store) as db:
             state = dict(db.execute("SELECT checked,error FROM monitor").fetchone())
@@ -131,6 +160,7 @@ class Console:
             tasks = [dict(r) for r in db.execute("SELECT * FROM tasks ORDER BY updated DESC,id DESC")]
             drafts = [dict(r) for r in db.execute("SELECT * FROM drafts ORDER BY id DESC")]
             reports = [dict(r) for r in db.execute("SELECT * FROM reports ORDER BY id DESC")]
+        self.visible.update(sessions)
         result = []
         for session in sessions:
             p = prefs.get(session, {})
@@ -138,7 +168,7 @@ class Console:
             result.append(dict(id=session, name=self.names.get(session, session), prefs=p,
                                seq=seq, time=max(stamp,self.recent.get(session,0))))
         result.sort(key=lambda r: (r["prefs"].get("pinned",0), r["time"], r["seq"]), reverse=True)
-        return dict(state=state, sessions=result, tasks=tasks, drafts=drafts, reports=reports)
+        return dict(cursor=cursor,state=state, sessions=result, tasks=tasks, drafts=drafts, reports=reports)
 
     def messages(self, session, days, query, limit):
         self.index()
@@ -156,16 +186,29 @@ class Console:
                           else "NULL")
                 for i,t,k,s,c,z,attachment in db.execute(
                     'SELECT local_id,create_time,local_type,real_sender_id,message_content,'
-                    'WCDB_CT_message_content,CASE WHEN (local_type&4294967295)=3 THEN %s END FROM "%s" '
+                    'WCDB_CT_message_content,CASE WHEN (local_type&4294967295) IN (3,43,62) THEN %s END FROM "%s" '
                     'WHERE create_time>=? ORDER BY create_time DESC,local_id DESC' % (packed,table),
                     (cutoff,)):
                     sender = names.get(s,"")
-                    text = body(c,z,session,sender,k)
+                    base,sub = history._split_msg_type(k)
+                    card,private = None,{}
+                    if base in (1,3):
+                        text=body(c,z,session,sender,k)
+                    else:
+                        try:
+                            raw=history._decompress_content(c,z)
+                            card,private=cards.describe(base,sub,raw,attachment,i,t,sender)
+                            text=cards.searchable(card)
+                        except (TypeError,ValueError,OverflowError):
+                            text="["+cards.LABEL.get(base,"其他消息")+" · 内容暂不可读]"
                     who = "我" if sender == self.account else self.names.get(sender, sender or "未知发送者")
                     if query and query not in (text+" "+who+" "+sender).casefold():
                         continue
                     rows.append(dict(ref=path.name+"#"+str(i), time=t, sender=sender, who=who,
                                      mine=sender==self.account, text=text, kind=k & 0xffffffff))
+                    if card:
+                        rows[-1]["card"]=card
+                        self.attachments.remember(session,rows[-1]["ref"],private)
                     if rows[-1]["kind"] == 3:
                         digest = images.extract_md5_from_packed_info(attachment)
                         if not digest:
@@ -186,6 +229,7 @@ class Console:
                     if hits > limit:
                         break
         rows.sort(key=lambda x:x["time"], reverse=True)
+        self.visible.update(row["sender"] for row in rows[:limit] if row["sender"])
         return dict(rows=rows[:limit][::-1], more=len(rows)>limit)
 
     def picture(self, session, ref, thumb):
@@ -233,6 +277,17 @@ class Console:
                                     row["shard"]+"#"+str(row["local_id"])))
 
     def handle(self, action, request):
+        if action == "avatar":
+            uid=clean(request,"id",256,True)
+            url=self.avatars.get(uid)
+            if url and uid in self.visible:
+                with self.avatar_slots:
+                    result=cards.official_image(url,cards.AVATAR_HOSTS,512*1024)
+                if result:
+                    return result
+            return {"missing":True}
+        if action == "changes":
+            return self.wait_for_change(clean(request,"cursor",256,True))
         if action == "overview":
             return self.overview(request.get("refresh") is True)
         session = clean(request,"session",256,True)
@@ -240,6 +295,8 @@ class Console:
             if not s.execute("SELECT 1 FROM cursors WHERE session=?", (session,)).fetchone():
                 raise ValueError("未找到此会话")
             current = s.execute("SELECT coalesce(max(id),0) FROM events").fetchone()[0]
+        if action == "attachment":
+            return self.attachments.resolve(session,clean(request,"ref",100,True),clean(request,"mode",20,True))
         if action == "image":
             return self.picture(session,clean(request,"ref",100,True),request.get("thumbnail") is True)
         if action == "messages":
@@ -290,25 +347,33 @@ class Handler(BaseHTTPRequestHandler):
     def reply(self, status, content, mime="application/json", thumbnail=False):
         data = content if isinstance(content,bytes) else json.dumps(content,ensure_ascii=False).encode()
         self.send_response(status)
-        self.send_header("Content-Type",mime if mime.startswith("image/") else mime+"; charset=utf-8")
+        self.send_header("Content-Type",mime+"; charset=utf-8" if mime in ("text/html","text/css","text/javascript","application/json") else mime)
         if thumbnail:
             self.send_header("X-Thumbnail","1")
         self.send_header("Content-Length",str(len(data)))
         self.send_header("Cache-Control","no-store")
         self.send_header("X-Content-Type-Options","nosniff")
         self.send_header("Referrer-Policy","no-referrer")
-        self.send_header("Content-Security-Policy","default-src 'self'; img-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+        self.send_header("Content-Security-Policy","default-src 'self'; img-src 'self' blob:; media-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
         self.end_headers()
         self.wfile.write(data)
 
     def do_GET(self):
-        files = {"/":("index.html","text/html"),"/app.js":("app.js","text/javascript"),"/app.css":("app.css","text/css"),"/logo.svg":("logo.svg","image/svg+xml")}
+        files = {"/":("index.html","text/html"),"/cards.js":("cards.js","text/javascript"),"/app.js":("app.js","text/javascript"),"/app.css":("app.css","text/css"),"/logo.svg":("logo.svg","image/svg+xml")}
         if self.headers.get("Host") != self.server.host or self.path not in files:
             return self.reply(404,{})
         name,mime = files[self.path]
         self.reply(200,(WEB/name).read_bytes(),mime)
 
     def do_POST(self):
+        try:
+            self.authorized_post()
+        except (ConnectionError,TimeoutError):
+            pass  # The user switched tabs or cancelled a download.
+
+    def authorized_post(self):
+        if not re.fullmatch("/api/[a-z]+",self.path):
+            return self.reply(404,{})
         if (self.headers.get("Host") != self.server.host or
                 self.headers.get("Origin") != "http://"+self.server.host or
                 not hmac.compare_digest(self.headers.get("Authorization","").encode(), self.server.secret)):
@@ -323,6 +388,27 @@ class Handler(BaseHTTPRequestHandler):
             result = self.server.console.handle(self.path.removeprefix("/api/"), data)
         except (ValueError,TypeError,sqlite3.Error,OSError,KeyError):
             return self.reply(400,{"error":"操作失败，请检查输入内容、微信目录与账号权限"})
+        if self.path=="/api/avatar" and "payload" in result:
+            return self.reply(200,result["payload"],result["mime"])
+        if self.path == "/api/attachment":
+            if "error" in result:
+                return self.reply(200,result)
+            if "path" in result:
+                with result["path"].open("rb") as f:
+                    self.send_response(200)
+                    self.send_header("Content-Type",result["mime"])
+                    self.send_header("Content-Length",str(os.fstat(f.fileno()).st_size))
+                    self.send_header("Cache-Control","no-store")
+                    self.send_header("X-Content-Type-Options","nosniff")
+                    self.end_headers()
+                    while True:
+                        chunk=f.read(256*1024)
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                return
+            if "payload" in result:
+                return self.reply(200,result["payload"],result["mime"])
         if self.path == "/api/image":
             if "image_bytes" not in result:
                 return self.reply(404,result)
