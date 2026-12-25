@@ -1,12 +1,13 @@
 """WeChat Skill 命令行工具。
 
-提供六项本地能力：
+提供七项本地能力：
 1. 查询客户历史沟通（WCRSupport 会话库，或本机微信历史来源）；
 2. 识别新增需求和需求变更（读取已跟踪事项，或调用模型分析历史）；
 3. 识别 Bug 反馈（同上）；
 4. 关联本地项目（本地项目注册表与匹配）；
 5. 编排 Codex / Claude Code / DeepSeek（按顺序尝试并回退）；
-6. 生成客户回复草稿（只输出草稿，不发送消息）。
+6. 生成客户回复草稿（只输出草稿，不发送消息）；
+7. 监听全会话消息库变化，按微信 ID 读取本机事件。
 
 安全边界：
 - 只读本地历史与支持数据库；只有显式 --analyze / reply / orchestrate 时
@@ -32,6 +33,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 import customer_support
+import wechat_events
 
 SUPPORT_ROOT = Path.home() / "Library/Application Support/WCRSupport"
 DEFAULT_CONFIG = SUPPORT_ROOT / "config.json"
@@ -1477,6 +1479,7 @@ def build_parser():
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
+    wechat_events.register(sub)
     history_parser = sub.add_parser("history", help="查询客户历史沟通")
     add_history_arguments(history_parser)
     history_parser.set_defaults(handler=cmd_history)
