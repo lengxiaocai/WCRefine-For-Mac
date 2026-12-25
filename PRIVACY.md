@@ -14,6 +14,11 @@ account, verifies the listener and authenticates each request. The plugin
 checks which account's session database is currently open before acting.
 
 Opening an unread conversation in the console can mark it read in WeChat.
+On Apple Silicon, opening a photo or quoted photo can ask WeChat to download
+that photo into its usual cache. WeChat may use network bandwidth and disk
+space even after the preview closes. Scrolling only reads cached photos.
+The authenticated local request identifies the conversation and original
+message. Media credentials and server message IDs stay out of the browser.
 Sending text or deleting a conversation takes one click without another prompt.
 The console checks the local deletion record before removing associated data.
 The plugin does not log message bodies or persist commands. Set the WeChat
