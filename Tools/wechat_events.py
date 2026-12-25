@@ -266,8 +266,8 @@ def monitor(db, args, store, owner):
                     owner.flush()
                     ready = True
                 # 目录通知覆盖新分库和 WAL 重建。超时仅核对文件状态。
-                if not stopped and queue.control(None, 1, 5):
-                    time.sleep(0.8)
+                if not stopped and queue.control(None, 1, 1):
+                    time.sleep(0.12)
         except (ValueError, OSError, sqlite3.Error) as exc:
             if not ready:
                 raise
