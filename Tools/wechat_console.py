@@ -16,6 +16,7 @@ import time
 
 import wechat_events as events
 import wechat_expressions as expressions
+import wechat_native
 import wechat_cards as cards
 import wechat_history as history
 import wechat_image as images
@@ -80,6 +81,7 @@ class Console:
         self.visible = set()
         self.avatar_slots = threading.BoundedSemaphore(4)
         self.refresh_at = 0
+        self.native_read = False
         self.warning = ""
         with connect(self.store) as s:
             self.account = s.execute("SELECT account FROM monitor").fetchone()[0]
@@ -440,6 +442,32 @@ class Console:
                                    (row["id"],session,row["sender"],rule["answer"],"待审核",row["time"],
                                     row["shard"]+"#"+str(row["local_id"])))
 
+    def sync_read(self, session, count, cleared):
+        # Only use the real contact name from the active account, never a web label.
+        name = self.names.get(session)
+        if not name or sum(self.names.get(uid) == name for uid in tuple(self.visible)) != 1:
+            return "微信会话重名或名称不可用"
+        def current():
+            unread = {}
+            self.previews({session}, unread)
+            return unread.get(session)
+        before = current()
+        if before and not before[0]:
+            return ""
+        if before != (count, cleared):
+            return "微信未读数已变化，请重新打开会话"
+        error = wechat_native.select_unread(name, count)
+        # A click may be accepted by accessibility but ignored by WeChat.
+        for delay in (0, .12, .25, .45):
+            if delay and error:
+                break
+            if delay:
+                time.sleep(delay)
+            after = current()
+            if after and (not after[0] or after[1] != cleared):
+                return ""
+        return error or "微信尚未确认已读"
+
     def handle(self, action, request):
         if action == "avatar":
             uid=clean(request,"id",256,True)
@@ -521,6 +549,8 @@ class Console:
                 db.execute("INSERT INTO reports VALUES(NULL,?,?,?)",(session,clean(request,"content",16000,True),now))
             else:
                 raise ValueError("未知操作")
+        if action == "read" and self.native_read and count and request.get("sync") is True:
+            return {"ok": True, "warning": self.sync_read(session, count, cleared)}
         return {"ok":True}
 
 
@@ -641,6 +671,7 @@ def start_installed(args):
     if not prefs.get("Console") or root.resolve() != Path(prefs["Database"]):
         return
     server = serve(args)
+    server.console.native_read = True
     def rules():
         while True:
             try:

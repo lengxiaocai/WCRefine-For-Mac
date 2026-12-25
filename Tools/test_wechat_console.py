@@ -147,6 +147,33 @@ class ConsoleTests(unittest.TestCase):
             db.execute("UPDATE SessionTable SET unread_count=1,last_clear_unread_timestamp=101 WHERE username=?", (ROOM,))
         self.assertEqual(sessions()[ROOM]["unread"],1)
 
+    def test_native_read_requires_click_unique_name_and_current_snapshot(self):
+        path = self.args.wechat_account / "session/session.db"
+        path.parent.mkdir()
+        with console.connect(path, True) as db:
+            db.execute("CREATE TABLE SessionTable(username,unread_count,last_clear_unread_timestamp)")
+            db.execute("INSERT INTO SessionTable VALUES(?,2,100)", (ROOM,))
+        self.model.native_read = True
+        def select(name, count):
+            self.assertEqual((name, count), ("产品交流小组", 2))
+            with console.connect(path, True) as db:
+                db.execute("UPDATE SessionTable SET unread_count=0,last_clear_unread_timestamp=101")
+            return ""
+        with mock.patch.object(console.wechat_native, "select_unread", side_effect=select) as click:
+            snapshot = next(s for s in self.model.overview()["sessions"] if s["id"] == ROOM)
+            read = dict(session=ROOM, seq=snapshot["seq"], nativeUnread=2, cleared=100)
+            self.model.handle("messages", dict(session=ROOM))
+            self.model.handle("read", read)
+            self.assertTrue(self.model.handle("read",dict(read,sync=True,nativeUnread=1))["warning"])
+            self.model.names[PEER] = self.model.names[ROOM]
+            self.assertTrue(self.model.handle("read",dict(read,sync=True))["warning"])
+            self.model.names[PEER] = "小叶"
+            click.assert_not_called()
+            self.assertFalse(self.model.handle("read",dict(read,sync=True))["warning"])
+            self.assertFalse(self.model.handle("read",dict(read,sync=True))["warning"])
+            click.assert_called_once()
+            self.assertFalse(any(s["nativeUnread"] for s in self.model.overview()["sessions"]))
+
     def test_filtered_rules_and_history(self):
         self.model.handle("prefs",dict(session=ROOM,enabled=True,keyword="导出",answer="请从报表页导出"))
         self.insert(ROOM,1,"导出")

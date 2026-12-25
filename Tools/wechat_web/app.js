@@ -361,13 +361,14 @@ async function preview(button) {
 async function markRead(snapshot) {
   const { id: session, seq, nativeUnread, cleared } = snapshot;
   const current = find(session);
-  if (current && current.cleared === cleared) {
+  if (current && !current.muted && current.cleared === cleared) {
     current.unread = Math.max(0, current.nativeUnread - nativeUnread);
     drawNav();
     people();
   }
   try {
-    await api("read", { session, seq, nativeUnread, cleared });
+    const result = await api("read", { session, seq, nativeUnread, cleared, sync: true });
+    if (result.warning && session === sid) toast("会话簿已读，" + result.warning);
   } catch (e) {
     toast("未能保存已读位置");
     await reload();
@@ -432,7 +433,7 @@ async function loadChat(keep = false, readOnOpen = false) {
       focusRef = "";
     } else box.scrollTop = keep && (!bottom || limit > 80) ? box.scrollHeight - prev : box.scrollHeight;
     marked = requestedSeq;
-    if (readOnOpen && snapshot?.unread && messages.length) markRead(snapshot);
+    if (readOnOpen && snapshot?.nativeUnread && messages.length) markRead(snapshot);
   } catch (e) {
     box.textContent = e.message;
   }
