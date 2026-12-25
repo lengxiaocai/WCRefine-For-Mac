@@ -203,7 +203,11 @@ async function api(action, params = {}) {
         !r.headers.get("Content-Type")?.startsWith("application/json"))) &&
     r.ok
   )
-    return { blob: await r.blob(), thumbnail: r.headers.get("X-Thumbnail") === "1" };
+    return {
+      blob: await r.blob(),
+      thumbnail: r.headers.get("X-Thumbnail") === "1",
+      preview: r.headers.get("X-Preview") || "",
+    };
   const result = await r.json();
   if (r.status === 403) {
     launchKey = null;
@@ -314,14 +318,16 @@ async function preview(button) {
   retry.onclick = () => preview(button);
   // A download can finish while the viewer is open. Only replace this preview,
   // and never let a stale request reopen a closed dialog or change another photo.
-  for (const delay of [0, 1200, 2500, 5000]) {
+  let quality = 0;
+  for (const delay of [0, 800, 1600, 3200, 5000, 8000, 12000]) {
     if (delay) await sleepUntilRetry(delay);
     if (!active()) return;
     let url;
     try {
       const result = await api("image", { session, ref, thumbnail: false });
       if (!active()) return;
-      if (result.thumbnail && previewUrl) continue;
+      const nextQuality = result.thumbnail ? (result.preview.startsWith("bubble") ? 2 : 1) : 3;
+      if (nextQuality <= quality) continue;
       url = URL.createObjectURL(result.blob);
       const full = new Image();
       full.src = url;
@@ -334,19 +340,22 @@ async function preview(button) {
       if (current) current.replaceWith(full);
       else viewer.prepend(full);
       if (previewUrl) URL.revokeObjectURL(previewUrl);
+      quality = nextQuality;
       previewUrl = url;
       url = null;
       label.textContent =
-        (result.thumbnail ? "仅有缩略图 · 已放大" : "本地大图") +
+        (quality === 3 ? "本地大图" : quality === 2 ? "缓存预览图" : "仅有缩略图") +
         " · " +
         full.naturalWidth +
         " × " +
         full.naturalHeight +
         " · 点图缩放，点击空白关闭";
       if (!result.thumbnail) return;
-      label.append(retry);
+      label.append(result.preview.endsWith("-unsupported") ? " · 大图格式暂无法解码" : " · 大图尚未同步到本机", retry);
+      if (result.preview.endsWith("-unsupported")) return;
     } catch (e) {
-      if (!active() || previewUrl) return;
+      if (!active()) return;
+      if (previewUrl) continue;
       const thumb = button.querySelector("img");
       if (!viewer.querySelector("img") && thumb) {
         viewer.style.setProperty("--aspect", thumb.naturalWidth / thumb.naturalHeight);

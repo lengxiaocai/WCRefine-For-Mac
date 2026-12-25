@@ -605,12 +605,13 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def reply(self, status, content, mime="application/json", thumbnail=False):
+    def reply(self, status, content, mime="application/json", thumbnail=False, preview=""):
         data = content if isinstance(content,bytes) else json.dumps(content,ensure_ascii=False).encode()
         self.send_response(status)
         self.send_header("Content-Type",mime+"; charset=utf-8" if mime in ("text/html","text/css","text/javascript","application/json") else mime)
         if thumbnail:
             self.send_header("X-Thumbnail","1")
+            self.send_header("X-Preview", preview or "thumbnail")
         self.send_header("Content-Length",str(len(data)))
         self.send_header("Cache-Control","no-store")
         self.send_header("X-Content-Type-Options","nosniff")
@@ -692,7 +693,10 @@ class Handler(BaseHTTPRequestHandler):
             if "image_bytes" not in result:
                 return self.reply(404,result)
             mime = {"jpg":"jpeg","tif":"tiff"}.get(result["image_format"],result["image_format"])
-            return self.reply(200,result["image_bytes"],"image/"+mime,result["thumbnail"])
+            preview = "bubble" if result.get("bubble") else "thumbnail"
+            if result.get("unsupported"):
+                preview += "-unsupported"
+            return self.reply(200,result["image_bytes"],"image/"+mime,result["thumbnail"],preview)
         self.reply(200,result)
 
 

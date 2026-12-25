@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import wechat_image as wi
@@ -91,6 +92,54 @@ class ImageTests(unittest.TestCase):
         self.assertEqual(fmt, "png")
         self.assertEqual(payload, self.image_bytes)
         self.assertEqual(wi.extract_md5_from_packed_info(self.packed), self.md5)
+
+    def test_wxgf_full_image_and_thumbnail_use_separate_paths(self):
+        resolver = wi.ImageResolver(self.db_storage, "wxid_target", self.tmp / "out")
+        thumb = self.dat_path.with_name(self.md5 + "_t.dat")
+        thumb.write_bytes(self.dat_path.read_bytes())
+        vps = b"\x00\x00\x00\x01\x40\x01"
+        stream = vps + b"main" * 40
+        payload = b"wxgf" + b"x"*32 + vps + b"aux" + stream
+        self.dat_path.write_bytes(make_v2_dat(payload, self.aes_key, self.xor_key))
+        jpeg = b"\xff\xd8\xffjpeg\xff\xd9"
+        with mock.patch.object(wi.os, "access", return_value=True), mock.patch.object(
+                wi.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, jpeg)) as run:
+            def read(thumb=False):
+                return resolver.resolve(content_text=self.md5, in_memory=True, thumbnail=thumb, session_only=True)
+            self.assertTrue(read(True)["thumbnail"])
+            run.assert_not_called()
+            full = read()
+            self.assertEqual((full["image_bytes"],full["thumbnail"]), (jpeg,False))
+            self.assertEqual(run.call_args.kwargs["input"],stream)
+            self.assertFalse((self.tmp / "out").exists())
+            run.side_effect = subprocess.TimeoutExpired("ffmpeg", 6)
+            fallback = read()
+            self.assertTrue(fallback["thumbnail"] and fallback["unsupported"])
+            self.assertEqual(fallback["image_bytes"],self.image_bytes)
+
+    def test_cached_bubble_never_crosses_session_or_outranks_full_image(self):
+        resolver = wi.ImageResolver(self.db_storage, "wxid_target", self.tmp / "out")
+        thumb = self.dat_path.with_name(self.md5 + "_t.dat")
+        self.dat_path.rename(thumb)
+        folder = self.account / "cache/2026-12/Message"
+        own = folder / hashlib.md5(b"wxid_target").hexdigest() / "Bubble"
+        other = folder / hashlib.md5(b"other").hexdigest() / "Bubble"
+        for entry in (own, other):
+            entry.mkdir(parents=True)
+        foreign = other / (self.md5 + "_b.dat")
+        foreign.write_bytes(thumb.read_bytes())
+        bubble = own / foreign.name
+        def read():
+            return resolver.resolve(content_text=self.md5, in_memory=True, session_only=True)
+        self.assertFalse(read()["bubble"])
+        bubble.symlink_to(foreign)
+        self.assertFalse(read()["bubble"])
+        bubble.unlink()
+        bubble.write_bytes(thumb.read_bytes())
+        self.assertTrue(read()["bubble"])
+        self.assertTrue(read()["thumbnail"])
+        self.dat_path.write_bytes(thumb.read_bytes())
+        self.assertFalse(read()["thumbnail"])
 
     def test_resolver_outputs_readable_image_path(self):
         out_dir = self.tmp / "decoded-images"

@@ -105,6 +105,10 @@ class WorkspaceTests(unittest.TestCase):
             self.assertGreater(page.locator("#viewer img").bounding_box()["width"], 400)
             gate.set()
             path = next(env.root.rglob("*_t.dat"))
+            bubble = env.args.wechat_account.parent / "cache/2026-12/Message" / path.parents[2].name / "Bubble"
+            bubble.mkdir(parents=True)
+            (bubble / path.name.replace("_t.dat","_b.dat")).write_bytes(path.read_bytes())
+            page.locator('#viewer span').filter(has_text="缓存预览图").wait_for()
             path.with_name(path.name.replace("_t.dat","_h.dat")).write_bytes(bytes(b ^ 0x5A for b in png))
             page.locator('#viewer span').filter(has_text="本地大图").wait_for()
             page.keyboard.press("Escape")

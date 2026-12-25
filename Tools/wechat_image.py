@@ -24,6 +24,7 @@ import hashlib
 import os
 import re
 import struct
+import subprocess
 import tempfile
 from pathlib import Path
 
@@ -428,6 +429,35 @@ def find_image_dat_files(account_path, username, md5, *, session_only=False):
     return found
 
 
+def _wxgf_preview(payload):
+    """Decode the main HEVC still locally, with no temporary plaintext files."""
+    if not payload.startswith(b"wxgf") or len(payload) > 32 * 1024 * 1024:
+        return None
+    # A WXGF may contain a separate tiny auxiliary picture. Start at the
+    # largest Annex B stream, never feed the container header to the decoder.
+    starts = [m.start() for m in re.finditer(b"\x00\x00\x00\x01\x40\x01", payload)]
+    if not starts:
+        return None
+    start, end = max(zip(starts, starts[1:] + [len(payload)]), key=lambda pair: pair[1] - pair[0])
+    # launchd does not inherit the user's Homebrew PATH.
+    binary = next((p for p in ("/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg")
+                   if os.access(p, os.X_OK)), None)
+    if not binary:
+        return None
+    try:
+        result = subprocess.run(
+            [binary, "-nostdin", "-loglevel", "error", "-threads", "1", "-max_pixels", "40000000",
+             "-protocol_whitelist", "pipe", "-f", "hevc", "-i", "pipe:0", "-frames:v", "1",
+             "-threads", "1", "-f", "image2pipe", "-c:v", "mjpeg", "-q:v", "2", "pipe:1"],
+            input=payload[start:end], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            timeout=6, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode == 0 and result.stdout.startswith(b"\xff\xd8\xff") and result.stdout.endswith(b"\xff\xd9"):
+        return result.stdout
+    return None
+
+
 class ImageResolver:
     """把一条图片消息解析为物理 .dat 路径并解密为标准图片文件。"""
 
@@ -500,6 +530,14 @@ class ImageResolver:
             directory = self.account_root.resolve() / "msg" / "attach" / hashlib.md5(
                 self.target_username.encode("utf-8")).hexdigest()
             dat_paths = [p for p in dat_paths if directory in Path(p).resolve().parents]
+            if in_memory:
+                # A cached bubble is larger than the tiny thumbnail, but is not an original.
+                root = self.account_root.resolve()
+                for bubble in (root / "cache").glob("*/Message/" + directory.name + "/Bubble/" + md5 + "_b.dat"):
+                    if (not bubble.is_symlink() and bubble.is_file() and bubble.resolve() == bubble
+                            and re.fullmatch(r"\d{4}-\d{2}", bubble.parents[3].name)):
+                        dat_paths.append(str(bubble))
+                dat_paths.sort(key=lambda name: name.endswith("_t.dat"))
         if thumbnail:
             dat_paths.sort(key=lambda name: not name.endswith("_t.dat"))
         base = {
@@ -530,13 +568,18 @@ class ImageResolver:
                 continue
             if fmt == "wxgf":
                 saw_wxgf = True
-                continue
+                jpeg = _wxgf_preview(payload) if in_memory else None
+                if not jpeg:
+                    continue
+                payload, fmt = jpeg, "jpg"
             if fmt not in _STANDARD_FORMATS:
                 last_error = "解密结果不是可识别的图片格式：%s" % fmt
                 continue
             if in_memory:
                 return {"image_bytes": payload, "image_format": fmt,
-                        "thumbnail": dat_path.endswith("_t.dat")}
+                        "thumbnail": dat_path.endswith(("_t.dat", "_b.dat")),
+                        "bubble": dat_path.endswith("_b.dat"),
+                        "unsupported": saw_wxgf and dat_path.endswith(("_t.dat", "_b.dat"))}
             try:
                 output_path = self._write_output(md5, fmt, payload)
             except OSError as exc:
