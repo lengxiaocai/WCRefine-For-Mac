@@ -13,11 +13,11 @@ import struct
 UNAVAILABLE = {
     "openchat": "当前微信未提供按微信 ID 打开会话的接口",
     "deletechat": "微信删除接口不可用，未删除任何记录",
-    "loadimage": "当前微信未提供主动下载图片的接口",
+    "loadimage": "微信未连接或当前版本不支持下载原图",
     "read": "微信客户端的未读数未更改",
     "send": "微信发送接口不可用，请复制回复",
 }
-ACTIONS = {"read": 1, "send": 2, "deletechat": 4}
+ACTIONS = {"read": 1, "send": 2, "deletechat": 4, "loadimage": 8}
 CONTAINER = Path.home() / "Library/Containers/com.tencent.xinWeChat/Data"
 
 
@@ -107,18 +107,31 @@ class Bridge:
                 continue
         return matches[0] if len(matches) == 1 else (None, [])
 
-    def submit(self, action, session, text=""):
+    def submit(self, action, session, text="", *, created=None, local_id=None):
         if action not in ACTIONS or not supported(session, self.account):
             return {"error": "当前会话不支持此操作"}
+        command = dict(action=action, account=self.account, session=session)
+        if action == "loadimage":
+            if not all(type(v) is int and 0 < v < 2**32 for v in (created, local_id)):
+                return {"error": "图片消息索引不可用"}
+            command.update(created=created, localID=local_id)
+        else:
+            command["text"] = text
         endpoint, actions = self.probe()
         if action not in actions:
             return {"error": UNAVAILABLE[action]}
         try:
-            result = exchange(endpoint, dict(action=action, account=self.account, session=session, text=text))
+            result = exchange(endpoint, command)
         except UnknownResult:
             return {"error": "微信响应超时，结果未知，请先核对微信，避免重复操作", "unknown": True}
         except OSError:
             return {"error": UNAVAILABLE[action]}
+        if action == "loadimage":
+            if result == 32:
+                return {"cached": True}
+            if result in (8, 16):
+                return {"submitted": True, "original": result == 8}
+            return {"error": "微信未能定位这张图片或提交下载"}
         if result != ACTIONS[action]:
             return {"error": "微信未接受操作，请检查登录账号和插件版本"}
         return {"submitted": True}

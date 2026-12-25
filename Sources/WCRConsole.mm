@@ -35,14 +35,22 @@ NSString *OpenAccount() {
     return owner;
 }
 
-enum : uint8_t { Read = 1, Send = 2, Delete = 4 };
+enum : uint8_t { Read = 1, Send = 2, Delete = 4, Pending = 255 };
 
-uint8_t Perform(NSDictionary *request, NSString *owner) {
+bool PositiveID(NSNumber *value) {
+    return [value isKindOfClass:NSNumber.class] &&
+        CFGetTypeID((__bridge CFTypeRef)value) == CFNumberGetTypeID() &&
+        !CFNumberIsFloatType((__bridge CFNumberRef)value) &&
+        value.longLongValue > 0 && value.unsignedLongLongValue <= UINT32_MAX;
+}
+
+uint8_t Perform(NSDictionary *request, NSString *owner, NSDate *deadline, void (^finish)(uint8_t)) {
     if (!owner.length || ![owner isEqual:request[@"account"]]) return 0;
     NSString *action = request[@"action"], *session = request[@"session"];
     if ([action isEqual:@"status"]) {
         return (WCRConsoleSessionsReady() ? Read | Delete : 0) |
-               (WCRRecallNotifyPrepare(nil) ? Send : 0);
+               (WCRRecallNotifyPrepare(nil) ? Send : 0) |
+               (WCRConsoleImagesReady() ? WCRImageOriginal : 0);
     }
     if (![session isKindOfClass:NSString.class] || [session isEqual:owner] ||
         [session isEqual:@"filehelper"] ||
@@ -50,6 +58,13 @@ uint8_t Perform(NSDictionary *request, NSString *owner) {
             evaluateWithObject:session]) return 0;
     if ([action isEqual:@"read"]) return WCRConsoleMarkRead(session) ? Read : 0;
     if ([action isEqual:@"deletechat"]) return WCRConsoleDeleteChat(session) ? Delete : 0;
+    if ([action isEqual:@"loadimage"]) {
+        NSNumber *created = request[@"created"], *localID = request[@"localID"];
+        if (!PositiveID(created) || !PositiveID(localID)) return 0;
+        return WCRConsoleLoadImage(session, created.unsignedIntValue, localID.unsignedIntValue, ^{
+            return deadline.timeIntervalSinceNow > 0 && [owner isEqual:OpenAccount()];
+        }, finish) ? Pending : 0;
+    }
     if ([action isEqual:@"send"]) {
         NSString *body = request[@"text"];
         if (![body isKindOfClass:NSString.class] ||
@@ -91,15 +106,26 @@ void Serve(int fd, NSData *key) {
     NSDictionary *request = [NSJSONSerialization JSONObjectWithData:
         [data subdataWithRange:NSMakeRange(33, length)] options:0 error:nil];
     if (![request isKindOfClass:NSDictionary.class]) return;
-    __block uint8_t result = 0;
+    __block uint8_t result = 0, imageResult = 0;
+    dispatch_semaphore_t ready = dispatch_semaphore_create(0);
     NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:2];
     dispatch_sync(dispatch_get_main_queue(), ^{
         @try {
             try {
-                if (deadline.timeIntervalSinceNow > 0) result = Perform(request, OpenAccount());
+                if (deadline.timeIntervalSinceNow > 0) {
+                    result = Perform(request, OpenAccount(), deadline, ^(uint8_t code) {
+                        imageResult = code;
+                        dispatch_semaphore_signal(ready);
+                    });
+                }
             } catch (...) { result = 0; }
         } @catch (NSException *) { result = 0; }
     });
+    // Only the socket worker waits. The lookup callback needs the main queue.
+    if (result == Pending) {
+        if (dispatch_semaphore_wait(ready, dispatch_time(DISPATCH_TIME_NOW, 2500 * NSEC_PER_MSEC))) return;
+        result = imageResult;
+    }
     send(fd, &result, 1, 0);
 }
 

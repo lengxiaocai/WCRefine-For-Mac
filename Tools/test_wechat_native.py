@@ -47,7 +47,14 @@ class BridgeTests(unittest.TestCase):
                 try:
                     self.assertEqual(child.stdout.readline(), b"ready\n")
                     endpoint, actions = bridge.probe()
-                    self.assertEqual(actions, ["read", "send", "deletechat"])
+                    self.assertEqual(actions, ["read", "send", "deletechat", "loadimage"])
+                    for i, expected in enumerate(({"submitted": True, "original": True},
+                                                  {"submitted": True, "original": False}, {"cached": True}), 1):
+                        self.assertEqual(bridge.submit("loadimage", "123@chatroom",
+                                                       created=1700000000, local_id=i), expected)
+                    for invalid in (0, -1, True, "1", 1.5, 2**32+1, None):
+                        self.assertEqual(native.exchange(endpoint, dict(action="loadimage", account="wxid_self",
+                            session="123@chatroom", created=1700000000, localID=invalid)), 0)
                     with self.assertRaises(ConnectionError):
                         native.exchange((endpoint[0], os.urandom(32)), {"action":"send"})
                     self.assertTrue(bridge.submit("read", "123@chatroom")["submitted"])

@@ -4,6 +4,16 @@
 
 const WCRPatchProfile *WCRCurrentProcessProfile(NSError **) { return nullptr; }
 bool WCRConsoleSessionsReady() { return true; }
+bool WCRConsoleImagesReady() { return true; }
+bool WCRConsoleLoadImage(NSString *session, uint32_t created, uint32_t localID,
+                         bool (^current)(void), void (^finish)(uint8_t)) {
+    if (![session isEqual:@"123@chatroom"] || created != 1700000000 || localID > 3) return false;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        assert(current());
+        finish(localID == 1 ? WCRImageOriginal : localID == 2 ? WCRImageStandard : WCRImageCached);
+    });
+    return true;
+}
 BOOL WCRRecallNotifyPrepare(NSError **) { return YES; }
 bool WCRConsoleMarkRead(NSString *session) { return [session isEqual:@"123@chatroom"]; }
 bool WCRConsoleDeleteChat(NSString *session) { return [session isEqual:@"wxid_peer"]; }
