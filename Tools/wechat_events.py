@@ -256,6 +256,12 @@ def monitor(db, args, store, owner):
             with notifications(paths) as queue:
                 scan(store, db, args.keys_file, args.self_wxid, seen)
                 if not ready:
+                    # The optional console must never stop collection on a port/config error.
+                    try:
+                        import wechat_console
+                        wechat_console.start_installed(args)
+                    except (OSError, ValueError, sqlite3.Error, KeyError, ImportError):
+                        print("本机管理台未能启动，消息监听继续运行", file=sys.stderr)
                     owner.write(str(os.getpid()))
                     owner.flush()
                     ready = True

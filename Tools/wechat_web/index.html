@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>会话簿 · 微信会话管理</title>
+    <link rel="icon" href="/logo.svg" />
+    <link rel="stylesheet" href="/app.css" />
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <aside>
+      <div class="brand"><img width="36" height="36" src="/logo.svg" alt="" />会话簿</div>
+      <div class="sub">微信工作台</div>
+      <nav aria-label="工作区"></nav>
+      <footer>
+        <div id="status" role="status">正在连接</div>
+        <button id="refresh">刷新会话</button>
+      </footer>
+    </aside>
+    <main>
+      <section id="list">
+        <div class="head">
+          <h1>会话管理 <small id="count"></small></h1>
+          <input type="search" id="filter" placeholder="搜索会话、备注或微信 ID" aria-label="查找会话" />
+          <div class="tabs" id="types"></div>
+        </div>
+        <div id="people" class="scroll"></div>
+      </section>
+      <section id="chat"><div id="intro" class="empty">正在读取本机会话…</div></section>
+      <section id="work" hidden></section>
+    </main>
+    <dialog id="modal"><form id="editor"></form></dialog>
+    <div id="toast" role="status" hidden></div>
+  </body>
+</html>

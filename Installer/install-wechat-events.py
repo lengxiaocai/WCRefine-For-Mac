@@ -49,7 +49,11 @@ def main():
                     str(ROOT / "Installer/WeChatEventsLogin.m"), "-o", str(binary)], check=True)
     subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", str(APP)], check=True)
     subprocess.run(["/usr/bin/codesign", "--verify", "--strict", str(APP)], check=True)
-    write(config, dict(Database=str(db), Script=str(script), Keys=str(keys)))
+    launcher = HOME / "Applications/会话簿.app"
+    if not launcher.exists():
+        subprocess.run(["/usr/bin/osacompile", "-o", str(launcher),
+                        str(ROOT / "Installer/OpenWeChatConsole.applescript")], check=True)
+    write(config, dict(Console=True, Database=str(db), Script=str(script), Keys=str(keys)))
     write(AGENT, dict(Label=LABEL, ProgramArguments=["/usr/bin/open", "-g", "-W", str(APP)],
                       RunAtLoad=True, KeepAlive=True, ThrottleInterval=30,
                       LimitLoadToSessionType="Aqua", AssociatedBundleIdentifiers=[LABEL]))

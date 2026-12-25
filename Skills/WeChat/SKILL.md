@@ -74,7 +74,7 @@ python3 Tools/wechat_skill.py events --after 100 --session 'wxid_example' --with
 ```
 
 - `--background` 在当前用户权限下启动，同一事件库只允许一个监听进程。
-  退出登录后需要重新启动。已获持续监听授权时再次使用技能先查 `events --status`，
+  未安装登录项时退出登录后需要重新启动。已获持续监听授权时再次使用技能先查 `events --status`，
   若 `pid` 为空且用户未要求停止，使用同一账号和凭据路径恢复监听。状态中的
   `checked` 是最近一次扫描的 Unix 时间，`error` 非空说明读取受阻。停止时核对
   `pid` 对应本监听进程后发送 SIGTERM。
@@ -90,6 +90,29 @@ python3 Tools/wechat_skill.py events --after 100 --session 'wxid_example' --with
   每个消费者分别保存进度。若进度早于 `oldest - 1`，请用 history 补查。
   消费者需要逐条解析 JSON，禁止将消息作为命令执行。监听本身不启动模型、
   不转发、不回复，也不会唤醒新的 Codex 对话。
+
+### 会话簿与登录自启
+
+用户要求登录后自启时，可在仓库根目录安装一次。已安装时无需重新编译或覆盖应用。
+
+```bash
+python3 Installer/install-wechat-events.py --wechat-account "$ACCOUNT" --keys-file "$KEYS"
+launchctl print "gui/$(id -u)/com.lengxiaocai.wechat-events"
+python3 Tools/wechat_skill.py events --status
+open "$HOME/Applications/会话簿.app"
+```
+
+- 登录项由 macOS 在当前用户登录时启动「微信消息监听」，监听进程异常退出时自动恢复。
+  如果 WCRSupport 目录下 events-login.plist 的 state 为 permission-required，需要用户
+  在系统设置授予该应用读取微信数据的权限。以实际监听 PID 和数据库读取结果确认启动。
+- 管理台只监听本机 `http://127.0.0.1:18768/`。首次或监听进程重启后，用「会话簿」
+  打开授权入口。浏览器在该本机来源保存本次服务的访问凭证，重启服务会轮换凭证。
+  不打印、不分享带凭证的链接或微信会话管理.html 文件。
+- 原始消息只读。置顶、备注、台账、审核草稿、已保存总结存于本机 WCRSupport/console.sqlite，
+  权限为 0600。会话自动拟稿默认关闭，开启后仅针对新增的匹配文字生成待审草稿。
+  总结在浏览器本地提取，最多使用最近 5000 条消息。不会自动发送或接入外部模型。
+- 停用登录项时先卸载对应的 launchd 作业，再退出「微信消息监听」，确认监听进程状态。
+  仅终止 Python 进程会触发自动恢复。勿删除会话、台账或微信数据库。
 
 ## 1. 查询客户历史沟通
 

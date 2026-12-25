@@ -1,0 +1,108 @@
+"""Synthetic console tests, without real contacts or external services."""
+import json
+from pathlib import Path
+import re
+import sqlite3
+import tempfile
+from types import SimpleNamespace
+import unittest
+import urllib.request
+import urllib.error
+
+import wechat_events as events
+import wechat_console as console
+
+ROOM, PEER, SELF = "123@chatroom", "wxid_peer", "wxid_self"
+
+
+class ConsoleTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        db = self.root/"wxid_self_abcd/db_storage"
+        (db/"message").mkdir(parents=True)
+        (db/"contact").mkdir()
+        self.args = SimpleNamespace(store=self.root/"events.sqlite",wechat_account=db,
+                                    keys_file=self.root/"keys.json")
+        self.args.keys_file.write_text("{}")
+        with console.connect(db/"contact/contact.db",True) as contacts:
+            contacts.execute("CREATE TABLE contact(username,remark,nick_name,alias)")
+            contacts.executemany("INSERT INTO contact VALUES(?,?,NULL,NULL)",
+                                 [(ROOM,"产品交流小组"),(PEER,"小叶"),(SELF,"我")])
+        self.con = sqlite3.connect(db/"message/message_0.db",isolation_level=None)
+        self.addCleanup(self.con.close)
+        self.con.execute("CREATE TABLE Name2Id(user_name TEXT)")
+        self.con.executemany("INSERT INTO Name2Id VALUES(?)",[(SELF,),(PEER,),(ROOM,)])
+        for session in (PEER,ROOM):
+            self.con.execute("CREATE TABLE %s(local_id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                             "real_sender_id INTEGER,create_time INTEGER,local_type INTEGER,"
+                             "message_content TEXT, WCDB_CT_message_content INTEGER)" % events.table_for(session))
+        self.insert(PEER,2,"可以导出吗？")
+        self.insert(ROOM,2,"请问可以按月导出报表吗？")
+        self.insert(ROOM,1,"可以，选择报表后点导出。")
+        self.insert(ROOM,2,"好的，希望下周能一起看看打印功能。")
+        with console.connect(self.args.store,True) as store:
+            events.initialize(store)
+        self.scan()
+        self.server=console.serve(self.args,0)
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.model=self.server.console
+        self.url="http://"+self.server.host
+        self.token=re.search(r"#([\w-]+)",(self.root/"微信会话管理.html").read_text())[1]
+
+    def insert(self,session,sender,text):
+        self.con.execute("INSERT INTO %s VALUES(NULL,?,unixepoch(),1,?,NULL)" %
+                         events.table_for(session),(sender,text))
+
+    def scan(self):
+        with console.connect(self.args.store,True) as db:
+            events.scan(db,self.args.wechat_account,self.args.keys_file,None,{})
+
+    def test_same_origin_and_token(self):
+        for origin,key,status in [(self.url,self.token,200),(self.url,"no",403),
+                                  ("https://example.org",self.token,403)]:
+            req=urllib.request.Request(self.url+"/api/overview",data=b"{}",
+                                       headers={"Origin":origin,"Authorization":"Bearer "+key})
+            try:
+                with urllib.request.urlopen(req) as res:
+                    self.assertEqual(res.status,status)
+                    self.assertEqual(len(json.load(res)["sessions"]),2)
+            except urllib.error.HTTPError as exc:
+                self.assertEqual(exc.code,status)
+                exc.close()
+
+    def test_filtered_rules_and_history(self):
+        self.model.handle("prefs",dict(session=ROOM,enabled=True,keyword="导出",answer="请从报表页导出"))
+        self.insert(ROOM,1,"导出")
+        self.insert(ROOM,2,"打印")
+        self.insert(PEER,2,"导出")
+        self.insert(ROOM,2,"还有导出吗？")
+        self.scan()
+        self.model.process_rules()
+        self.model.process_rules()
+        drafts=self.model.overview()["drafts"]
+        self.assertEqual(len(drafts),1)
+        self.assertEqual((drafts[0]["session"],drafts[0]["sender"]),(ROOM,PEER))
+        self.model.handle("draft",dict(session=ROOM,id=drafts[0]["id"],answer="确认",status="已处理"))
+        self.assertEqual(self.model.overview()["drafts"][0]["status"],"已处理")
+        self.assertEqual(len(self.model.handle("messages",dict(session=ROOM,query="打印"))["rows"]),2)
+        self.assertEqual(self.model.handle("messages",dict(session=PEER,query="打印"))["rows"],[])
+
+    def test_ledger(self):
+        task=dict(session=ROOM,title="核对报表",category="需求",status="待处理",source="message_0.db#1")
+        self.model.handle("task",task)
+        row=self.model.overview()["tasks"][0]
+        with self.assertRaises(ValueError):
+            self.model.handle("task",dict(row,session=PEER))
+        self.model.handle("task",dict(row,status="已完成"))
+        self.model.handle("report",dict(session=ROOM,content="测试总结"))
+        view=self.model.overview()
+        self.assertEqual(view["tasks"][0]["status"],"已完成")
+        self.assertEqual(view["reports"][0]["content"],"测试总结")
+        self.assertEqual(view["tasks"][0]["source"],task["source"])
+
+
+if __name__=="__main__":
+    unittest.main()
