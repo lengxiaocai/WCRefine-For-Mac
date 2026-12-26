@@ -18,6 +18,8 @@ import wechat_events as events
 import wechat_expressions as expressions
 import wechat_native
 import wechat_ledger as ledger
+import wechat_desk as desk
+import wechat_jobs
 import wechat_cards as cards
 import wechat_history as history
 import wechat_image as images
@@ -84,6 +86,7 @@ class Console:
         self.avatar_slots = threading.BoundedSemaphore(4)
         self.refresh_at = 0
         self.warning = ""
+        self.desk_beat = 0
         with connect(self.store) as s:
             self.account = s.execute("SELECT account FROM monitor").fetchone()[0]
         self.bridge = wechat_native.Bridge(self.root, self.account)
@@ -268,10 +271,11 @@ class Console:
                     for table in ("prefs", "read_marks", "drafts"):
                         db.execute("DELETE FROM " + table + " WHERE session=?", (uid,))
                     if row["include_records"]:
-                        for table in ("tasks", "reports", "clients"):
+                        for table in ("tasks", "reports", "clients","desk_policy","desk_inbox","desk_jobs","desk_outbox"):
                             db.execute("DELETE FROM " + table + " WHERE session=?", (uid,))
-                    else:
-                        db.execute("UPDATE clients SET watching=0 WHERE session=?", (uid,))
+                    elif db.execute("SELECT 1 FROM clients WHERE session=?", (uid,)).fetchone():
+                        # Revoke automation without discarding retained project and contract notes.
+                        ledger.profile(db, uid, dict(watching=False, media=False, question="", answer=""), 0)
                     # Keep the scanner's high-water mark so it cannot replay old messages.
                     with connect(self.store, True) as store:
                         store.execute("DELETE FROM events WHERE session=? AND time<=?", (uid, when))
@@ -317,7 +321,10 @@ class Console:
         with connect(self.data) as db:
             marks = {r["session"]:r for r in db.execute("SELECT * FROM read_marks")}
             prefs = {r["session"]:dict(r) for r in db.execute("SELECT * FROM prefs")}
-            clients = {r["session"]:dict(r) for r in db.execute("SELECT * FROM clients")}
+            clients = {r["session"]:{**dict(r),**desk.policy(db,r["session"])} for r in db.execute("SELECT * FROM clients")}
+            state["deskAlerts"]=db.execute("""SELECT count(*) FROM desk_inbox i LEFT JOIN tasks t ON i.task=t.id
+                 WHERE i.state='待复核' OR (i.state='需人工' AND t.status='待确认')""").fetchone()[0]
+            state["deskBeat"]=self.desk_beat
             tasks = [dict(r) for r in db.execute("SELECT * FROM tasks ORDER BY updated DESC,id DESC")]
             drafts = [dict(r) for r in db.execute("SELECT * FROM drafts ORDER BY id DESC")]
             reports = [dict(r) for r in db.execute("SELECT * FROM reports ORDER BY id DESC")]
@@ -529,6 +536,15 @@ class Console:
             rules = db.execute("SELECT * FROM prefs WHERE enabled=1").fetchall()
         for rule in rules:
             session = rule["session"]
+            with connect(self.data) as db:
+                cfg=desk.policy(db,session)
+            if cfg["mode"]!="仅记录" or cfg["hold"]>int(time.time()):
+                with connect(self.store) as store:
+                    high=store.execute("SELECT coalesce(max(id),0) FROM events WHERE session=?",(session,)).fetchone()[0]
+                if high>rule["cursor"]:
+                    with connect(self.data,True) as db:
+                        db.execute("UPDATE prefs SET cursor=? WHERE session=? AND cursor=?",(high,session,rule["cursor"]))
+                continue
             with connect(self.store) as s:
                 rows = [dict(r) for r in s.execute(
                     "SELECT * FROM events WHERE session=? AND id>? AND outgoing=0 AND (local_type & 4294967295)=1 "
@@ -550,7 +566,9 @@ class Console:
     def submit_chat(self, action, request, session):
         if action == "deletechat" and request.get("confirmed") is not True:
             raise ValueError("请核对删除操作")
-        if session not in self.visible or request.get("name") != self.names.get(session, session):
+        # Only the internal outbox can submit before the first browser overview.
+        internal = action=="send" and "faqSeq" in request
+        if not internal and (session not in self.visible or request.get("name") != self.names.get(session, session)):
             return {"error": "会话信息已变化，请刷新后再试"}
         text = ""
         if action == "send":
@@ -578,7 +596,22 @@ class Console:
                 if type(request.get("seq")) is not int or request["seq"] != seq:
                     return {"error": "会话有新消息，请刷新后再操作"}
             start = int(time.time())
+            if action=="send" and "faqSeq" in request:
+                with connect(self.data) as db,connect(self.store) as store:
+                    cfg=desk.policy(db,session)
+                    pending=db.execute("""SELECT 1 FROM desk_outbox o JOIN tasks t ON t.id=o.task
+                        JOIN clients c ON c.session=o.session WHERE o.session=? AND o.seq=?
+                        AND o.state='提交结果未知' AND t.version=1 AND t.status='待确认'
+                        AND t.requested BETWEEN ? AND ? AND c.watching=1""",
+                        (session,request["faqSeq"],start-120,start)).fetchone()
+                    if (cfg["revision"]!=request["policyVersion"] or cfg["mode"]!="智能客服" or cfg["hold"]>start
+                            or not pending or session.endswith("@chatroom") or cfg["warning"]
+                            or text!="[AI] "+cfg["answer"] or store.execute("SELECT max(id) FROM events WHERE session=?",(session,)).fetchone()[0]!=request["faqSeq"]):
+                        return {"error":"会话已变化，自动答复已暂停"}
             result = self.bridge.submit(action, session, text)
+            if action=="send" and "faqSeq" not in request and (result.get("submitted") or result.get("unknown")):
+                with connect(self.data,True) as db:
+                    db.execute("UPDATE desk_policy SET hold=max(hold,?) WHERE session=?",(start+900,session))
             if action == "deletechat" and result.get("submitted"):
                 with connect(self.data, True) as db:
                     db.execute("INSERT OR REPLACE INTO deletion_requests VALUES(?,?,?)",
@@ -605,17 +638,14 @@ class Console:
             return {"ok": True, "warning": wechat_native.UNAVAILABLE["read"]}
 
     def process_clients(self):
-        with connect(self.data) as db:
-            clients = db.execute("SELECT session,cursor FROM clients WHERE watching=1").fetchall()
-        if not clients:
-            return
-        with connect(self.store) as store:
-            latest = dict(store.execute("SELECT session,max(id) FROM events WHERE outgoing=0 GROUP BY session"))
-        for client in clients:
-            if latest.get(client["session"],0) > client["cursor"] and client["session"] not in self.deleted:
-                ledger.incremental(self, client["session"], True, automatic=True)
+        errors=desk.process(self)
+        desk.scheduled(self)
+        self.desk_beat=int(time.time())
+        return errors
 
     def handle(self, action, request):
+        if action in ("desk","takeover","schedule","retrycase","retryjob","ack","evidence"):
+            return desk.control(self,action,request)
         if action == "journal":
             with connect(self.data) as db:
                 return ledger.journal(db, clean(request,"session",256,True),
@@ -664,6 +694,7 @@ class Console:
         if session in self.deleted:
             raise ValueError("该会话已在微信删除")
         if action in ("send", "deletechat"):
+            if "faqSeq" in request:raise ValueError()
             return self.submit_chat(action, request, session)
         if action == "loadimage":
             return self.load_image(session, clean(request,"ref",100,True))
@@ -729,7 +760,9 @@ class Console:
             elif action == "applychange":
                 return {"ok":True,"task":ledger.apply_change(db,session,request)}
             elif action == "client":
-                ledger.profile(db,session,request,current)
+                with connect(self.store) as store:
+                    high=store.execute("SELECT coalesce(max(id),0) FROM events").fetchone()[0]
+                ledger.profile(db,session,request,high)
             elif action == "draft":
                 if not db.execute("UPDATE drafts SET answer=?,status=? WHERE id=? AND session=?",
                                   (clean(request,"answer",1000,True),enum(request.get("status"),DRAFT_STATES),
@@ -765,7 +798,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
-        files = {"/":("index.html","text/html"),"/cards.js":("cards.js","text/javascript"),"/app.js":("app.js","text/javascript"),
+        files = {"/":("index.html","text/html"),"/desk.js":("desk.js","text/javascript"),"/cards.js":("cards.js","text/javascript"),"/app.js":("app.js","text/javascript"),
                  "/ledger.js":("ledger.js","text/javascript"),"/workspace.js":("workspace.js","text/javascript"),"/app.css":("app.css","text/css"),"/logo.svg":("logo.svg","image/svg+xml")}
         if self.headers.get("Host") != self.server.host:
             return self.reply(404,{})
@@ -852,7 +885,7 @@ def serve(args, port=18768):
     console = Console(args)
     # Keep the web UI and API on the same revision until the next worker restart.
     assets = {name: (WEB/name).read_bytes() for name in
-              ("index.html", "ledger.js", "cards.js", "workspace.js", "app.js", "app.css", "logo.svg")}
+              ("index.html", "ledger.js", "desk.js", "cards.js", "workspace.js", "app.js", "app.css", "logo.svg")}
     server = ThreadingHTTPServer(("127.0.0.1",port),Handler)
     server.assets = assets
     server.host = "127.0.0.1:%d" % server.server_port
@@ -885,11 +918,25 @@ def start_installed(args):
         while True:
             try:
                 with events.notifications([args.store]) as queue:
+                    errors=server.console.process_clients()
                     server.console.process_rules()
-                    server.console.process_clients()
-                    server.console.warning = ""
-                    queue.control(None,1,30)
-            except (ValueError, OSError, sqlite3.Error):
+                    server.console.warning = "部分客户处理异常，请查看客服中心" if errors else ""
+                    queue.control(None,1,10)
+            except Exception:
                 server.console.warning = "拟稿或需求提取失败，将自动重试"
                 time.sleep(10)
+    def jobs():
+        recover = True
+        while True:
+            try:
+                if recover:
+                    with connect(server.console.data, True) as db:
+                        db.execute("UPDATE desk_jobs SET state='排队中' WHERE state='运行中' AND kind IN ('附件分析','项目排查')")
+                    recover = False
+                if wechat_jobs.run_one(server.console):
+                    continue
+            except Exception:
+                server.console.warning="后台任务异常，请核对客服中心"
+            time.sleep(10)
+    threading.Thread(target=jobs,daemon=True).start()
     threading.Thread(target=rules,daemon=True).start()

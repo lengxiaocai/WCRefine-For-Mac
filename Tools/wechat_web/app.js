@@ -58,6 +58,7 @@ const esc = (v) =>
     (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c],
   );
 const paths = {
+  desk: "M4 14v-3a8 8 0 0 1 16 0v5a4 4 0 0 1-4 4h-3M4 11h4v6H5a1 1 0 0 1-1-1zm16 0h-4v6h3",
   trash: "M3 6h18M9 6V3h6v3M5 6l1 13a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2l1-13M10 10v7m4-7v7",
   users:
     "M15 20v-2a5 5 0 0 0-5-5H7a5 5 0 0 0-5 5v2M12 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0M16 4a3.5 3.5 0 0 1 0 7m1 3a5 5 0 0 1 5 5v1",
@@ -89,7 +90,7 @@ const icon = (name, size = 18) =>
   '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.7"><path d="' +
   paths[name] +
   '"/></svg>';
-const pages = { chat: "会话管理", ledger: "事项台账", reply: "回复审核", reports: "会话总结" };
+const pages = { chat: "会话管理", ledger: "事项台账", reply: "回复审核", reports: "会话总结",desk:"客服中心" };
 let data,
   sid = "",
   page = "chat",
@@ -563,6 +564,7 @@ async function loadChat(keep = false, readOnOpen = false, incoming = false) {
   }
 }
 function workspace() {
+  if (page==="desk") return openDesk();
   const isLedger = page === "ledger",
     isReport = page === "reports";
   const stages = isLedger
@@ -594,6 +596,7 @@ function workspace() {
   records();
 }
 function records() {
+  if (page==="desk") return refreshDesk();
   const items = page === "ledger" ? ledgerRows(data.tasks) : page === "reply" ? data.drafts : data.reports;
   const body = items.filter(
     (t) =>
@@ -1098,6 +1101,8 @@ async function act(b) {
   const fromPalette = b.closest("#palette");
   if (fromPalette) fromPalette.close();
   switch (b.dataset.do) {
+    case "deskAction": return deskAction(b);
+    case "deskEvidence": return deskEvidence(record());
     case "sendDraft": {
       const draft = data.drafts.find((d) => d.id === +id);
       const s = find(draft?.session);

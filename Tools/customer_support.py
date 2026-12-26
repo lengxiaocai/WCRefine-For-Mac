@@ -73,8 +73,9 @@ def generate(context):
 
 def history(db, scope):
     return [dict(row) for row in db.execute("""
-        SELECT speaker,body,proposed FROM turns
-        WHERE scope=? ORDER BY n ASC""", (scope,))]
+        SELECT speaker,body,proposed FROM (SELECT n,speaker,substr(body,1,1200) body,
+        substr(proposed,1,500) proposed FROM turns WHERE scope=? ORDER BY n DESC LIMIT 24)
+        ORDER BY n ASC""", (scope,))]
 
 
 def analyze(db, scope, cfg, speaker, body, model):
@@ -83,7 +84,7 @@ def analyze(db, scope, cfg, speaker, body, model):
             return "咨询", "命中固定答复", 0, rule["answer"]
     items = [dict(r) for r in db.execute("""SELECT n,kind,summary,ref FROM turns
         WHERE scope=? AND speaker=? AND kind IN ('新需求','新增功能','需求变更','Bug','补充')
-        ORDER BY n DESC""", (scope, speaker))]
+        ORDER BY n DESC LIMIT 24""", (scope, speaker))]
     context = dict(project=cfg["project"], knowledge=cfg["knowledge"][:6000], tone=cfg["tone"],
                    history=history(db, scope), speaker=speaker, message=body, items=items,
                    log_evidence=None)
@@ -154,6 +155,20 @@ def process(db, cfg, event, model=generate, now=None):
     return reply
 
 
+def desk_owns_session(event):
+    path=ROOT/"console.sqlite"
+    if not path.exists():
+        return False
+    import contextlib
+    with contextlib.closing(sqlite3.connect(path.as_uri()+"?mode=ro",uri=True)) as local:
+        if not local.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='desk_policy'").fetchone():
+            return False
+        row=local.execute("""SELECT p.config,p.hold FROM desk_policy p JOIN clients c USING(session)
+             WHERE c.session=? AND c.watching AND EXISTS(SELECT 1 FROM owner WHERE account=?)""",
+             (event.get("session"),event.get("account"))).fetchone()
+        return bool(row and (row[1]>time.time() or json.loads(row[0]).get("mode","仅记录")!="仅记录"))
+
+
 def serve(conn, proof, token, db, cfg):
     conn.settimeout(8)
     conn.sendall(proof.encode()+b"\n")
@@ -161,7 +176,11 @@ def serve(conn, proof, token, db, cfg):
         if not secrets.compare_digest(stream.readline(34), token.encode()+b"\n"):
             return
         event = json.loads(stream.readline(32768))
-        conn.sendall(process(db, cfg, event).encode())
+        if not isinstance(event,dict) or desk_owns_session(event):
+            return
+        reply=process(db,cfg,event)
+        if reply and not desk_owns_session(event):
+            conn.sendall(reply.encode())
 
 
 def main():

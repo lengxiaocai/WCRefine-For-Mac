@@ -16,7 +16,7 @@ class SupportTests(unittest.TestCase):
 
     def model(self, ctx):
         self.events.append(ctx)
-        return dict(kind="需求变更", ref=1, summary="导出", reply="记录了"+ctx["message"])
+        return dict(kind="需求变更", ref=1, summary="导出", reply="记录了"+ctx["message"][:600])
 
     def call(self, n, text, **changes):
         event = dict(account="owner", session=self.cfg["session"], sender="client",
@@ -24,18 +24,20 @@ class SupportTests(unittest.TestCase):
         event.update(changes)
         return service.process(self.db, self.cfg, event, self.model, self.now)
 
-    def test_full_history(self):
-        messages = [str(i) + "x" * 300 for i in range(18)]
+    def test_recent_history(self):
+        messages = [str(i) + "x" * 1250 for i in range(27)]
         for i, body in enumerate(messages):
+            self.now += 125
             self.call(i, body)
         self.call(19, "另一账号", account="second")
         self.cfg["session"] = "other@chatroom"
         self.call(20, "另一会话")
         self.cfg["session"] = "12345@chatroom"
-        self.call(21, "继续")
+        self.call(31, "继续")
         ctx = self.events[-1]
-        self.assertEqual([r["body"] for r in ctx["history"]], messages)
-        self.assertEqual(len(ctx["items"]), len(messages))
+        self.assertEqual([r["body"] for r in ctx["history"]], [s[:1200] for s in messages[-24:]])
+        self.assertEqual(len(ctx["history"][-1]["proposed"]), 500)
+        self.assertEqual(len(ctx["items"]), 24)
 
     def test_context_and_reference_isolation(self):
         self.call(1, "按月")

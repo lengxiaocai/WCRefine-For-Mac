@@ -1,5 +1,6 @@
 """Skill commands and local screenshot OCR using the console's account and ledger."""
 
+import argparse
 import datetime as dt
 import json
 import os
@@ -12,6 +13,8 @@ import wechat_console as console
 import wechat_events as events
 import wechat_ledger as ledger
 import wechat_mac as mac
+import wechat_desk as desk
+import wechat_jobs
 
 
 def model_for(store):
@@ -102,6 +105,27 @@ def projects_for(model, session, text):
 
 def execute(args, model):
     session = args.session
+    if args.command == "desk":
+        if args.operation in ("diagnose", "repair"):
+            if not args.approve_model or not session or not args.id or not args.version:
+                raise ValueError("需明确授权模型并指定会话、编号和版本")
+            if args.operation == "repair" and not args.approve_patch:
+                raise ValueError("需明确授权在独立工作树修改和测试")
+            return wechat_jobs.assisted(
+                model,
+                session,
+                args.id,
+                args.version,
+                args.providers,
+                args.operation == "repair",
+                args.test,
+                args.budget,
+            )
+        return desk.control(
+            model,
+            "desk" if args.operation == "status" else args.operation,
+            dict(vars(args), session=session or ""),
+        )
     if args.command == "ledger" and args.operation in ("agenda", "journal"):
         with console.connect(model.data) as db:
             if args.operation == "journal":
@@ -180,11 +204,13 @@ def execute(args, model):
     if args.command == "client":
         fields = {
             k: getattr(args, k)
-            for k in ("notes", "preference", "project")
+            for k in ("notes", "preference", "project", *desk.DEFAULT)
             if getattr(args, k) is not None
         }
         if args.watch is not None:
             fields["watching"] = args.watch == "on"
+        if args.authorize_faq:
+            fields["authorizeFaq"] = True
         if fields:
             model.handle("client", dict(fields, session=session))
         with console.connect(model.data) as db:
@@ -194,7 +220,7 @@ def execute(args, model):
                 (session,),
             )
             return dict(
-                profile=dict(row) if row else {},
+                profile={**dict(row), **desk.policy(db, session)} if row else {},
                 tasks=[dict(t) for t in tasks],
                 projects=projects_for(model, session, ""),
             )
@@ -244,7 +270,7 @@ def run(args):
             json.dump(result, file, ensure_ascii=False, indent=2)
         result = {"count": len(result)}
     print(json.dumps(result, ensure_ascii=False, indent=2))
-    return 0
+    return int(isinstance(result, dict) and result.get("state") in ("失败", "测试失败"))
 
 
 def register(sub):
@@ -252,13 +278,51 @@ def register(sub):
         p = sub.add_parser(name, help=help)
         p.set_defaults(handler=run)
         p.add_argument("--store", type=Path, default=events.DEFAULT_STORE)
-        p.add_argument("--session", required=name not in ("ledger", "daily"))
+        p.add_argument("--session", required=name not in ("ledger", "daily", "desk"))
         return p
 
     p = parser("client", "读取或更新客户项目、沟通偏好、背景和增量提取设置")
-    for k in ("project", "preference", "notes"):
+    for k in (
+        "project",
+        "preference",
+        "notes",
+        "contacts",
+        "contract",
+        "release",
+        "environment",
+        "maintenance",
+        "question",
+        "answer",
+    ):
         p.add_argument("--" + k)
+    p.add_argument("--mode", choices=desk.MODES)
+    p.add_argument("--media", action=argparse.BooleanOptionalAction, default=None)
+    p.add_argument("--window", type=int, choices=(20, 30, 45, 60))
+    p.add_argument("--quota", type=int)
+    p.add_argument("--authorize-faq", action="store_true")
     p.add_argument("--watch", choices=("on", "off"))
+    p = parser("desk", "客服中心、处理进度、人工接管及授权项目排查")
+    p.add_argument(
+        "operation",
+        choices=(
+            "status",
+            "schedule",
+            "retrycase",
+            "retryjob",
+            "takeover",
+            "evidence",
+            "diagnose",
+            "repair",
+            "ack",
+        ),
+    )
+    for k in ("id", "version", "minutes", "seq", "hour"):
+        p.add_argument("--" + k, type=int)
+    p.add_argument("--providers", default="codex")
+    p.add_argument("--approve-model", action="store_true")
+    p.add_argument("--approve-patch", action="store_true")
+    p.add_argument("--budget", type=int, default=3)
+    p.add_argument("--test", nargs=argparse.REMAINDER)
     p = parser("ledger", "管理项目台账，查询、关联变更、导出版本记录")
     p.add_argument(
         "operation",

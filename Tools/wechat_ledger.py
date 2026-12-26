@@ -22,7 +22,18 @@ LIMITS = dict(
     followup=10,
     nextstep=500,
     blocker=500,
+    severity=2,
+    scope=20,
+    hours=10,
+    fee=14,
+    currency=3,
+    environment=300,
+    steps=1000,
+    expected=500,
+    actual=500,
 )
+SCOPES = ("", "合同内", "原功能故障", "需求调整", "新增待报价", "验收后修改", "客户返工", "待核对")
+LEVELS = ("", "P0", "P1", "P2", "P3")
 DEFAULTS = dict(category="跟进", status="待处理", priority="普通")
 
 
@@ -30,6 +41,19 @@ def migrate(db):
     if not db.in_transaction:
         db.execute("BEGIN IMMEDIATE")
     cols = {r[1] for r in db.execute("PRAGMA table_info(tasks)")}
+    for key in (
+        "severity",
+        "scope",
+        "hours",
+        "fee",
+        "currency",
+        "environment",
+        "steps",
+        "expected",
+        "actual",
+    ):
+        if key not in cols:
+            db.execute(f"ALTER TABLE tasks ADD COLUMN {key} TEXT DEFAULT ''")
     for key, typ in dict(
         project="TEXT DEFAULT ''",
         assignee="TEXT DEFAULT ''",
@@ -56,6 +80,9 @@ def migrate(db):
     db.execute("CREATE INDEX IF NOT EXISTS task_source ON tasks(session,source)")
     db.execute("CREATE INDEX IF NOT EXISTS change_date ON changes(at)")
     db.execute("CREATE INDEX IF NOT EXISTS client_changes ON changes(session,task,version)")
+    import wechat_desk
+
+    wechat_desk.migrate(db)
     for row in db.execute(
         "SELECT * FROM tasks WHERE NOT EXISTS(SELECT 1 FROM changes WHERE task=tasks.id)"
     ):
@@ -160,6 +187,15 @@ def save(db, session, req, now=None):
         raise ValueError("事项标题、类别、优先级或状态无效")
     if not old and values["category"] == "需求变更" and "status" not in req:
         values["status"] = "待确认"
+    if values["scope"] not in SCOPES or values["severity"] not in LEVELS:
+        raise ValueError("范围或故障等级无效")
+    for k in ("hours", "fee"):
+        if values[k] and not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.[0-9]{1,2})?", values[k]):
+            raise ValueError("工时和费用应为非负数字，最多两位小数")
+    if values["currency"] and not re.fullmatch("[A-Z]{3}", values["currency"]):
+        raise ValueError("币种应为三位大写代码")
+    if values["fee"] and not values["currency"]:
+        raise ValueError("请指定预估费用的币种")
     for key in ("due", "followup"):
         if values[key] and dt.date.fromisoformat(values[key]).isoformat() != values[key]:
             raise ValueError("日期应为 YYYY-MM-DD")
@@ -261,12 +297,15 @@ def profile(db, session, req, high):
         for k, n in (("project", 100), ("preference", 500), ("notes", 2000))
     ]
     db.execute("REPLACE INTO clients VALUES(?,?,?,?,?,?)", (session, *fields, watching, cursor))
+    import wechat_desk
+
+    wechat_desk.configure(db, session, req, old, watching, high)
 
 
 RULES = (
     (
         "故障",
-        r"故障|崩溃|无法|闪退|报错|异常|失效|卡死|打不开|点不了|不生效|没反应|不能用|失败|\bbug\b|exception|crash",
+        r"故障|崩溃|无法|闪退|报错|异常|失效|卡死|打不开|点不了|不生效|没反应|不能用|失败|闪烁|错位|数据丢失|不可用|宕机|重复扣款|线上事故|(?<![a-z0-9])p[01](?![a-z0-9])|\bbug\b|exception|crash",
     ),
     (
         "需求变更",
@@ -311,8 +350,19 @@ def classify(value, when):
         if re.search(r"紧急|阻塞|线上事故|马上|P0", value, re.I)
         else ("高" if kind == "故障" else "普通")
     )
+    extra = {}
+    if kind == "故障":
+        import wechat_desk
+
+        extra = wechat_desk.bug_fields(value)
+        priority = (
+            {"P0": "紧急", "P1": "高", "P2": "普通", "P3": "低"}[extra["severity"]]
+            if priority != "紧急"
+            else priority
+        )
     return dict(
         title=value.splitlines()[0][:100],
+        **extra,
         detail=value[:4000],
         category=kind,
         status="待确认",
@@ -333,7 +383,9 @@ def propose(db, session, rows, project="", commit=False):
         if (
             not candidate
             or db.execute(
-                "SELECT 1 FROM tasks WHERE session=? AND source=?", (session, r["ref"])
+                """SELECT 1 FROM tasks WHERE session=? AND source=? UNION ALL
+                   SELECT 1 FROM desk_inbox WHERE session=? AND ref=? AND task IS NOT NULL""",
+                (session, r["ref"], session, r["ref"]),
             ).fetchone()
         ):
             continue
@@ -396,7 +448,13 @@ def incremental(model, session, commit=False, limit=300, *, automatic=False):
             if (dict(current) if current else {}) != client:
                 raise ValueError("会话进度已变化，请重试")
         items = propose(db, session, messages, default_project(model, session, client), commit)
-        if commit and cursor != after:
+        # A manual scan must not bypass the background queue or consume unreadable events.
+        if (
+            commit
+            and cursor != after
+            and not client.get("watching")
+            and all(r["text"] is not None for r in rows)
+        ):
             if not client:
                 profile(db, session, {}, 0)
             db.execute("UPDATE clients SET cursor=? WHERE session=?", (cursor, session))

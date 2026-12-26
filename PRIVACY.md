@@ -38,14 +38,40 @@ the image in WeChat. Recording OCR results saves text in the ledger. JSON export
 include plaintext revision history. Keep exported files private. USB contact
 changes apply in WeChat on the selected iPhone and may sync to other devices.
 
-## Customer support assistant
+## Customer desk
+
+Continuous processing is opt-in per conversation and runs while the local
+listener is active, including when the browser is closed. The queue stores
+message references, speaker identifiers, timestamps and processing status.
+The account-bound console database also retains customer profiles, contract
+notes, estimates, task history, drafts, approved FAQ text, submission status,
+analysis results and optional local aggregate reports in plaintext. Stopping
+processing does not erase records. Reports omit customer IDs. With separate
+permission the desk reads local images, video covers, documents and voice
+messages for local extraction. Speech recognition requires existing weights.
+
+Only a separately authorized exact private FAQ match can trigger a desk reply
+through WeChat. This authorization survives restarts until disabled. Deep mode
+reads filenames and recent commit summaries in the registered project.
+Explicitly approved diagnosis sends ticket fields and Git context to the
+selected Codex or Claude provider chain. Approved repair also includes source
+excerpts from up to three matching files. Obtain permission for each provider
+and project before use. Provider tools can retain input under their own terms.
+Repair leaves a branch and worktree under WCRSupport/review for inspection.
+Tests run with network and filesystem restrictions via macOS sandbox-exec.
+This is limited isolation. Use only trusted project test commands and review
+all proposed changes. No automatic merge, push or deployment is performed.
+
+## Paired customer support assistant
 
 Off by default. Pairing authorizes automatic replies to one chat during the current session.
 The local helper receives selected text, account and sender identifiers, message ID and time
 over authenticated loopback. It stores text, generated replies, summaries and hashed identities
 in ~/Library/Application Support/WCRSupport/support.sqlite until manually removed.
-For AI analysis it submits selected text, pseudonymous speaker labels, all stored text and proposed replies for the same account, project and chat,
-related summaries and configured product information to Codex. Message text itself may
+For AI analysis it submits selected text, pseudonymous speaker labels, the latest 24
+turns for the same account, project and chat (up to 1,200 characters of text and
+500 of proposed reply per turn), up to 24 related summaries from the same speaker
+and configured product information to Codex. Message text itself may
 contain personal data. Obtain consent before enabling. No log platform is connected.
 
 ## Data the plugin can access
@@ -290,6 +316,6 @@ with local tools/libraries (`pdftotext`/`pypdf`, `textutil`, `python-docx`,
 `openpyxl`, `python-pptx`, zip listing). The first 4000 characters are returned
 as `file_text` in query output, and the full extracted text is written to a
 0600 `.txt` file (`file_text_path`) in the user-selected 0700 output directory.
-Extracted document text is plaintext sensitive data, only produced when the
-user runs a query, never uploaded by these tools, and remains until the user
+Query exports are plaintext sensitive data, never uploaded by the document
+extractor, and remain until the user
 deletes the output directory.

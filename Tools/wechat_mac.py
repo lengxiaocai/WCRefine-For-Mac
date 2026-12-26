@@ -63,7 +63,7 @@ def route(prompt, count, mac):
     management = bool(re.search("免打扰|置顶|标签|备注|好友管理|批量好友", query))
     if (
         re.search(
-            "台账|项目管理|项目进度|项目时间线|变更时间线|时间节点|跟进清单|跟进计划|跟进日程|阻塞事项|里程碑|交期|交付|验收|延期|需求|总结|简报|工单|客户档案|客户记忆|拟稿|日报|分析截图|截图分析|未回复|客户.*(?:改成|改为|反馈|报错)",
+            "台账|自动客服|客服中心|人工接管|全天候|24 小时|24小时|bug 中心|项目看板|项目管理|项目进度|项目时间线|变更时间线|时间节点|跟进清单|跟进计划|跟进日程|阻塞事项|里程碑|交期|交付|验收|延期|需求|总结|简报|工单|客户档案|客户记忆|拟稿|日报|分析截图|截图分析|未回复|客户.*(?:改成|改为|反馈|报错)",
             query,
         )
         and not management
@@ -149,7 +149,7 @@ def doctor(store, deep=False):
         # Do not send a token or follow redirects. Only compare public static files.
         import http.client
 
-        for file in ("app.js", "ledger.js"):
+        for file in ("app.js", "ledger.js","desk.js"):
             with contextlib.closing(http.client.HTTPConnection("127.0.0.1", 18768, timeout=2)) as conn:
                 conn.request("GET", "/" + file)
                 r = conn.getresponse()

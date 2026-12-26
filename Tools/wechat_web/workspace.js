@@ -31,6 +31,7 @@ function drawNav() {
     ledger: data.tasks.filter(todo).length,
     reply: data.drafts.filter((d) => d.status === "待审核").length,
     reports: data.reports.length,
+    desk: state.deskAlerts || 0,
   };
   const caption =
     (counts.chat ? "(" + (counts.chat > 99 ? "99+" : counts.chat) + ") " : "") + "会话簿 · 微信会话管理";
@@ -43,7 +44,7 @@ function drawNav() {
       const indicator =
         id === "chat"
           ? unreadBadge(count)
-          : count > 0 && ["ledger", "reply"].includes(id)
+          : count > 0 && ["ledger", "reply","desk"].includes(id)
             ? "<b>" + count + "</b>"
             : "";
       return btn(

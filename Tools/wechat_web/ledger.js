@@ -3,7 +3,8 @@ const taskStates = ["待确认", "待处理", "进行中", "待验收", "已完�
 const kinds = ["跟进", "需求", "需求变更", "故障", "交付", "回访", "其他"];
 const labels = {title:"标题",category:"类别",status:"状态",due:"截止日期",detail:"跟进记录",
   project:"项目",assignee:"负责人",priority:"优先级",milestone:"里程碑",acceptance:"验收标准",
-  followup:"下次跟进",nextstep:"下一步",blocker:"阻塞原因"};
+  followup:"下次跟进",nextstep:"下一步",blocker:"阻塞原因",severity:"故障等级",scope:"范围",
+  hours:"预估工时",fee:"预估费用",currency:"币种",environment:"环境",steps:"复现步骤",expected:"预期结果",actual:"实际结果"};
 const ledgerFilters = {project:"", session:"", category:"", late:false};
 const client = id => Object.hasOwn(data.clients, id) ? data.clients[id] : {};
 const customer = id => find(id) ? title(find(id)) : id;
@@ -45,6 +46,7 @@ function ledgerMeta(t) {
     ' · <b class="'+(["紧急","高"].includes(t.priority)?"danger":"")+'">'+esc(t.priority)+'</b>'+
     (t.requested ? " · 提出于 "+moment(t.requested) : t.created ? " · 登记于 "+moment(t.created) : "")+
     (t.parent ? " · 已合入 #"+t.parent : "")+"</div>"+
+    estimateLabel(t)+
     (t.acceptance ? "<p>验收标准 · "+esc(t.acceptance)+"</p>" : "")+
     (todo(t) && t.blocker ? '<p><strong class="danger">阻塞</strong> · '+esc(t.blocker)+'</p>' : "")+
     (todo(t) && (t.nextstep || t.followup) ? '<p><strong class="'+(t.followup && t.followup<=today()?"danger":"")+'">'+
@@ -52,6 +54,7 @@ function ledgerMeta(t) {
 }
 function ledgerActions(t, attr) {
   return btn("timeline","时间线 · "+t.version,"",attr) +
+    (t.source ? btn("deskEvidence","相关消息","",attr) : "")+
     (t.category==="需求变更" && t.status==="待确认" ? btn("mergeChange","合入需求","",attr) : "")+
     (find(t.session) && !t.parent ? btn("edit","编辑","",attr) : "");
 }
@@ -77,10 +80,12 @@ function task(t = {}, message, change) {
     '<label>下次跟进日期<input type="date" name="followup" value="'+esc(t.followup)+'"></label>'+
     field("下一步","nextstep",t.nextstep,500,2)+field("阻塞原因（解决后清空）","blocker",t.blocker,500,2)+
     '<small>完成或归档后停止提醒。重新打开时请核对原计划。</small></details>'+
+    extraTicketFields(t)+
     (t.id ? field("变更原因 / 本次进展","reason",change?.title,1000,2) : "")+
     (!message && !change ? '<label>实际提出或变更时间（可选）<input type="datetime-local" name="when"></label>' : ""),
     change?"确认合入":"保存事项",
     v=>{
+      if (v.fee && !/^[A-Z]{3}$/.test(v.currency)) throw Error("请输入三位大写币种代码，如 CNY");
       if(change && !Object.keys(labels).some(k=>v[k]?.trim()!==t[k]))
         throw Error("请先填写变更后的需求内容、交期或状态");
       if (v.when && !Number.isFinite(Date.parse(v.when))) throw Error("请核对变更时间");
@@ -159,9 +164,10 @@ function clientForm(id) {
   const c=client(id);
   modal("客户档案",sessionSelect(id,true)+field("默认项目","project",c.project,100)+
     field("沟通偏好","preference",c.preference,500,2)+field("客户背景","notes",c.notes,2000,3)+
-    check("watching","从现在起自动提取新消息中的需求和变更",c.watching)+
-    '<p class="note">只处理此会话的新文字。候选事项保存在本机，确认前不改动原需求。</p>',
-    "保存档案",v=>api("client",{...v,session:id,watching:!!v.watching}));
+    profileFields(c,id),"保存档案",v=>saveProfile(c,id,v));
+  const f=$("#editor");
+  f.elements.mode.onchange=()=>{f.querySelector(".faq-fields").hidden=f.elements.mode.value!=="智能客服";};
+  f.elements.mode.onchange();
 }
 function extract() {
   modal("提取需求",sessionSelect(ledgerFilters.session||sid)+

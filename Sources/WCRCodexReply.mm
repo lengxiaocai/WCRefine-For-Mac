@@ -15,6 +15,7 @@ NSString *account, *targetID;
 NSArray<NSString *> *pairing;
 NSMutableSet<NSNumber *> *seen;
 time_t started;
+time_t manualUntil;
 unsigned pending;
 
 
@@ -114,6 +115,7 @@ bool WCRCodexConfigure() {
     pairing = [parts subarrayWithRange:NSMakeRange(1,3)];
     seen = [NSMutableSet set];
     started = time(nullptr);
+    manualUntil = 0;
     active.store(++serial);
     return true;
 }
@@ -139,6 +141,8 @@ void WCRCodexObserve(uint64_t generation, uint32_t type, uint64_t messageID, uin
                 if ([body hasPrefix:header]) body = [body substringFromIndex:header.length];
             }
             if (!body.length || [body hasPrefix:@"[AI]"]) return;
+            if (outgoing) manualUntil = now + 900;
+            if (!outgoing && now < manualUntil) return;
             if (seen.count >= 512) [seen removeAllObjects];
             [seen addObject:@(messageID)];
             ++pending;
@@ -153,7 +157,7 @@ void WCRCodexObserve(uint64_t generation, uint32_t type, uint64_t messageID, uin
                 dispatch_async(dispatch_get_main_queue(), ^{
                     if (active.load() != generation) return;
                     --pending;
-                    if (!outgoing && reply.length && time(nullptr)-created <= 180 &&
+                    if (!outgoing && reply.length && time(nullptr)>=manualUntil && time(nullptr)-created <= 180 &&
                         [WCRCurrentReplyAccount() isEqual:owner] && [targetID isEqual:target]) {
                         if (!WCRRecallNotifySendTextToSession(target, [@"[AI] " stringByAppendingString:reply]))
                             NSLog(@"[WCRefine] 客户回复提交失败");
