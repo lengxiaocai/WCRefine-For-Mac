@@ -130,6 +130,35 @@ class WorkspaceTests(unittest.TestCase):
             self.assertFalse(page.locator("#viewer").is_visible())
             browser.close()
 
+    def test_image_retry_after_wechat_reconnects_with_viewer_open(self):
+        env = fixture.ConsoleTests()
+        self.addCleanup(env.doCleanups)
+        env.setUp()
+        env.quote_fixture()
+        bridge = env.model.bridge
+        bridge.probe = mock.Mock(return_value=(None, []))
+        bridge.submit = mock.Mock(return_value={"error": "微信未连接"})
+        with sync_playwright() as driver:
+            browser = driver.chromium.launch(executable_path=str(CHROME), headless=True)
+            page = browser.new_page()
+            page.set_default_timeout(5000)
+            page.goto((env.root / "微信会话管理.html").as_uri())
+            page.locator('#people [data-id="123@chatroom"]').click()
+            page.locator(".quoted-photo").click()
+            label = page.locator("#viewer span")
+            label.filter(has_text="微信未连接").wait_for()
+            bridge.probe.return_value = (None, ["loadimage"])
+            bridge.submit.reset_mock()
+            bridge.submit.return_value = {"submitted": True, "original": False}
+            label.get_by_role("button", name="重新读取").click()
+            label.filter(has_text="正在下载普通大图").wait_for()
+            path = next(env.root.rglob("*_t.dat"))
+            path.with_name(path.name.replace("_t.dat", ".dat")).write_bytes(path.read_bytes())
+            label.filter(has_text="普通大图 ·").wait_for()
+            self.assertTrue(page.locator("#viewer img").is_visible())
+            bridge.submit.assert_called_once_with("loadimage", fixture.ROOM, server_id=7199254740993123456)
+            browser.close()
+
     def test_original_timeout_keeps_standard_image_and_close_cancels_poll(self):
         env = fixture.ConsoleTests()
         self.addCleanup(env.doCleanups)

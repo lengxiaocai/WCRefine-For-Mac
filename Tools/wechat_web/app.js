@@ -368,9 +368,11 @@ async function preview(button) {
     }
     if (requested) continue;
     requested = true;
-    if (!data || !canUse(find(session), "loadimage")) {
+    // The viewer pauses overview refreshes. Let the server probe the current
+    // connection on each explicit click, including retries after a login.
+    if (!data || !find(session)?.native) {
       if (quality === 3) return;
-      showStatus("微信未连接或当前会话不支持下载，可在微信打开后重读", true);
+      showStatus("当前会话不支持下载，可在微信打开后重读", true);
       continue;
     }
     showStatus("正在请求原图…");
