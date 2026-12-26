@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 from decimal import Decimal
+import json
 import re
 
 import wechat_ledger as ledger
@@ -188,10 +189,38 @@ def workload(rows, today):
     )
 
 
+def tasks_at(db, session, end):
+    """Use a ticket's last recorded version strictly before the report cutoff."""
+    rows = db.execute(
+        """SELECT t.id,t.session,coalesce(t.created,initial.at,t.updated) AS created,
+                  t.category,t.status,t.hours,t.fee,t.currency,t.project,t.blocker,t.updated,t.parent,
+                  (SELECT min(at) FROM changes WHERE task=t.id AND version>1 AND at<?) AS first_update
+           FROM tasks t LEFT JOIN changes initial ON t.created IS NULL
+             AND initial.task=t.id AND initial.version=1
+           WHERE coalesce(t.created,initial.at,t.updated)<? AND (? IS NULL OR t.session=?)""",
+        (end, end, session, session),
+    )
+    for row in rows:
+        ticket = dict(row)
+        if row["updated"] >= end:
+            # Current dashboards usually need no snapshot reads. Older snapshots
+            # may lack fields added later, which must not inherit today's values.
+            change = db.execute(
+                "SELECT snapshot FROM changes WHERE task=? AND at<? ORDER BY version DESC LIMIT 1",
+                (row["id"], end),
+            ).fetchone()
+            if not change:
+                continue
+            snapshot = json.loads(change[0])
+            for field in ("category", "status", "hours", "fee", "currency", "project", "blocker"):
+                ticket[field] = snapshot.get(field, "")
+            # parent is set only at the final, read-only merge revision.
+            ticket["parent"] = None
+        yield ticket
+
+
 def activity(db, start, end, session):
     """Sum recorded changes of cumulative figures, including work on older tickets."""
-    import json
-
     actual = Decimal()
     finance = {}
     figures = {}
@@ -200,7 +229,7 @@ def activity(db, start, end, session):
         JOIN tasks t ON t.id=c.task
         LEFT JOIN changes p ON p.task=c.task AND p.version=c.version-1
         WHERE c.at>=? AND c.at<? AND (? IS NULL OR c.session=?)
-        AND (t.parent IS NULL OR c.at<t.updated)""",
+        AND (t.parent IS NULL OR c.version<t.version)""",
         (start, end, session, session),
     )
     for task, new, old in rows:
@@ -225,7 +254,7 @@ def activity(db, start, end, session):
     return actual, {code: amounts(w) for code, w in finance.items()}
 
 
-def response_metrics(db, opened, session, end):
+def response_metrics(db, opened, session, end, statuses):
     """First response belongs to the original report. Overdue checks use the latest follow-up."""
     opened_ids = {t["id"] for t in opened}
     delays = []
@@ -234,11 +263,13 @@ def response_metrics(db, opened, session, end):
     latest = {}
     first = {}
     for r in db.execute(
-        """SELECT i.task,i.session,i.seq,i.stamp,i.state,t.status
-        FROM desk_sources i JOIN tasks t ON t.id=i.task
+        """SELECT i.task,i.session,i.seq,i.stamp,i.state
+        FROM desk_sources i
         WHERE i.stamp<? AND (? IS NULL OR i.session=?) ORDER BY i.stamp,i.seq""",
         (end, session, session),
     ):
+        if r["task"] not in statuses:
+            continue
         if r["state"] != "已关联":
             first.setdefault(r["task"], r)
         latest[r["task"]] = r
@@ -267,7 +298,7 @@ def response_metrics(db, opened, session, end):
             elif end - origin["stamp"] >= 86400:
                 unanswered += 1
         if (
-            last["status"] not in ("已完成", "已归档")
+            statuses[key] not in ("已完成", "已归档")
             and 86400 <= end - last["stamp"] <= 30 * 86400
             and response(last) is None
         ):

@@ -710,10 +710,8 @@ def enqueue(db, item, kind, now):
 
 
 def metrics(db, start, end, session=None):
-    tasks = [
-        dict(r) for r in db.execute("SELECT * FROM tasks") if session is None or r["session"] == session
-    ]
-    opened = [r for r in tasks if start <= (r["created"] or r["updated"]) < end]
+    tasks = list(insights.tasks_at(db, session, end))
+    opened = [r for r in tasks if start <= r["created"]]
     costs = Counter()
     hours = Decimal()
     actual, finance = insights.activity(db, start, end, session)
@@ -732,19 +730,21 @@ def metrics(db, start, end, session=None):
             count += 1
             if r["status"] == "已完成":
                 closed += 1
-        row = db.execute("SELECT min(at) FROM changes WHERE task=? AND version>1", (r["id"],)).fetchone()
-        if row[0] and r["created"]:
-            times.append(max(0, row[0] - r["created"]))
+        if r["first_update"] is not None:
+            times.append(max(0, r["first_update"] - r["created"]))
         bucket = workloads.setdefault(
             (r["session"], r["project"]),
             dict(session=r["session"], project=r["project"], count=0, hours="0", changes=0),
         )
         bucket["count"] += 1
-        bucket["hours"] = str(Decimal(bucket["hours"]) + Decimal(r["hours"] or 0))
+        if not r["parent"]:
+            bucket["hours"] = str(Decimal(bucket["hours"]) + Decimal(r["hours"] or 0))
         if r["category"] == "需求变更":
             bucket["changes"] += 1
             changes += 1
-    delays, unanswered, stale = insights.response_metrics(db, opened, session, end)
+    delays, unanswered, stale = insights.response_metrics(
+        db, opened, session, end, {t["id"]: t["status"] for t in tasks}
+    )
     return dict(
         stale=stale,
         opened=len(opened),

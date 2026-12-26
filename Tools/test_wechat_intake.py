@@ -292,3 +292,69 @@ class IntakeTests(unittest.TestCase):
         self.assertEqual(self.status()["inbox"][0]["state"], "需人工")
         self.assertFalse(self.status()["jobs"])
         self.model.submit_chat.assert_not_called()
+
+    def test_backfilled_report_uses_period_end_snapshot(self):
+        end = self.now
+        with console.connect(self.model.data, True) as db:
+            ticket = ledger.save(
+                db,
+                B,
+                dict(
+                    title="闪退",
+                    project="旧项目",
+                    category="故障",
+                    status="待确认",
+                    blocker="等待设备",
+                    fee="50",
+                    currency="CNY",
+                    hours="2",
+                ),
+                end - 90000,
+            )
+            db.execute(
+                """INSERT INTO desk_inbox(session,ref,stamp,seq,kind,state,task)
+                VALUES(?, 'message_0.db#2', ?, 2, 1,'已登记',?)""",
+                (B, end - 90000, ticket["id"]),
+            )
+            before = desk.metrics(db, end - 100000, end, B)
+            ledger.save(
+                db,
+                B,
+                dict(
+                    id=ticket["id"],
+                    version=1,
+                    project="新项目",
+                    status="已完成",
+                    blocker="",
+                    fee="500",
+                    hours="10",
+                ),
+                end,
+            )
+            ledger.save(db, B, dict(title="后来新建", status="待确认", blocker="待办"), end + 1)
+            ledger.save(db, B, dict(title="未来事项", status="待确认"), end + 2)
+            self.assertEqual(desk.metrics(db, end - 100000, end, B), before)
+            self.assertEqual(before["stale"], [ticket["id"]])
+            self.assertIsNone(before["firstUpdateMinutes"])
+            current = desk.metrics(db, end - 100000, end + 3, B)
+            self.assertEqual((current["pending"], current["closedBugs"], current["stale"]), (2, 1, []))
+            self.assertEqual(current["firstUpdateMinutes"], 1500)
+
+    def test_merge_does_not_change_earlier_estimates(self):
+        with console.connect(self.model.data, True) as db:
+            target = ledger.save(db, A, dict(title="打印", category="需求", hours="3"), self.now - 200)
+            change = ledger.save(
+                db, A, dict(title="改成双面", category="需求变更", hours="2"), self.now - 100
+            )
+        with (
+            console.connect(self.model.data, True) as db,
+            mock.patch.object(ledger.time, "time", return_value=self.now),
+        ):
+            ledger.apply_change(
+                db, A, dict(id=target["id"], version=1, change=change["id"], changeVersion=1, hours="6")
+            )
+            earlier = desk.metrics(db, self.now - 300, self.now, A)
+            self.assertEqual((earlier["hours"], earlier["pending"]), ("5", 1))
+            merged = desk.metrics(db, self.now - 300, self.now + 1, A)
+            self.assertEqual((merged["hours"], merged["pending"]), ("6", 0))
+            self.assertEqual(merged["workloads"][0]["hours"], "6")
