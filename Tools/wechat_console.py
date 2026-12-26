@@ -413,17 +413,36 @@ class Console:
                 if not pending[str(server_id)]:
                     del pending[str(server_id)]
 
-    def messages(self, session, days, query, limit):
-        self.index()
+    def evidence_messages(self, session, refs):
+        """Read only the original rows requested by a local desk batch."""
+        refs = list(dict.fromkeys(refs))
+        for start in range(0, len(refs), 300):
+            batch = refs[start:start+300]
+            yield from self.messages(session, 0, "", len(batch), refs=batch)["rows"]
+
+    def messages(self, session, days, query, limit, *, refs=None):
+        targets = {}
+        if refs is None:
+            self.index()
+        else:
+            for ref in refs:
+                shard, _, local = ref.partition("#")
+                if not history._MESSAGE_DB_RE.fullmatch(shard) or not re.fullmatch(r"[1-9][0-9]{0,17}", local):
+                    raise ValueError("消息引用无效")
+                targets.setdefault(shard, []).append(int(local))
         cutoff = int(time.time()) - days*86400 if days else 0
         keys = load_keys(self.args.keys_file)
         table = events.table_for(session)
         rows = []
         pending = {}
         with connect(self.data) as cache:
-            voices = voice_notes.notes(cache, session)
+            voices = voice_notes.notes(cache, session, refs)
         paths = history._message_db_paths(self.root)
         for path in paths:
+            ids = targets.get(path.name, [])
+            if refs is not None and not ids:
+                continue
+            selection = " AND local_id IN (" + ",".join("?" for _ in ids) + ")" if ids else ""
             with history._open_db(path, self.root, keys) as db:
                 if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
                     continue
@@ -435,8 +454,8 @@ class Console:
                 for i,t,k,s,c,z,attachment,server_id in db.execute(
                     'SELECT local_id,create_time,local_type,real_sender_id,message_content,'
                     'WCDB_CT_message_content,CASE WHEN (local_type&4294967295) IN (3,34,43,62) THEN %s END,%s FROM "%s" '
-                    'WHERE create_time>=? ORDER BY create_time DESC,local_id DESC' % (packed,server,table),
-                    (cutoff,)):
+                    'WHERE create_time>=?%s ORDER BY create_time DESC,local_id DESC' % (packed,server,table,selection),
+                    (cutoff,*ids)):
                     sender = names.get(s,"")
                     base,sub = history._split_msg_type(k)
                     card,private = None,{}
@@ -462,7 +481,7 @@ class Console:
                             quote=card["quote"]
                             kind=private["media_kind"]
                             quote["text"]="原图片未同步到本机" if kind==3 else "原视频未同步到本机"
-                            if private["server_id"]:
+                            if refs is None and private["server_id"]:
                                 pending.setdefault(private["server_id"],{}).setdefault(kind,[]).append(quote)
                         else:
                             self.attachments.remember(session,rows[-1]["ref"],private)
@@ -479,7 +498,8 @@ class Console:
             with history._open_db(path,self.root,keys) as db:
                 self.link_quotes(db,path.name,session,pending)
         rows.sort(key=lambda x:x["time"], reverse=True)
-        self.visible.update(row["sender"] for row in rows[:limit] if row["sender"])
+        if refs is None:
+            self.visible.update(row["sender"] for row in rows[:limit] if row["sender"])
         return dict(rows=rows[:limit][::-1], more=len(rows)>limit)
 
     def load_image(self, session, ref):

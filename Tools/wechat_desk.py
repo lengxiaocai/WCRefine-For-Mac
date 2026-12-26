@@ -332,7 +332,9 @@ def read_group(model, rows):
     if any(r["kind"] == 34 for r in rows):
         voices = {
             (m["ref"], m["time"], m["sender"]): m["card"]["detail"]
-            for m in model.messages(rows[0]["session"], 0, "", 5000)["rows"]
+            for m in model.evidence_messages(
+                rows[0]["session"], (r["ref"] for r in rows if r["kind"] == 34)
+            )
             if m["kind"] == 34 and m.get("card", {}).get("detail")
         }
         for r in rows:

@@ -296,3 +296,25 @@ class VoiceDeskTests(unittest.TestCase):
         self.model.handle("client", dict(session=base.B, watching=False))
         with console.connect(self.model.data, True) as db:
             self.assertFalse(jobs.voice_notes.resume_analysis(db, key))
+
+    def test_delayed_voice_beyond_recent_messages_is_still_found(self):
+        self.queue_voice()
+        table = fixture.events.table_for(base.B)
+        self.env.con.execute(f"ALTER TABLE {table} ADD COLUMN packed_info_data BLOB")
+        self.env.con.execute(
+            f"UPDATE {table} SET packed_info_data=? WHERE local_type=34",
+            (packed_text("希望增加双面打印"),),
+        )
+        with self.env.con:
+            self.env.con.execute(
+                f"""WITH RECURSIVE ids(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM ids WHERE x<5001)
+                INSERT INTO {table}(real_sender_id,create_time,local_type,message_content)
+                SELECT 2,?,1,'后续消息' FROM ids""",
+                (self.now + 50,),
+            )
+        with mock.patch.object(console, "body", wraps=console.body) as read_text:
+            self.assertTrue(jobs.run_one(self.model))
+            self.assertEqual(self.items()[0]["category"], "需求")
+            read_text.assert_not_called()
+        self.assertIn("希望增加双面打印", self.items()[0]["detail"])
+        self.model.submit_chat.assert_not_called()

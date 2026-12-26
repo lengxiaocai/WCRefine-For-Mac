@@ -290,12 +290,18 @@ def enrich(db, session, job, output, now, transcripts=(), incomplete=False):
 def media(model, item, refs, transcripts):
     import wechat_assistant as assistant
 
-    msgs = {m["ref"]: m for m in model.messages(item["session"], 0, "", 5000)["rows"]}
+    msgs = {m["ref"]: m for m in model.evidence_messages(item["session"], (r["ref"] for r in refs))}
     result = []
     for row in refs:
         ref = row["ref"]
         msg = msgs.get(ref)
-        if not msg or msg["time"] != row["stamp"] or msg["kind"] != row["kind"] or msg["mine"]:
+        if (
+            not msg
+            or msg["time"] != row["stamp"]
+            or msg["kind"] != row["kind"]
+            or msg["mine"]
+            or msg["sender"] != row["original_sender"]
+        ):
             result.append(ref + " · 原消息不可用")
             continue
         kind = msg["kind"]

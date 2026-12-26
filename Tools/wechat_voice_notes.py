@@ -16,12 +16,18 @@ def migrate(db):
         PRIMARY KEY(session,ref,stamp,sender))""")
 
 
-def notes(db, session):
+def notes(db, session, refs=None):
+    selection = ""
+    if refs is not None:
+        if not refs:
+            return {}
+        selection = " AND ref IN (" + ",".join("?" for _ in refs) + ")"
     return {
         (r["ref"], r["stamp"], r["sender"]): r
         for r in db.execute(
-            "SELECT ref,stamp,sender,transcript,engine,audio IS NOT NULL AS imported FROM voice_notes WHERE session=?",
-            (session,),
+            "SELECT ref,stamp,sender,transcript,engine,audio IS NOT NULL AS imported FROM voice_notes WHERE session=?"
+            + selection,
+            (session, *(refs or [])),
         )
     }
 
@@ -143,7 +149,7 @@ def handle(model, session, ref, action, req):
     if record["transcript"]:
         return {"text": record["transcript"], "engine": "微信"}
     with connect(model.data) as db:
-        note = notes(db, session).get(key[1:])
+        note = notes(db, session, [ref]).get(key[1:])
     if note and note["transcript"]:
         return {"text": note["transcript"], "engine": note["engine"]}
     result = analyze(model, key)
