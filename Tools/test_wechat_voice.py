@@ -318,3 +318,38 @@ class VoiceDeskTests(unittest.TestCase):
             read_text.assert_not_called()
         self.assertIn("希望增加双面打印", self.items()[0]["detail"])
         self.model.submit_chat.assert_not_called()
+
+    def test_transcript_words_cannot_set_job_state(self):
+        self.queue_voice()
+        text = "希望增加需人工核对选项，提示原消息不可用"
+        with mock.patch.object(
+            jobs.voice_notes, "analyze", return_value=dict(text=text, engine="SenseVoice")
+        ):
+            self.assertTrue(jobs.run_one(self.model))
+        self.assertEqual(self.status()["jobs"][0]["state"], "待审核")
+        self.assertIn(text, self.items()[0]["detail"])
+        self.model.submit_chat.assert_not_called()
+
+    def test_analysis_save_failure_rolls_back_then_allows_retry(self):
+        self.queue_voice()
+        result = dict(text="导出闪退。另一个需求，希望增加打印", engine="SenseVoice")
+        original = jobs.ledger.save
+
+        def fail_update(db, session, req, *args):
+            if req.get("id"):
+                raise ValueError("不要泄露此内容")
+            return original(db, session, req, *args)
+
+        with mock.patch.object(jobs.voice_notes, "analyze", return_value=result):
+            with mock.patch.object(jobs.ledger, "save", side_effect=fail_update):
+                self.assertTrue(jobs.run_one(self.model))
+            job = self.status()["jobs"][0]
+            self.assertEqual(job["state"], "失败")
+            self.assertNotIn("不要泄露此内容", job["result"])
+            self.assertEqual(len(self.items()), 1)
+            self.assertFalse(self.model.messages(base.B, 1, "增加打印", 80)["rows"])
+            self.model.handle("retryjob", dict(session=base.B, id=job["id"]))
+            self.assertTrue(jobs.run_one(self.model))
+        self.assertCountEqual([t["category"] for t in self.items()], ["需求", "故障"])
+        self.assertFalse(jobs.run_one(self.model))
+        self.model.submit_chat.assert_not_called()

@@ -166,7 +166,12 @@ class ReviewTests(unittest.TestCase):
         self.add("", B, kind=3)
         self.run_at()
         with mock.patch.object(
-            jobs, "media", return_value="message_0.db#2 · 支付失败\n设备版本 iPhone 15\n步骤：点击支付"
+            jobs,
+            "media",
+            return_value=jobs.Analysis(
+                "message_0.db#2 · 支付失败\n设备版本 iPhone 15\n步骤：点击支付",
+                "支付失败\n设备版本 iPhone 15\n步骤：点击支付",
+            ),
         ):
             jobs.run_one(self.model)
         item = self.items()[0]

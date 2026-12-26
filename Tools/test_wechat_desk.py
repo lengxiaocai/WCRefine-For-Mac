@@ -107,7 +107,9 @@ class DeskTests(unittest.TestCase):
         item = self.items()[0]
         self.assertEqual(item["title"], "导出闪退")
         self.model.handle("task", dict(session=B, id=item["id"], version=1, status="进行中"))
-        with mock.patch.object(jobs, "media", return_value="截图识别结果") as local:
+        with mock.patch.object(
+            jobs, "media", return_value=jobs.Analysis("截图识别结果", "截图识别结果")
+        ) as local:
             jobs.run_one(self.model)
             local.assert_called_once()
         self.assertEqual(self.status(B)["jobs"][0]["state"], "待审核")

@@ -1,6 +1,7 @@
 """Single-flight local diagnostics. Ticket text is data, never executable commands."""
 
 import datetime as dt
+from dataclasses import dataclass
 import json
 import signal
 import os
@@ -194,12 +195,20 @@ def video_text(model, session, ref, duration, ocr):
     return ""
 
 
-def enrich(db, session, job, output, now, transcripts=(), incomplete=False):
+@dataclass(frozen=True)
+class Analysis:
+    output: str
+    content: str
+    incomplete: bool = False
+    transcripts: tuple = ()
+
+
+def enrich(db, session, job, analysis, now):
     """Never overwrite human edits. Escalate risky content even if the ticket changed."""
     item = ledger.get(db, session, job["task"])
-    content = "\n".join(
-        line.partition(" · ")[2] if line.startswith("message_") else line for line in output.splitlines()
-    )
+    output, content = analysis.output, analysis.content
+    transcripts = analysis.transcripts
+    incomplete = analysis.incomplete
     spoken = "\n".join(result["text"] for _, result in transcripts)
     evidence = content + "\n" + spoken
     risk = desk.RISK.search(evidence) or desk.bug_fields(evidence)["severity"] == "P0"
@@ -287,11 +296,12 @@ def enrich(db, session, job, output, now, transcripts=(), incomplete=False):
     return "结合原消息识别为 " + possible["category"] + "，请核对原件。\n" + output
 
 
-def media(model, item, refs, transcripts):
+def media(model, item, refs):
     import wechat_assistant as assistant
 
     msgs = {m["ref"]: m for m in model.evidence_messages(item["session"], (r["ref"] for r in refs))}
-    result = []
+    result, contents, transcripts = [], [], []
+    incomplete = False
     for row in refs:
         ref = row["ref"]
         msg = msgs.get(ref)
@@ -302,6 +312,7 @@ def media(model, item, refs, transcripts):
             or msg["mine"]
             or msg["sender"] != row["original_sender"]
         ):
+            incomplete = True
             result.append(ref + " · 原消息不可用")
             continue
         kind = msg["kind"]
@@ -330,22 +341,29 @@ def media(model, item, refs, transcripts):
                 )
             else:
                 continue
-            result.append(
-                ref
-                + " · "
-                + (
-                    content.replace("\0", "").strip()[: 4000 if kind == 34 else 1200]
-                    or "未读到内容，需人工核对"
-                )
-            )
+            content = content.replace("\0", "").strip()
+            limit = 4000 if kind == 34 else 1200
+            if content:
+                contents.append(content[:limit])
+            if not content or len(content) > limit:
+                incomplete = True
+            display = content[:limit] or "未读到内容，需人工核对"
+            if len(content) > limit:
+                display += "（已截断，需人工核对）"
+            result.append(ref + " · " + display)
         except voice.VoiceError as exc:
+            incomplete = True
             result.append(ref + " · " + str(exc) + "，需人工核对")
         except Exception:
+            incomplete = True
             result.append(ref + " · 本地解析不可用，需人工核对")
     if not result:
         raise ValueError("未找到附件")
     text = "\n".join(result)
-    return text if len(text) <= 6000 else text[:5960] + "\n附件过长，需人工核对"
+    if len(text) > 6000:
+        incomplete = True
+        text = text[:5960] + "\n附件过长，需人工核对"
+    return Analysis(text, "\n".join(contents), incomplete, tuple(transcripts))
 
 
 def run_one(model):
@@ -354,12 +372,14 @@ def run_one(model):
     now = int(time.time())
     with connect(model.data, True) as db:
         db.execute("BEGIN IMMEDIATE")
-        row = db.execute("SELECT * FROM desk_jobs WHERE state='排队中' ORDER BY id LIMIT 1").fetchone()
+        row = db.execute(
+            "SELECT * FROM desk_jobs WHERE state='排队中' AND provider='' AND kind IN ('附件分析','项目排查') ORDER BY id LIMIT 1"
+        ).fetchone()
         if not row:
             # WeChat sometimes commits the transcript after the original voice event.
             row = db.execute(
                 """SELECT j.* FROM desk_jobs j JOIN tasks t ON j.task=t.id
-                WHERE j.kind='附件分析' AND j.state='需复核' AND j.attempts BETWEEN 1 AND 2
+                WHERE j.kind='附件分析' AND j.provider='' AND j.state='需复核' AND j.attempts BETWEEN 1 AND 2
                 AND j.updated + CASE j.attempts WHEN 1 THEN 30 ELSE 120 END <= ?
                 AND t.status='待确认' AND EXISTS (
                     SELECT 1 FROM desk_inbox i WHERE i.task=j.task AND i.kind=34)
@@ -391,14 +411,14 @@ def run_one(model):
             """UPDATE desk_jobs SET state='运行中',updated=?,attempts=attempts+1 WHERE id=?""",
             (now, row["id"]),
         )
-    transcripts = []
     try:
-        output = (
-            media(model, item, refs, transcripts)
-            if row["kind"] == "附件分析"
-            else inspect_project(model, item)
-        )
-        state = "需复核" if "需人工核对" in output or "原消息不可用" in output else "待审核"
+        if row["kind"] == "附件分析":
+            analysis = media(model, item, refs)
+            output = analysis.output
+            state = "需复核" if analysis.incomplete else "待审核"
+        else:
+            output = inspect_project(model, item)
+            state = "待审核"
     except Exception as exc:
         state = "失败"
         output = "检查本地项目绑定、Git 或附件可用性 · " + type(exc).__name__
@@ -413,10 +433,18 @@ def run_one(model):
         if session in model.deleted or desk.policy(db, session)["revision"] != cfg["revision"]:
             state, output = "已取消", "处理期间权限已变化"
         elif row["kind"] == "附件分析" and state != "失败":
-            for key, result in transcripts:
-                if result["engine"] != "已转写":
-                    voice_notes.save_text(db, key, result)
-            output = enrich(db, session, row, output, int(time.time()), transcripts, state == "需复核")
+            # Keep ticket revisions, links and transcript cache atomic. A failed write
+            # must leave a retryable job, never an orphaned running task.
+            db.execute("SAVEPOINT apply_media")
+            try:
+                for key, result in analysis.transcripts:
+                    if result["engine"] != "已转写":
+                        voice_notes.save_text(db, key, result)
+                output = enrich(db, session, row, analysis, int(time.time()))
+            except (ValueError, TypeError, KeyError, OverflowError, sqlite3.Error) as exc:
+                db.execute("ROLLBACK TO apply_media")
+                state, output = "失败", "附件结果写入失败，可重试 · " + type(exc).__name__
+            db.execute("RELEASE apply_media")
         db.execute(
             "UPDATE desk_jobs SET state=?,result=?,updated=? WHERE id=? AND state='运行中'",
             (state, output, int(time.time()), row["id"]),

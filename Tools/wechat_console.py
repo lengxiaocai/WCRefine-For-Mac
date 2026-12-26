@@ -987,11 +987,13 @@ def start_installed(args):
             try:
                 if recover:
                     with connect(server.console.data, True) as db:
-                        db.execute("UPDATE desk_jobs SET state='排队中' WHERE state='运行中' AND kind IN ('附件分析','项目排查')")
+                        db.execute("UPDATE desk_jobs SET state='排队中' WHERE state='运行中' AND provider='' AND kind IN ('附件分析','项目排查')")
                     recover = False
                 if wechat_jobs.run_one(server.console):
                     continue
             except Exception:
+                # Only one local worker runs here. Recover its abandoned work after a DB outage.
+                recover = True
                 server.console.warning="后台任务异常，请核对客服中心"
             time.sleep(10)
     threading.Thread(target=audits,daemon=True).start()
