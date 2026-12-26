@@ -387,6 +387,7 @@ def classify(value, when):
 
 def propose(db, session, rows, project="", commit=False):
     import wechat_intake as intake
+    import wechat_voice_notes as voice_notes
 
     if commit and not db.in_transaction:
         db.execute("BEGIN IMMEDIATE")
@@ -400,6 +401,8 @@ def propose(db, session, rows, project="", commit=False):
             "SELECT 1 FROM desk_inbox WHERE session=? AND ref=? AND task IS NOT NULL",
             (session, r["ref"]),
         ).fetchone():
+            if commit and voice:
+                voice_notes.resume_analysis(db, (session, r["ref"], r["time"], r.get("sender") or ""))
             continue
         pieces = intake.cases([dict(r, _body=body, _transcribed=voice)], body)
         previous = intake.matched_tasks(db, session, pieces)

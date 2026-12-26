@@ -247,3 +247,52 @@ class VoiceDeskTests(unittest.TestCase):
         self.assertEqual(self.status()["jobs"][0]["state"], "已取消")
         self.assertFalse(self.model.messages(base.B, 1, "账号异常", 80)["rows"])
         self.assertNotIn("账号异常", str(self.items()))
+
+    def exhausted_voice(self):
+        self.queue_voice()
+        jobs.run_one(self.model)
+        with console.connect(self.model.data, True) as db:
+            db.execute("UPDATE desk_jobs SET attempts=3 WHERE kind='附件分析'")
+        msg = self.model.messages(base.B, 1, "", 80)["rows"][-1]
+        return dict(session=base.B, ref=msg["ref"], time=msg["time"])
+
+    def test_late_import_and_recognition_resume_once(self):
+        args = self.exhausted_voice()
+        with mock.patch.object(jobs.voice_notes, "decode_import", return_value=b"clip"):
+            result = self.model.handle("importvoice", dict(args, audio="audio"))
+        self.assertEqual(result["resumed"], 1)
+        with mock.patch.object(
+            voice, "recognize", return_value=dict(text="希望增加打印", engine="SenseVoice")
+        ) as run:
+            self.assertFalse(self.model.handle("transcribe", args)["resumed"])
+            self.assertTrue(jobs.run_one(self.model))
+            self.assertFalse(jobs.run_one(self.model))
+            run.assert_called_once()
+        self.assertEqual([t["category"] for t in self.items()], ["需求"])
+        self.model.submit_chat.assert_not_called()
+
+    def test_native_transcript_after_retries_requires_committed_scan(self):
+        args = self.exhausted_voice()
+        table = fixture.events.table_for(base.B)
+        self.env.con.execute(f"ALTER TABLE {table} ADD COLUMN packed_info_data BLOB")
+        self.env.con.execute(
+            f"UPDATE {table} SET packed_info_data=? WHERE local_type=34", (packed_text("导出闪退"),)
+        )
+        self.cli("scan", "--session", base.B, "--days", "1")
+        self.assertFalse(jobs.run_one(self.model))
+        self.model.handle("extract", dict(session=base.B, days=1))
+        self.assertTrue(jobs.run_one(self.model))
+        self.assertEqual([t["category"] for t in self.items() if t["source"] == args["ref"]], ["故障"])
+
+    def test_no_auto_resume_when_closed_or_disabled(self):
+        args = self.exhausted_voice()
+        key = jobs.voice_notes.identity(self.model, base.B, args["ref"])
+        with console.connect(self.model.data, True) as db:
+            for wrong in [(base.A, *key[1:]), (*key[:2], key[2] + 1, key[3]), (*key[:3], "other")]:
+                self.assertFalse(jobs.voice_notes.resume_analysis(db, wrong))
+            db.execute("UPDATE tasks SET status='已完成'")
+            self.assertFalse(jobs.voice_notes.resume_analysis(db, key))
+            db.execute("UPDATE tasks SET status='待确认'")
+        self.model.handle("client", dict(session=base.B, watching=False))
+        with console.connect(self.model.data, True) as db:
+            self.assertFalse(jobs.voice_notes.resume_analysis(db, key))

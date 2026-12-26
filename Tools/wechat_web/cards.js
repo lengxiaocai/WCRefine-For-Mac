@@ -240,11 +240,11 @@ function voiceImport(el, session, m) {
         reader.onerror = () => reject(Error("无法读取文件"));
         reader.readAsDataURL(file);
       });
-      await api("importvoice", { session, ref: m.ref, time: m.time, audio });
+      const result = await api("importvoice", { session, ref: m.ref, time: m.time, audio });
       if (session === sid && page === "chat") await loadChat(true);
       if (el.isConnected) {
         mediaView.close();
-        toast("音频已保存，可在消息上播放或转文字");
+        toast(result.resumed ? "音频已保存，关联工单已重新排队分析" : "音频已保存，可在消息上播放或转文字");
       }
     } catch (e) {
       input.disabled = false;
@@ -272,7 +272,10 @@ async function cardAction(b) {
     el.textContent = "正在本机识别，语音不会上传…";
     try {
       const result = await api("transcribe", { session, ref: m.ref, time: m.time });
-      if (el.isConnected) el.textContent = result.engine + " 转写 · 请核对原音\n\n" + result.text;
+      if (el.isConnected) {
+        const status = result.resumed ? " · 关联工单已重新排队分析" : "";
+        el.textContent = result.engine + " 转写 · 请核对原音" + status + "\n\n" + result.text;
+      }
       if (session === sid && page === "chat") await loadChat(true);
     } catch (e) {
       if (el.isConnected) {

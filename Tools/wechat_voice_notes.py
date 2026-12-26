@@ -2,6 +2,7 @@
 
 import base64
 import binascii
+import time
 
 import wechat_voice as voice
 
@@ -81,6 +82,29 @@ def analyze(model, key):
     return voice.recognize(clip["payload"])
 
 
+def resume_analysis(db, key):
+    """Revisit only existing, unresolved local work when missing evidence becomes available."""
+    import wechat_desk as desk
+
+    session = key[0]
+    if not desk.policy(db, session)["media"]:
+        return 0
+    return db.execute(
+        """UPDATE desk_jobs SET state='排队中',updated=?
+           WHERE session=? AND kind='附件分析' AND provider='' AND state IN ('需复核','失败')
+           AND task IN (
+               SELECT s.task FROM desk_sources s
+               JOIN desk_inbox i USING(session,ref)
+               JOIN clients c ON c.session=s.session
+               JOIN tasks t ON t.id=s.task AND t.session=s.session
+               WHERE s.session=? AND s.ref=? AND i.stamp=? AND i.sender=? AND i.kind=34
+               AND c.watching=1 AND t.status NOT IN ('已完成','已归档')
+               AND (i.project IS NULL OR t.project=i.project)
+           )""",
+        (int(time.time()), session, *key),
+    ).rowcount
+
+
 def save_text(db, key, result):
     db.execute(
         """INSERT INTO voice_notes(session,ref,stamp,sender,transcript,engine)
@@ -113,7 +137,8 @@ def handle(model, session, ref, action, req):
                 (*key, wav),
             ).rowcount:
                 raise voice.VoiceError("此消息已有本机记录，请刷新会话")
-        return {"ok": True}
+            queued = resume_analysis(db, key)
+        return {"ok": True, "resumed": queued}
 
     if record["transcript"]:
         return {"text": record["transcript"], "engine": "微信"}
@@ -127,4 +152,5 @@ def handle(model, session, ref, action, req):
         if session in model.deleted or key != identity(model, session, ref):
             raise voice.VoiceError("会话已变化")
         save_text(db, key, result)
-    return result
+        queued = resume_analysis(db, key)
+    return dict(result, resumed=queued)
