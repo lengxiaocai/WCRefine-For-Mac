@@ -34,6 +34,16 @@
 // 转发给自己走微信原生 forward，源 ID 必须是 0。带上原服务器 ID 时，微信
 // 会把已经撤回的那条当成系统消息转出，会话里刚写好的灰色系统提示也会被盖掉。
 
+@protocol WCRPrivateFriendBridgeLookup <NSObject>
++ (BOOL)shouldConcealUsername:(NSString *)username;
++ (BOOL)isSelectedUsername:(NSString *)username;
+@end
+
+static BOOL WCRConcealsPrivateFriend(NSString *username) {
+    if (!username.length) return NO;
+    Class<WCRPrivateFriendBridgeLookup> bridge = NSClassFromString(@"WCRPrivateFriendBridge");
+    return bridge ? [bridge shouldConcealUsername:username] : NO;
+}
 
 namespace {
 
@@ -173,6 +183,7 @@ static const NotifySites kNotifySites[] = {
     {"270627", 0x48a3c30, 0x48a5390, 0x17c41f0, 0x1841000, 0x8118730, 0x850cde0, 0},
     {"270692", 0x49e66b0, 0x49e7e70, 0x1832230, 0x18aec20, 0x848ced0, 0x8892790, 0},
     {"270860", 0x5122d60, 0x5124520, 0x1ccb0a0, 0x1d483d0, 0x8d2b5f0, 0x9144e30, 0},
+    {"270861", 0x5127b10, 0x51292d0, 0x1cceb40, 0x1d4be70, 0x8d19350, 0x9131cd0, 0},
 #else
     {"270627", 0x4146bf4, 0x4147ff4, 0x15e6088, 0x1658008, 0x861e120, 0x8a11280, 0},
     {
@@ -213,6 +224,18 @@ static const NotifySites kNotifySites[] = {
         0x1ad8968,
         0x928ac30,
         0x96a0880,
+        0,
+    },
+    {
+        // 270861（4.2.2.13）：复制 0x48d6474、析构 0x48d78cc、收件人 0x1a69394、
+        // 转发 0x1adb8a8，虚表 0x9272998，转发服务全局 0x9688720。
+        "270861",
+        0x48d6474,
+        0x48d78cc,
+        0x1a69394,
+        0x1adb8a8,
+        0x9272998,
+        0x9688720,
         0,
     },
 #endif
@@ -305,7 +328,8 @@ constexpr uint64_t kX86ForwardProbeOffset = 0x3d;
 bool Is421Build(const char *build) {
     return build && (strcmp(build, "270604") == 0 || strcmp(build, "270627") == 0 ||
                      strcmp(build, "270690") == 0 || strcmp(build, "270691") == 0 ||
-                     strcmp(build, "270692") == 0 || strcmp(build, "270860") == 0);
+                     strcmp(build, "270692") == 0 || strcmp(build, "270860") == 0 ||
+                     strcmp(build, "270861") == 0);
 }
 
 bool WideRecipient(const char *build) {
@@ -685,7 +709,8 @@ bool MakeTextShell(uint8_t *bytes) {
         const bool is270690 = gSites && (strcmp(gSites->build, "270690") == 0 ||
                                          strcmp(gSites->build, "270691") == 0 ||
                                          strcmp(gSites->build, "270692") == 0 ||
-                                         strcmp(gSites->build, "270860") == 0);
+                                         strcmp(gSites->build, "270860") == 0 ||
+                                         strcmp(gSites->build, "270861") == 0);
         const size_t *offsets = is270690 ? kStringOffsets270690 : kStringOffsets;
         const size_t count = is270690
             ? (sizeof(kStringOffsets270690) / sizeof(kStringOffsets270690[0]))
@@ -983,6 +1008,24 @@ void StoreWrap(const void *wrap) {
                 }
             }
         }
+        if (hasFrom || hasTo || hasSender) {
+            @autoreleasepool {
+                if (hasFrom) {
+                    NSString *fromStr = [NSString stringWithUTF8String:fromUsr.c_str()];
+                    if (WCRConcealsPrivateFriend(fromStr)) return;
+                }
+                if (hasTo) {
+                    NSString *toStr = [NSString stringWithUTF8String:toUsr.c_str()];
+                    if (WCRConcealsPrivateFriend(toStr)) return;
+                }
+                if (hasSender) {
+                    NSString *senderStr = [[NSString alloc] initWithBytes:senderUsr.data()
+                                                                   length:senderUsr.size()
+                                                                 encoding:NSUTF8StringEncoding];
+                    if (WCRConcealsPrivateFriend(senderStr)) return;
+                }
+            }
+        }
     }
 
     if (wantSnapshots && serverID != 0 && SnapshotType(type)) {
@@ -1238,6 +1281,7 @@ void SendNoticeOnce(const std::string &recipient, const std::string &body,
 void SendExtraContacts(const std::string &body, std::set<std::string> &sent) {
     NSArray<NSString *> *names = WCRContactNameNotifyUserNames();
     for (NSString *name in names) {
+        if (WCRConcealsPrivateFriend(name)) continue;
         std::string who = UTF8(name);
         SendNoticeOnce(who, body, "notice contact", sent);
     }
@@ -1259,9 +1303,11 @@ void Deliver(BOOL wantSelf, BOOL wantSession, BOOL wantContacts, BOOL wantForwar
              NSString *name, NSString *timeText, NSString *content,
              NSString *wxid, NSString *session, uint64_t serverID) {
     if (![NSThread isMainThread] || !gReady.load(std::memory_order_acquire)) return;
+    if (WCRConcealsPrivateFriend(session) || WCRConcealsPrivateFriend(wxid)) return;
     std::string selfID = UTF8(WCROriginalIDSelfWXID());
     std::string sessionID = UTF8(session);
     NSString *targetSession = WCRRecallNotifyTargetSession();
+    if (WCRConcealsPrivateFriend(targetSession)) targetSession = nil;
     std::string targetID = UTF8(targetSession);
     const bool selfOK = RecipientAllowed(selfID);
     if (!RecipientAllowed(targetID)) targetID = selfID;
@@ -1367,7 +1413,7 @@ BOOL WCRRecallNotifyPrepare(NSError **error) {
     const bool legacy = strcmp(gSites->build, "270135") == 0;
 #if defined(__x86_64__)
     if (strcmp(gSites->build, "270627") == 0 || strcmp(gSites->build, "270692") == 0 ||
-        strcmp(gSites->build, "270860") == 0) {
+        strcmp(gSites->build, "270860") == 0 || strcmp(gSites->build, "270861") == 0) {
         if (!VerifyX86Forward(slide, gSites->forwardMessage, error)) return NO;
     } else if (strcmp(gSites->build, "270416") == 0) {
         if (!VerifyBytes(slide, gSites->messageCopy, kX86CopyPrologue,
@@ -1559,6 +1605,7 @@ void WCRRecallNotifySendLeaveText(NSString *body, NSString *groupID) {
     RefreshFlags();
     if (!gReady.load(std::memory_order_acquire) ||
         !gLeaveMonitorActive.load(std::memory_order_acquire)) return;
+    if (WCRConcealsPrivateFriend(groupID)) return;
     const BOOL wantSelf = gLeaveNotifySelf.load(std::memory_order_acquire);
     const BOOL wantSession = gLeaveNotifySession.load(std::memory_order_acquire);
     if ((!wantSelf && !wantSession) || body.length == 0) return;
@@ -1567,6 +1614,7 @@ void WCRRecallNotifySendLeaveText(NSString *body, NSString *groupID) {
     NSString *groupCopy = [groupID copy] ?: @"";
     dispatch_async(dispatch_get_main_queue(), ^{
         @autoreleasepool {
+            if (WCRConcealsPrivateFriend(groupCopy)) return;
             std::string notice = UTF8(bodyCopy);
             if (notice.size() > kMaxNoticeBytes) notice.resize(kMaxNoticeBytes);
             if (notice.empty()) return;
@@ -1584,6 +1632,7 @@ void WCRRecallNotifySendLeaveText(NSString *body, NSString *groupID) {
 
 BOOL WCRRecallNotifySendTextToSession(NSString *session, NSString *body) {
     if (!session.length || !body.length || !NSThread.isMainThread) return NO;
+    if (WCRConcealsPrivateFriend(session)) return NO;
     NSError *error = nil;
     if (!WCRRecallNotifyPrepare(&error)) return NO;
     const std::string target = UTF8(session);
@@ -1639,6 +1688,7 @@ void WCRRecallNotifyOnUniqueRecall(NSString *name, NSString *timeText, NSString 
                                    NSString *wxid, NSString *session, uint64_t serverID) {
     RefreshFlags();
     if (!gMaster.load(std::memory_order_acquire) || !gReady.load(std::memory_order_acquire)) return;
+    if (WCRConcealsPrivateFriend(session) || WCRConcealsPrivateFriend(wxid)) return;
     const BOOL wantSelf = gNotifySelf.load(std::memory_order_acquire);
     const BOOL wantSession = gNotifySession.load(std::memory_order_acquire);
     const BOOL wantForward = gForwardSelf.load(std::memory_order_acquire);

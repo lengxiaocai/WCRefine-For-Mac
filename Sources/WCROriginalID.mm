@@ -18,6 +18,22 @@
 NSString *const WCROriginalIDFrontDidChangeNotification =
     @"WCROriginalIDFrontDidChangeNotification";
 
+@protocol WCRPrivateFriendBridgeLookup <NSObject>
++ (BOOL)shouldConcealUsername:(NSString *)username;
++ (BOOL)isSelectedUsername:(NSString *)username;
+@end
+
+static BOOL WCRConcealsPrivateFriend(NSString *username) {
+    if (!username.length) return NO;
+    static Class<WCRPrivateFriendBridgeLookup> bridge = nil;
+    static BOOL responds = NO;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        bridge = NSClassFromString(@"WCRPrivateFriendBridge");
+        responds = bridge != nil && [bridge respondsToSelector:@selector(shouldConcealUsername:)];
+    });
+    return responds ? [bridge shouldConcealUsername:username] : NO;
+}
 
 namespace {
 
@@ -242,6 +258,7 @@ void WCRObserveMessageObject(const void *object) {
         }
         const std::string &groupID = fromIsGroup ? fromUsr : toUsr;
         NSString *groupSession = [NSString stringWithUTF8String:groupID.c_str()];
+        if (WCRConcealsPrivateFriend(groupSession)) return;
         RecordSession(groupID, "群");
         // 群名依赖微信线程局部存储(TLS)里的库上下文，只在微信自己的调用栈有效。
         WCRGroupNameLearn(groupSession);
@@ -260,6 +277,8 @@ void WCRObserveMessageObject(const void *object) {
     else if (toUsr == self) session = fromUsr;
     else return;
     if (session.empty() || session == self) return;
+    NSString *peerSession = [NSString stringWithUTF8String:session.c_str()];
+    if (WCRConcealsPrivateFriend(peerSession)) return;
     RecordSession(session, KindForValue(session));
 }
 
@@ -287,6 +306,7 @@ extern "C" void WCROriginalIDNoteSelectedUsername(const void *username) {
         if (!ReadLibcppStringAt(username, value)) return;
         if (value.empty() || value.size() > kMaxValueBytes || !IsIDCharset(value)) return;
         NSString *session = [NSString stringWithUTF8String:value.c_str()];
+        if (WCRConcealsPrivateFriend(session)) return;
         TouchFront(value, KindForValue(value));
         WCRGroupNameLearn(session);
         WCRPostFrontChanged();
@@ -302,6 +322,7 @@ NSString *WCROriginalIDFrontValue(void) {
     }
     if (front.empty()) return @"";
     NSString *value = [NSString stringWithUTF8String:front.c_str()] ?: @"";
+    if (WCRConcealsPrivateFriend(value)) return @"";
     return value;
 }
 
@@ -328,6 +349,7 @@ NSArray<NSDictionary<NSString *, NSString *> *> *WCROriginalIDRecentSessions(voi
     otherDay.dateFormat = @"M/d HH:mm";
     for (const auto &record : snapshot) {
         NSString *value = [NSString stringWithUTF8String:record.value.c_str()] ?: @"";
+        if (WCRConcealsPrivateFriend(value)) continue;
         NSDate *date = [NSDate dateWithTimeIntervalSince1970:record.lastSeen];
         NSString *seen = [[NSCalendar currentCalendar] isDateInToday: date]
             ? [today stringFromDate:date]

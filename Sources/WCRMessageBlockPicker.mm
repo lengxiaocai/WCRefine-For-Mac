@@ -6,6 +6,17 @@
 
 #import <AppKit/AppKit.h>
 
+@protocol WCRPrivateFriendBridgeLookup <NSObject>
++ (BOOL)shouldConcealUsername:(NSString *)username;
++ (BOOL)isSelectedUsername:(NSString *)username;
+@end
+
+static BOOL WCRConcealsPrivateFriend(NSString *username) {
+    if (!username.length) return NO;
+    Class<WCRPrivateFriendBridgeLookup> bridge = NSClassFromString(@"WCRPrivateFriendBridge");
+    return bridge ? [bridge shouldConcealUsername:username] : NO;
+}
+
 static NSString *Trimmed(NSString *value) {
     if (![value isKindOfClass:[NSString class]]) return @"";
     return [value stringByTrimmingCharactersInSet:
@@ -22,6 +33,7 @@ static void AddPickerRow(NSMutableArray<NSMutableDictionary<NSString *, id> *> *
                          NSSet<NSString *> *blocked) {
     NSString *who = Trimmed(userName);
     if (!WCRMessageBlockValidSessionID(who) || [seen containsObject:who]) return;
+    if (WCRConcealsPrivateFriend(who)) return;
     NSString *title = WCRContactNameDisplay(who);
     if (title.length == 0) title = who;
     [rows addObject:[@{
@@ -202,6 +214,10 @@ shouldEditTableColumn:(NSTableColumn *)column
         [alert beginSheetModalForWindow:self.window completionHandler:nil];
         return;
     }
+    if (WCRConcealsPrivateFriend(who)) {
+        self.addField.stringValue = @"";
+        return;
+    }
     for (NSMutableDictionary *row in self.rows) {
         if ([row[@"userName"] isEqualToString:who]) {
             row[@"blocked"] = @YES;
@@ -243,7 +259,19 @@ shouldEditTableColumn:(NSTableColumn *)column
         [alert beginSheetModalForWindow:self.window completionHandler:nil];
         return;
     }
-    if (!WCRMessageBlockReplaceSessions(chosen)) {
+    NSMutableArray<NSString *> *sessions = [NSMutableArray array];
+    for (NSString *saved in WCRMessageBlockSessions()) {
+        if (!WCRMessageBlockValidSessionID(saved) || !WCRConcealsPrivateFriend(saved)) continue;
+        if ([sessions containsObject:saved]) continue;
+        [sessions addObject:saved];
+        if (sessions.count >= 256) break;
+    }
+    for (NSString *who in chosen) {
+        if (sessions.count >= 256) break;
+        if ([sessions containsObject:who]) continue;
+        [sessions addObject:who];
+    }
+    if (!WCRMessageBlockReplaceSessions(sessions)) {
         NSAlert *alert = [[NSAlert alloc] init];
         alert.messageText = @"无法保存屏蔽名单";
         alert.informativeText = @"名单没有写入。请减少勾选后再试。";

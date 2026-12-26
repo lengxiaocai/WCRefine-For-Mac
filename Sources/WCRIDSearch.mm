@@ -225,6 +225,11 @@ const IDSearchX86Sites kIDSearchX86Sites[] = {
         0x5f5cfb0, 0x5f8bd70, 0x5f8b620, 0x5f8c640, 0x5f8c6d0, 0x5f8c470,
         0x2f44f60, 0x2f45460,
     },
+    {
+        "270861", 0x2f19010, 0x501ab20, 0x5b524b0, 0x5b54e50, 0x5b54cf0,
+        0x5f4c560, 0x5f7b320, 0x5f7abd0, 0x5f7bbf0, 0x5f7bc80, 0x5f7ba20,
+        0x2f48af0, 0x2f48ff0,
+    },
 };
 
 const IDSearchX86Sites *IDSearchX86SitesFor(const char *build) {
@@ -1023,7 +1028,7 @@ std::shared_ptr<void> WCRSearchContactFtsHook(void *engine,
 
     result = original(engine, query, isPinyin, cancelFlag, flag);
 
-    // 先执行过滤谓词，避免虚增 existingCount。
+    // 无论是否来自 Caller 2，都先执行 Private Friend 过滤，防止私密好友泄漏且避免虚增 existingCount。
     if (result.get()) {
         if (auto filter = gPostFilter.load(std::memory_order_acquire)) {
             filter(result.get());
@@ -1114,17 +1119,18 @@ BOOL WCRIDSearchInstall(const WCRPatchProfile *profile, NSError **error) {
     const bool is270627 = strcmp(sites->build, "270627") == 0;
     const bool is270692 = strcmp(sites->build, "270692") == 0;
     const bool is270860 = strcmp(sites->build, "270860") == 0;
-    if (is270627 || is270692 || is270860) {
+    const bool is270861 = strcmp(sites->build, "270861") == 0;
+    if (is270627 || is270692 || is270860 || is270861) {
         entryWindow = reinterpret_cast<const uint8_t *>(search421);
         struct Probe {
             uintptr_t address;
             uint32_t words[8];
             NSString *label;
         };
-        const uint32_t ctorW6 = is270860 ? 0x2086E800u : (is270627 ? 0x7126E800u : 0x5196E800u);
-        const uint32_t ctorW7 = is270860 ? 0x570F028Eu : (is270627 ? 0x570F026Du : 0x570F028Au);
-        const uint32_t getHandleW4 = is270860 ? 0xDDD5CB05u : (is270627 ? 0xAEBAAB05u : 0xCF10DB05u);
-        const uint32_t getInnerW4 = is270860 ? 0x02DDAC2Cu : (is270627 ? 0x02AE910Cu : 0x02CEE73Cu);
+        const uint32_t ctorW6 = is270861 ? 0xC176E800u : (is270860 ? 0x2086E800u : (is270627 ? 0x7126E800u : 0x5196E800u));
+        const uint32_t ctorW7 = is270861 ? 0x570F028Cu : (is270860 ? 0x570F028Eu : (is270627 ? 0x570F026Du : 0x570F028Au));
+        const uint32_t getHandleW4 = is270861 ? 0xDC7B3B05u : (is270860 ? 0xDDD5CB05u : (is270627 ? 0xAEBAAB05u : 0xCF10DB05u));
+        const uint32_t getInnerW4 = is270861 ? 0x02DC519Cu : (is270860 ? 0x02DDAC2Cu : (is270627 ? 0x02AE910Cu : 0x02CEE73Cu));
         const Probe probes[] = {
             {ctorAddr, {0xE5894855, 0x56415741, 0x49535441, 0x8949D789, 0xFB8948F4, 0x000030BF,
                         ctorW6, ctorW7}, @"搜索结果构造"},
@@ -1292,6 +1298,9 @@ BOOL WCRIDSearchInstall(const WCRPatchProfile *profile, NSError **error) {
         } else if (strcmp(profile->buildVersion, "270860") == 0) {
             c2Start = slide + 0x2af7eb4;
             c2End = slide + 0x2af8348;
+        } else if (strcmp(profile->buildVersion, "270861") == 0) {
+            c2Start = slide + 0x2afaf34;
+            c2End = slide + 0x2afb3c8;
         }
     }
     gCaller2Start.store(c2Start, std::memory_order_release);

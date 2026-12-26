@@ -28,6 +28,289 @@ typedef struct {
     uint8_t replacement[12];
 } WCRX86Patch;
 
+typedef struct {
+    // Session list (Tier 0) — ChatMasterViewModel
+    uint64_t sessionInitAddress;
+    uint8_t  sessionInitPrologue[16];
+    uint8_t  sessionInitHookLen;
+
+    uint64_t sessionDtorAddress;
+    uint8_t  sessionDtorPrologue[16];
+    uint8_t  sessionDtorHookLen;
+
+    uint64_t sessionRebuildAddress;
+    uint8_t  sessionRebuildPrologue[16];
+    uint8_t  sessionRebuildHookLen;
+
+    uint64_t sessionReloadAddress;
+    uint8_t  sessionReloadPrologue[16];
+    uint64_t sessionUpdateUnreadAddress;
+    uint8_t  sessionUpdateUnreadPrologue[16];
+
+    // Search box unlock + clear (Tier 0)
+    uint64_t chatSearchInputAddress;
+    uint8_t  chatSearchInputPrologue[16];
+    uint8_t  chatSearchInputHookLen;
+
+    uint64_t chatSearchFinishAddress;
+    uint8_t  chatSearchFinishPrologue[16];
+
+    uint64_t contactSearchInputAddress;
+    uint8_t  contactSearchInputPrologue[16];
+    uint8_t  contactSearchInputHookLen;
+
+    uint64_t popoverSearchChangedAddress;
+    uint8_t  popoverSearchChangedPrologue[16];
+    uint8_t  popoverSearchChangedHookLen;
+
+    uint64_t popoverDismissAddress;
+    uint8_t  popoverDismissPrologue[16];
+
+    uint64_t popoverFinishSignalAddress;
+    uint8_t  popoverFinishSignalPrologue[16];
+
+    // Search FTS result filtering (Tier 0)
+    uint64_t contactFtsItemDtorAddress;
+    uint8_t  contactFtsItemDtorPrologue[16];
+
+    uint64_t chatroomMemberFtsAddress;
+    uint8_t  chatroomMemberFtsPrologue[16];
+    uint8_t  chatroomMemberFtsHookLen;
+
+    uint64_t chatroomMemberFtsItemDtorAddress;
+    uint8_t  chatroomMemberFtsItemDtorPrologue[16];
+
+    uint64_t msgFtsShardSearchAddress;
+    uint8_t  msgFtsShardSearchPrologue[16];
+    uint8_t  msgFtsShardSearchHookLen;
+
+    uint64_t msgFtsName2IdResolveAddress;
+    uint8_t  msgFtsName2IdResolvePrologue[8];
+
+    // Contact list hiding & live refresh (Tier 1)
+    uint64_t contactSectionReplaceAddress;
+    uint8_t  contactSectionReplacePrologue[16];
+    uint8_t  contactSectionReplaceHookLen;
+
+    uint64_t contactSectionRemoveAddress;
+    uint8_t  contactSectionRemovePrologue[16];
+
+    uint64_t contactUIMgrUpsertAddress;
+    uint8_t  contactUIMgrUpsertPrologue[16];
+    uint8_t  contactUIMgrUpsertHookLen;
+
+    uint64_t contactUIMgrInsertSecAddress;
+    uint8_t  contactUIMgrInsertSecPrologue[16];
+    uint8_t  contactUIMgrInsertSecHookLen;
+
+    uint64_t contactUIMgrGetDataModelAddress;
+    uint8_t  contactUIMgrGetDataModelPrologue[16];
+
+    uint64_t contactDataModelGetSectionsAddress;
+    uint8_t  contactDataModelGetSectionsPrologue[16];
+
+    // Active chat guard & standalone pop-out window close (Tier 1)
+    uint64_t sessionSelectByIndexAddress;
+    uint8_t  sessionSelectByIndexPrologue[16];
+
+    uint64_t sessionSetSelectedAddress;
+    uint8_t  sessionSetSelectedPrologue[16];
+    uint8_t  sessionSetSelectedHookLen;
+
+    uint64_t sessionSelectByUsernameAddress;
+    uint8_t  sessionSelectByUsernamePrologue[16];
+    uint8_t  sessionSelectByUsernameHookLen;
+
+    uint64_t openSingleWindowAddress;
+    uint8_t  openSingleWindowPrologue[16];
+    uint8_t  openSingleWindowHookLen;
+
+    uint64_t singleWindowSvcGetAddress;
+    uint8_t  singleWindowSvcGetPrologue[16];
+
+    uint64_t appGlobalPtrAddress;
+    uint64_t appContextGetAddress;
+    uint64_t widgetCloseHelperAddress;
+    uint8_t  widgetCloseHelperPrologue[16];
+
+    // Forward picker filtering (Tier 1)
+    uint64_t fwdRecentIsExcludedAddress;
+    uint8_t  fwdRecentIsExcludedPrologue[16];
+    uint8_t  fwdRecentIsExcludedHookLen;
+
+    // Phase-2: XSearchField::clear (Contacts search box clear when popover is nil)
+    uint64_t xSearchFieldClearAddress;
+    uint8_t  xSearchFieldClearPrologue[16];
+
+    // Phase-2: On-demand live ChatMasterViewModel & ContactsUIManager resolvers
+    uint8_t  appContextGetPrologue[16];
+    uint8_t  appContextGetPrologueLen;
+
+    uint64_t qMetaObjectCastAddress;
+    uint8_t  qMetaObjectCastPrologue[16];
+    uint64_t mainWindowMetaObjectAddress;
+    uint64_t chatMasterViewMetaObjectAddress;
+
+    uint64_t serviceLocatorInstanceAddress;
+    uint8_t  serviceLocatorInstancePrologue[16];
+    uint8_t  serviceLocatorInstancePrologueLen;
+
+    uint64_t serviceContextGetServiceAddress;
+    uint8_t  serviceContextGetServicePrologue[16];
+    uint64_t contactsUIMgrKeyVtableAddress;
+
+    uint64_t contactsUIMgrDtorAddress;
+    uint8_t  contactsUIMgrDtorPrologue[16];
+    uint8_t  contactsUIMgrDtorHookLen;
+
+    // Phase-2: VoIP OnRecvInvite call suppression
+    uint64_t voipOnRecvInviteAddress;
+    uint8_t  voipOnRecvInvitePrologue[16];
+    uint8_t  voipOnRecvInviteHookLen;
+
+    // Phase-2: Moments / SNS timeline UI filtering
+    uint64_t snsBuildFeedVMsAddress;
+    uint8_t  snsBuildFeedVMsPrologue[16];
+    uint8_t  snsBuildFeedVMsHookLen;
+
+    uint64_t snsAddSingleItemAddress;
+    uint8_t  snsAddSingleItemPrologue[16];
+    uint8_t  snsAddSingleItemHookLen;
+
+    // Phase-2: Empty-query Recent Search dropdown filtering
+    uint64_t recentSearchLoadedAddress;
+    uint8_t  recentSearchLoadedPrologue[16];
+    uint8_t  recentSearchLoadedHookLen;
+
+    // Phase-2: Complete Forward/Share/Create-Group Picker filtering
+    uint64_t pickerDmLoadedThunkAddress;
+    uint8_t  pickerDmLoadedThunkPrologue[16];
+    uint8_t  pickerDmLoadedThunkHookLen;
+
+    uint64_t pickerDmUpdatedThunkAddress;
+    uint8_t  pickerDmUpdatedThunkPrologue[16];
+    uint8_t  pickerDmUpdatedThunkHookLen;
+
+    uint64_t pickerDualDmChangedAddress;
+    uint8_t  pickerDualDmChangedPrologue[16];
+    uint8_t  pickerDualDmChangedHookLen;
+
+    uint64_t fwdRecentGetPrimaryAddress;
+    uint8_t  fwdRecentGetPrimaryPrologue[16];
+    uint8_t  fwdRecentGetPrimaryHookLen;
+
+    uint64_t fwdRecentGetSecondaryAddress;
+    uint8_t  fwdRecentGetSecondaryPrologue[16];
+    uint8_t  fwdRecentGetSecondaryHookLen;
+
+    // Phase-2: Chat #wcrmy <password> outgoing send interception
+    uint64_t chatSendHandlerAddress;
+    uint8_t  chatSendHandlerPrologue[16];
+    uint8_t  chatSendHandlerHookLen;
+
+    // Phase-2: Session right-click context menu quick-add/remove
+    uint64_t sessionContextMenuAddress;
+    uint8_t  sessionContextMenuPrologue[16];
+    uint8_t  sessionContextMenuHookLen;
+
+    uint64_t xMenuPopupAddress;
+    uint8_t  xMenuPopupPrologue[16];
+    uint8_t  xMenuPopupHookLen;
+
+    uint64_t xMenuAddItemAddress;
+    uint8_t  xMenuAddItemPrologue[16];
+    uint64_t xMenuNormalStylePtrAddress;
+
+    uint64_t sessionCellGetUsernameAddress;
+    uint8_t  sessionCellGetUsernamePrologue[16];
+
+    uint64_t qStringFromUtf8Address;
+    uint8_t  qStringFromUtf8Prologue[16];
+
+    uint64_t qArrayDataDeallocateAddress;
+    uint8_t  qArrayDataDeallocatePrologue[16];
+
+    uint64_t qObjectConnectImplAddress;
+    uint8_t  qObjectConnectImplPrologue[16];
+
+    uint64_t qConnectionDtorAddress;
+    uint8_t  qConnectionDtorPrologue[16];
+
+    uint64_t qActionTriggeredAddress;
+    uint64_t qActionStaticMetaObjectAddress;
+
+    // Phase-3: Global & per-chat Files/Links/Media search (message_resource.db)
+    uint64_t msgResourceSearchGlobalAddress;
+    uint8_t  msgResourceSearchGlobalPrologue[16];
+    uint8_t  msgResourceSearchGlobalHookLen;
+
+    uint64_t msgResourceSearchPerChatAddress;
+    uint8_t  msgResourceSearchPerChatPrologue[16];
+    uint8_t  msgResourceSearchPerChatHookLen;
+
+    // Phase-3: Favorites search (favorite_fts.db) & Favorites main list UI
+    uint64_t favFtsSearchByKeywordAddress;
+    uint8_t  favFtsSearchByKeywordPrologue[16];
+    uint8_t  favFtsSearchByKeywordHookLen;
+
+    uint64_t favFtsSearchFilteredAddress;
+    uint8_t  favFtsSearchFilteredPrologue[16];
+    uint8_t  favFtsSearchFilteredHookLen;
+
+    uint64_t favItemMoveAssignAddress;
+    uint8_t  favItemMoveAssignPrologue[16];
+
+    uint64_t favItemDtorAddress;
+    uint8_t  favItemDtorPrologue[16];
+
+    uint64_t favListShouldIncludeAddress;
+    uint8_t  favListShouldIncludePrologue[16];
+    uint8_t  favListShouldIncludeHookLen;
+
+    uint64_t favListOnBatchGetAddress;
+    uint8_t  favListOnBatchGetPrologue[16];
+    uint8_t  favListOnBatchGetHookLen;
+
+    uint64_t favDetailListSetItemsAddress;
+    uint8_t  favDetailListSetItemsPrologue[16];
+    uint8_t  favDetailListSetItemsHookLen;
+
+    // Phase-3: Moments likes & comments on third-party posts (FeedLikeCommentVM)
+    uint64_t snsLikeCommentVMCtorAddress;
+    uint8_t  snsLikeCommentVMCtorPrologue[16];
+    uint8_t  snsLikeCommentVMCtorHookLen;
+
+    uint64_t snsFeedBaseSetDataItemAddress;
+    uint8_t  snsFeedBaseSetDataItemPrologue[16];
+    uint8_t  snsFeedBaseSetDataItemHookLen;
+
+    uint64_t snsLikeCommentVMVtableAddress;
+
+    // Phase-3: Moments interaction notification inbox & unread summary
+    uint64_t snsLoadMessagesFromDBAddress;
+    uint8_t  snsLoadMessagesFromDBPrologue[16];
+    uint8_t  snsLoadMessagesFromDBHookLen;
+
+    uint64_t snsBuildUnreadMsgSummaryAddress;
+    uint8_t  snsBuildUnreadMsgSummaryPrologue[16];
+    uint8_t  snsBuildUnreadMsgSummaryHookLen;
+
+    // Group/profile card non-friend disguise (ProfileViewModelBase::NotifyDataUpdated)
+    uint64_t profileNotifyDataUpdatedAddress;
+    uint8_t  profileNotifyDataUpdatedPrologue[16];
+    uint8_t  profileNotifyDataUpdatedHookLen;
+
+    // Optional per-build C++ struct/vtable offsets (0 = 270692 default).
+    uint32_t contactSearchFieldOffset;
+    uint32_t contactSearchPopoverWeakDataOffset;
+    uint32_t contactSearchPopoverOffset;
+    uint32_t mainWindowGetChatMasterViewVtableOffset;
+    uint32_t chatMasterViewModelOffset;
+    uint32_t chatInputViewGuardOffset;
+    uint32_t chatInputViewEditOffset;
+    uint32_t chatInputEditClearVtableOffset;
+    uint32_t profileVMDataPtrOffset;
+} WCRPrivateFriendProfile;
 
 typedef struct {
     const char *shortVersion;
@@ -247,6 +530,7 @@ typedef struct {
     /// Simple byte patches for x86_64-only features.
     const WCRX86Patch * _Nullable x86Patches;
     uint32_t x86PatchCount;
+    const WCRPrivateFriendProfile * _Nullable privateFriendProfile;
     /// CPU type this profile applies to. 0 means CPU_TYPE_ARM64.
     uint32_t cpuType;
 } WCRPatchProfile;
@@ -290,7 +574,7 @@ BOOL WCRInstallNullProfileGuard(NSError **error);
 
 /// 270604：公众号搜索的上报在 0x2ff880 调用 nlohmann::json::dump
 /// （补丁窗口 0x2ff868）。270690 的窗口在 0x3058e8，270691/270692 在 0x305a28，
-/// 270860 在 0x336168。
+/// 270860 在 0x336168，270861 在 0x3361e8。
 /// w4=0 是 error_handler::strict。log_buffer 里的历史词若含非法 UTF-8，
 /// dump 抛 type_error，调用方没有 catch，进程 abort。
 /// 这 28 字节只出现一次。把 mov w4,#0 改成 mov w4,#1（replace），
@@ -301,15 +585,15 @@ BOOL WCRInstallBrandSearchDumpGuard(NSError **error);
 /// onVoiceTextUpdated（0x4fe5d8）和 onVoiceTranscribing（0x4fe3bc）
 /// 的 cbz 在 +0x4c0 为空时仍跳进去读 +0x538，空指针闪退。
 /// 270691/270692 同一对回调在 0x4fe718 和 0x4fe4fc；270860 字段整体后移 +0x18，
-/// 回调在 0x536518 和 0x5362d4，cbz 相对跳转目标编码不变。
+/// 回调在 0x536518 和 0x5362d4（270861 在 0x536598 和 0x536354），cbz 相对跳转目标编码不变。
 /// 两处各 24 字节只出现一次。把 cbz 改跳到清理并返回。
 /// 字节对不上就不写。其它构建直接返回 YES。
 BOOL WCRInstallVoiceTextViewNullGuard(NSError **error);
 
-/// 270692 / 270860：取消息展示文案的 0x659cc0（270860 为 0x6d6980）把 MessageData + 0x218
+/// 270692 / 270860 / 270861：取消息展示文案的 0x659cc0（270860 为 0x6d6980，270861 为 0x6d6a00）把 MessageData + 0x218
 /// 的 shared_ptr dynamic_cast 后不判空就读 [x21, #0x1c4]。shared_ptr 为空或转换失败时
 /// x21 = 0，直接读 0x1c4 闪退。
-/// 在空路径 0x659d50（270860 为 0x6d6a10）清零 shared_ptr 槽位后改跳自撤文案分支；
+/// 在空路径 0x659d50（270860 为 0x6d6a10，270861 为 0x6d6a90）清零 shared_ptr 槽位后改跳自撤文案分支；
 /// orr w8, w0, w22 保持原样，x21 有效的系统提示（群退群等）
 /// 不受影响。字节对不上就不写。其它构建直接返回 YES。
 BOOL WCRInstallDisplayTextNullGuard(NSError **error);

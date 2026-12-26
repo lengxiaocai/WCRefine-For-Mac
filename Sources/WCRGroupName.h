@@ -12,7 +12,7 @@ NSString * _Nullable WCRGroupNameTitle(NSString * _Nullable sessionID);
 /// 从微信内存联系人缓存同步读取联系人/群展示名（不触发 SQLite/协程，主线程及任意线程安全）。
 /// 优先顺序：备注 > 昵称 > 微信号（仅好友/本人）。
 /// 未登录、缓存未命中、未知用户名或结果为空/与 userName 相同时返回 nil。
-/// 只读，不写入 WCRContactName 持久化缓存。
+/// 只读，不写入 WCRContactName 持久化缓存（可安全用于私密好友 UI）。
 NSString * _Nullable WCRContactShowNameLive(NSString * _Nullable userName);
 
 NS_ASSUME_NONNULL_END

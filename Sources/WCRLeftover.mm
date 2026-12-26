@@ -170,6 +170,40 @@ static BOOL FileExists(NSURL *url) {
     return url && [[NSFileManager defaultManager] fileExistsAtPath:url.path];
 }
 
+static BOOL WCRFolderContainsPrivateFriendFiles(NSString *directory, NSFileManager *files) {
+    if (directory.length == 0) return NO;
+    BOOL isDir = NO;
+    if (![files fileExistsAtPath:directory isDirectory:&isDir] || !isDir) return NO;
+    NSString *mainPlist = [directory stringByAppendingPathComponent:@"private-friends.plist"];
+    if ([files fileExistsAtPath:mainPlist]) return YES;
+    NSString *backupsDir = [directory stringByAppendingPathComponent:@"backups"];
+    BOOL backupsIsDir = NO;
+    if ([files fileExistsAtPath:backupsDir isDirectory:&backupsIsDir] && backupsIsDir) {
+        NSArray<NSString *> *entries = [files contentsOfDirectoryAtPath:backupsDir error:nil];
+        for (NSString *name in entries) {
+            if ([name hasPrefix:@"private-friends-"] && [name hasSuffix:@".plist"]) {
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+
+static BOOL WCRDirectoryContainsPrivateFriendConfig(NSString *path) {
+    if (path.length == 0) return NO;
+    NSFileManager *files = [NSFileManager defaultManager];
+    NSArray<NSString *> *candidates = @[
+        path,
+        [path stringByAppendingPathComponent:@"WCRefine"],
+        [path stringByAppendingPathComponent:@"Library/Application Support/WCRefine"],
+        [path stringByAppendingPathComponent:@"Data/Library/Application Support/WCRefine"],
+    ];
+    for (NSString *candidate in candidates) {
+        if (WCRFolderContainsPrivateFriendFiles(candidate, files)) return YES;
+    }
+    return NO;
+}
+
 static WCRLeftoverItem *MakeItem(NSString *identifier,
                                  NSString *title,
                                  NSURL *url,
@@ -182,19 +216,26 @@ static WCRLeftoverItem *MakeItem(NSString *identifier,
     if (!FileExists(url)) return nil;
     NSString *resolved = url.URLByResolvingSymlinksInPath.path ?: url.path;
     if (!preferenceKeysOnly && !WCRLeftoverPathIsSafeToTrash(resolved)) return nil;
+    BOOL hasPrivateFriendConfig = !preferenceKeysOnly &&
+        (WCRDirectoryContainsPrivateFriendConfig(url.path) ||
+         WCRDirectoryContainsPrivateFriendConfig(resolved));
     WCRLeftoverItem *item = [[WCRLeftoverItem alloc] init];
     item.identifier = identifier;
     item.title = title;
     item.url = url;
     item.byteSize = preferenceKeysOnly ? 0 : AllocatedSize(url);
-    item.selectedByDefault = selected;
+    item.containsPrivateFriendConfig = hasPrivateFriendConfig;
+    item.selectedByDefault = hasPrivateFriendConfig ? NO : selected;
     item.preferenceKeysOnly = preferenceKeysOnly;
     item.runningBundleIdentifier = runningBundleIdentifier;
     item.quitsShareHelpers = quitsShareHelpers;
     NSString *path = DisplayPath(url.path, home);
-    item.detail = detailPrefix.length
+    NSString *baseDetail = detailPrefix.length
         ? [NSString stringWithFormat:@"%@ · %@", detailPrefix, path]
         : [NSString stringWithFormat:@"%@ · %@", WCRLeftoverFormatSize(item.byteSize), path];
+    item.detail = hasPrivateFriendConfig
+        ? [NSString stringWithFormat:@"%@ · 含私密好友配置，默认不勾选以免误删", baseDetail]
+        : baseDetail;
     return item;
 }
 

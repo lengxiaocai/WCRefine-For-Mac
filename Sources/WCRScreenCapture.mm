@@ -18,10 +18,13 @@ static os_log_t WCRScreenLog(void) {
 static IMP gOriginalSetSharingType = NULL;
 static std::atomic<bool> gBypassEnabled{false};
 
-/// 截图遮罩先 setLevel:NSStatusWindowLevel 再 setSharingType:None。
+/// 截图遮罩先 setLevel:NSStatusWindowLevel 再 setSharingType:None；
+/// 私密好友相关窗口（管理窗、HUD 提示、未读圆点）均以 WCRPrivateFriend 为类名前缀，
+/// 必须保持 NSWindowSharingNone，避免录屏或共享屏幕泄露。
 /// 主窗口停在普通层级，防截图策略只改 sharingType。
 static BOOL WCRWindowIsCaptureOverlay(NSWindow *window) {
-    return window.level >= NSStatusWindowLevel;
+    return window.level >= NSStatusWindowLevel ||
+           [NSStringFromClass([window class]) hasPrefix:@"WCRPrivateFriend"];
 }
 
 static void WCRWindowSetSharingType(id self, SEL _cmd, NSWindowSharingType type) {

@@ -2,6 +2,7 @@
 
 #import "WCRCodePatch.h"
 #import "WCREmoticonSave.h"
+#import "WCRImageToEmoticon.h"
 #import "WCRLibcppString.h"
 #import "WCRMessageDecrypt.h"
 #import "WCRX86Hook.h"
@@ -343,6 +344,16 @@ static const RepeatSites kRepeatSites[] = {
         0x78f7e14, 0x78f808a, 0x7641960, 0x5122d60, 0x5124520, 0x1ccb0a0,
         0x1d483d0, 0x913e230, 0xf37370, 0xf37820, 0x256ec0, 0x8d2b5f0,
     },
+    {
+        // 270861（4.2.2.13）x86_64：菜单 0xf36410，添加项 0xf35d80，标题 0x7694290。
+        // operator new 0x78e6cb4，1 参 operator delete 0x78e6f2a，标题释放 0x7630960。
+        // 菜单样式 0x912b0d0（*0x8ba9360），动作表 0x8dcb4b8（+0x10 clone 0x6397bac，
+        // +0x28 dtor 0x6397c0e，+0x30 invoke 0x6397c18）。
+        "270861",
+        0xf36410, 0xf35d80, 0x7694290, 0x8dcb4b8, 0x6397bac, 0x6397c18,
+        0x78e6cb4, 0x78e6f2a, 0x7630960, 0x5127b10, 0x51292d0, 0x1cceb40,
+        0x1d4be70, 0x912b0d0, 0xf36dc0, 0xf37270, 0x256ec0, 0x8d19350,
+    },
 #else
     {
         "270627",
@@ -429,6 +440,32 @@ static const RepeatSites kRepeatSites[] = {
         0x214e90,
         0x928ac30,
     },
+    {
+        // 270861（4.2.2.13）：菜单 0xdf6034，添加项 0xdf5a44，标题 0x6cafe18。
+        // operator new 0x6ebe24c，1 参 operator delete 0x6ebe738，标题释放 0x6c5727c。
+        // 菜单样式 0x9681c20（*0x9102270，BSS），动作表 0x9325f70（+0x10 clone 0x5a6ef6c，
+        // +0x28 dtor 0x5a6efd8，+0x30 invoke 0x5a6efdc）。
+        // 消息复制 0x48d6474 / 析构 0x48d78cc 布局与 270860 一致，虚表 0x9272998。
+        "270861",
+        0xdf6034,
+        0xdf5a44,
+        0x6cafe18,
+        0x9325f70,
+        0x5a6ef6c,
+        0x5a6efdc,
+        0x6ebe24c,
+        0x6ebe738,
+        0x6c5727c,
+        0x48d6474,
+        0x48d78cc,
+        0x1a69394,
+        0x1adb8a8,
+        0x9681c20,
+        0xdf6814,
+        0xdf6d18,
+        0x214f10,
+        0x9272998,
+    },
 #endif
 };
 
@@ -439,13 +476,14 @@ static bool Is421Build(const char *build) {
     return build && (strcmp(build, "270604") == 0 || strcmp(build, "270627") == 0 ||
                      strcmp(build, "270690") == 0 ||
                      strcmp(build, "270691") == 0 || strcmp(build, "270692") == 0 ||
-                     strcmp(build, "270860") == 0);
+                     strcmp(build, "270860") == 0 || strcmp(build, "270861") == 0);
 }
 #endif
 
 static bool Uses270690MessageLayout(const char *build) {
     return build && (strcmp(build, "270690") == 0 || strcmp(build, "270691") == 0 ||
-                     strcmp(build, "270692") == 0 || strcmp(build, "270860") == 0);
+                     strcmp(build, "270692") == 0 || strcmp(build, "270860") == 0 ||
+                     strcmp(build, "270861") == 0);
 }
 
 static const RepeatSites *RepeatSitesFor(const char *build) {
@@ -457,9 +495,11 @@ static const RepeatSites *RepeatSitesFor(const char *build) {
 }
 
 constexpr uint32_t kRepeatKey = 1001;
-// 微信 buildMenu 按 key 排序并按 key/1000 分组插分割线；1000/1001/1003 都在第一组且不与内置图标冲突。
+// 微信 buildMenu 按 key 排序并按 key/1000 分组插分割线；1000/1001/1003/1004 都在第一组且不与内置图标冲突。
 constexpr uint32_t kDecryptKey = 1000;
 constexpr uint32_t kEmoticonSaveKey = 1003;
+constexpr uint32_t kImageToEmoticonKey = 1004;
+constexpr uint32_t kMessageTypeImage = 3;
 constexpr uint32_t kMessageTypeEmoticon = 47;
 constexpr uint32_t kMenuFlags = 2;
 // 原生转发 action（0x647a00）从 model+0x120 读取 MessageData：
@@ -497,6 +537,7 @@ static std::atomic_bool gInstalled(false);
 static std::atomic_bool gEnabled(false);
 static std::atomic_bool gDecryptEnabled(false);
 static std::atomic_bool gEmoticonSaveEnabled(false);
+static std::atomic_bool gImageToEmoticonEnabled(false);
 static std::atomic_bool gMenuIconFillEnabled(false);
 static std::atomic_bool gInFlight(false);
 static std::atomic<uintptr_t> gSlide(0);
@@ -752,6 +793,7 @@ enum class RepeatPayloadKind : uint8_t {
     Repeat = 0,
     Decrypt = 1,
     EmoticonSave = 2,
+    ImageToEmoticon = 3,
 };
 
 /// MenuData 的 native copy/destroy pair. The storage itself must stay aligned
@@ -767,8 +809,9 @@ struct RepeatPayload {
     uint32_t subtype = 0;
     uint64_t sourceID = 0;
 
-    RepeatPayload(const void *source, std::string sourceSession)
-        : kind(RepeatPayloadKind::Repeat),
+    RepeatPayload(const void *source, std::string sourceSession,
+                  RepeatPayloadKind payloadKind = RepeatPayloadKind::Repeat)
+        : kind(payloadKind),
           hasMessageCopy(true),
           session(std::move(sourceSession)) {
         memset(message, 0, sizeof(message));
@@ -1545,6 +1588,92 @@ static void AppendEmoticonSaveItem(void *menuObject) {
     }
 }
 
+static void AppendImageToEmoticonItem(void *menuObject) {
+    if (!gMessageCopy) return;
+    auto *base = reinterpret_cast<uint8_t *>(menuObject);
+    uintptr_t begin = 0;
+    uintptr_t end = 0;
+    if (!SafeRead(base + 8, &begin, sizeof(begin)) ||
+        !SafeRead(base + 16, &end, sizeof(end)) ||
+        !PlausiblePointer(begin) || end <= begin) {
+        return;
+    }
+    const uint64_t span = end - begin;
+    if (span % kMenuItemStride != 0) return;
+    const uint64_t count = span / kMenuItemStride;
+    if (count == 0 || count > static_cast<uint64_t>(kMaxMenuItems)) return;
+    if (MenuHasKey(reinterpret_cast<const uint8_t *>(begin), count, kImageToEmoticonKey, nullptr)) return;
+
+    uint32_t type = 0;
+    uint64_t sourceID = 0;
+    std::string session;
+    if (!ReadMessageHeader(menuObject, &type, &sourceID, &session)) {
+        return;
+    }
+    if (type != kMessageTypeImage) return;
+
+    try {
+        auto payload = std::make_shared<RepeatPayload>(
+            static_cast<uint8_t *>(menuObject) + kMessageDataOffset,
+            std::move(session),
+            RepeatPayloadKind::ImageToEmoticon);
+        payload->type = type;
+        payload->sourceID = sourceID;
+
+        void *action = CreateAction(menuObject, payload);
+        if (!action) return;
+
+        static const char titleBytes[] = "转表情";
+        void *title = reinterpret_cast<MakeTitleFn>(gSlide.load() + gSites->makeTitle)(
+            titleBytes, -1);
+        if (!title) {
+            DeleteAction(action);
+            return;
+        }
+
+        uint8_t style[kMenuStyleBytes] = {};
+        if (!gSites ||
+            !SafeRead(reinterpret_cast<const void *>(gSlide.load() + gSites->menuStyle),
+                      style, sizeof(style))) {
+            ReleaseRefcounted(title);
+            DeleteAction(action);
+            return;
+        }
+
+        alignas(16) uint8_t holder[kMenuHolderBytes] = {};
+        const uintptr_t actionAddress = reinterpret_cast<uintptr_t>(action);
+        memcpy(holder + kMenuHolderActionOffset, &actionAddress, sizeof(actionAddress));
+
+        int flags = kMenuFlags;
+        reinterpret_cast<AddMenuItemFn>(gSlide.load() + gSites->addMenuItem)(
+            menuObject, kImageToEmoticonKey, &title, &flags, holder, style);
+        ReleaseRefcounted(title);
+        DeleteAction(action);
+
+        uintptr_t updatedBegin = 0;
+        uintptr_t updatedEnd = 0;
+        if (!SafeRead(base + 8, &updatedBegin, sizeof(updatedBegin)) ||
+            !SafeRead(base + 16, &updatedEnd, sizeof(updatedEnd)) ||
+            updatedEnd <= updatedBegin ||
+            (updatedEnd - updatedBegin) % kMenuItemStride != 0) {
+            return;
+        }
+        const uint64_t updatedCount = (updatedEnd - updatedBegin) / kMenuItemStride;
+        if (updatedCount == 0 || updatedCount > static_cast<uint64_t>(kMaxMenuItems)) return;
+        if (!MenuHasKey(reinterpret_cast<const uint8_t *>(updatedBegin), updatedCount,
+                        kImageToEmoticonKey, nullptr)) {
+            return;
+        }
+        if (!ReorderNativeItems(menuObject, kImageToEmoticonKey)) {
+            reinterpret_cast<std::vector<MenuItem> *>(base + 8)->pop_back();
+            return;
+        }
+        LogLine(@"append: image-to-emoticon item added");
+    } catch (...) {
+        LogLine(@"append: image-to-emoticon item failed");
+    }
+}
+
 static bool SubmitMessage(RepeatPayload *payload) {
     if (!payload || !gAddRecipient || !gForwardMessage || payload->type == 0 ||
         payload->sourceID == 0 || payload->session.empty()) {
@@ -1754,6 +1883,10 @@ static void FillMenuIcons(void *menuObject, bool fillNativeItems) {
             SetMenuItemIconIfEmpty(item, ":/wedesign/common/download_medium.svg");
             continue;
         }
+        if (key == kImageToEmoticonKey) {
+            SetMenuItemIconIfEmpty(item, ":/wedesign/common/smile_medium.svg");
+            continue;
+        }
         if (!fillNativeItems) continue;
         NSString *title = nil;
         ReadQStringAt(item + 0x08, &title);
@@ -1769,14 +1902,16 @@ extern "C" void WCRMessageRepeatBuilderHook(void *menuObject, void *menu, uintpt
     const bool wantRepeat = gEnabled.load(std::memory_order_acquire);
     const bool wantDecrypt = gDecryptEnabled.load(std::memory_order_acquire);
     const bool wantEmoticonSave = gEmoticonSaveEnabled.load(std::memory_order_acquire);
+    const bool wantImageToEmoticon = gImageToEmoticonEnabled.load(std::memory_order_acquire);
     const bool wantIconFill = gMenuIconFillEnabled.load(std::memory_order_acquire);
-    if ((!wantRepeat && !wantDecrypt && !wantEmoticonSave && !wantIconFill) ||
+    if ((!wantRepeat && !wantDecrypt && !wantEmoticonSave && !wantImageToEmoticon && !wantIconFill) ||
         !menuObject || fillNames != 1) {
         return;
     }
     if (gInBuilderHook) return;
     gInBuilderHook = true;
     @try {
+        if (wantImageToEmoticon) AppendImageToEmoticonItem(menuObject);
         if (wantEmoticonSave) AppendEmoticonSaveItem(menuObject);
         if (wantDecrypt) AppendDecryptItem(menuObject);
         if (wantRepeat) AppendRepeatItem(menuObject);
@@ -1872,6 +2007,15 @@ extern "C" void WCRMessageRepeatOnInvoke(void *action) {
                 }
                 WCREmoticonSaveHandleChatMessage(body ?: @"", candidates);
             }
+        } else if (payload->kind == RepeatPayloadKind::ImageToEmoticon) {
+            if (gImageToEmoticonEnabled.load(std::memory_order_acquire)) {
+                NSString *session = payload->session.empty()
+                    ? @""
+                    : [[NSString alloc] initWithBytes:payload->session.data()
+                                               length:payload->session.size()
+                                             encoding:NSUTF8StringEncoding];
+                WCRImageToEmoticonHandleChatMessage(payload->message, session);
+            }
         } else if (gEnabled.load(std::memory_order_acquire)) {
             SubmitMessage(payload);
         }
@@ -1901,7 +2045,8 @@ BOOL WCRVerifyIntel421Forward(uintptr_t slide, const char *build, uint64_t copy,
                               uint64_t recipient, uint64_t forward, uint64_t vtable, NSError **error) {
     const RepeatSites *sites = RepeatSitesFor(build);
     const bool appStore = build && strcmp(build, "270627") == 0;
-    const bool supportedWeb = build && (strcmp(build, "270692") == 0 || strcmp(build, "270860") == 0);
+    const bool supportedWeb = build && (strcmp(build, "270692") == 0 || strcmp(build, "270860") == 0 ||
+                                      strcmp(build, "270861") == 0);
     if (!slide || !sites || (!appStore && !supportedWeb) ||
         sites->messageCopy != copy || sites->messageDestroy != destroy ||
         sites->addRecipient != recipient || sites->forwardMessage != forward ||
@@ -2004,16 +2149,19 @@ static BOOL EnsureMenuHookInstalled(const WCRPatchProfile *profile, NSError **er
         0xBF, 0x40, 0x00, 0x00, 0x00, 0xE8, 0x8A, 0x2E, 0xCA, 0x05};
     const bool legacyIntel = strcmp(gSites->build, "270416") == 0;
     const bool is270860 = strcmp(gSites->build, "270860") == 0;
+    const bool is270861 = strcmp(gSites->build, "270861") == 0;
     const uint32_t title421[] = {0xE5894855, 0x89485053, 0xFF8548FB, 0x83C0940F};
     const uint32_t free421Store[] = {0xE5894855, 0xAD058D48, 0x480190CA, 0x0674C739};
     const uint32_t free421Web[] = {0xE5894855, 0x2D058D48, 0x480197D6, 0x0674C739};
     const uint32_t free422[] = {0xE5894855, 0x1D058D48, 0x4801A99D, 0x0674C739};
+    const uint32_t free270861[] = {0xE5894855, 0x9D058D48, 0x4801A97B, 0x0674C739};
     const uint32_t menuItemCopyPrologue270860[] = {
         0xE5894855, 0x56415741, 0x54415541, 0x89495053};
-    const uint32_t *free421 = is270860 ? free422
-                                       : (strcmp(gSites->build, "270627") == 0 ? free421Store : free421Web);
-    const uint32_t *menuItemCopyPrologue = is270860 ? menuItemCopyPrologue270860
-                                                    : kMenuItemCopyPrologue270416;
+    const uint32_t *free421 = is270861 ? free270861
+                                       : (is270860 ? free422
+                                                   : (strcmp(gSites->build, "270627") == 0 ? free421Store : free421Web));
+    const uint32_t *menuItemCopyPrologue = (is270860 || is270861) ? menuItemCopyPrologue270860
+                                                                  : kMenuItemCopyPrologue270416;
     if (!VerifyEntry(slide, gSites->addMenuItem, kAddMenuItemPrologue270416,
                      "复读添加菜单项", error) ||
         !VerifyX86StackFrame(slide, gSites->addMenuItem, 0x288, true,
@@ -2099,7 +2247,8 @@ static BOOL EnsureMenuHookInstalled(const WCRPatchProfile *profile, NSError **er
         return NO;
     }
     const uint32_t *titleFollow =
-        (strcmp(gSites->build, "270860") == 0) ? titleFollow270860 : titleFollow270604;
+        (strcmp(gSites->build, "270860") == 0 || strcmp(gSites->build, "270861") == 0)
+            ? titleFollow270860 : titleFollow270604;
     if (Is421Build(gSites->build) &&
         !VerifyEntry(slide, gSites->makeTitle + 16, titleFollow, "复读标题构造", error)) {
         return NO;
@@ -2192,7 +2341,8 @@ static BOOL EnsureMenuHookInstalled(const WCRPatchProfile *profile, NSError **er
 
 static BOOL UninstallMenuHookIfIdle(NSError **error) {
     if (gEnabled.load() || gDecryptEnabled.load() ||
-        gEmoticonSaveEnabled.load() || gMenuIconFillEnabled.load()) {
+        gEmoticonSaveEnabled.load() || gImageToEmoticonEnabled.load() ||
+        gMenuIconFillEnabled.load()) {
         return YES;
     }
     if (!gInstalled.load()) return YES;
@@ -2269,6 +2419,21 @@ BOOL WCRMessageRepeatUninstallEmoticonSave(NSError **error) {
 
 BOOL WCRMessageRepeatIsEmoticonSaveInstalled(void) {
     return gInstalled.load() && gEmoticonSaveEnabled.load();
+}
+
+BOOL WCRMessageRepeatInstallImageToEmoticon(const WCRPatchProfile *profile, NSError **error) {
+    if (!WCRImageToEmoticonPrepare(profile, error)) return NO;
+    if (!EnsureMenuHookInstalled(profile, error)) return NO;
+    gImageToEmoticonEnabled.store(true);
+    return YES;
+}
+
+BOOL WCRMessageRepeatUninstallImageToEmoticon(NSError **error) {
+    return DisableMenuFeature(gImageToEmoticonEnabled, error);
+}
+
+BOOL WCRMessageRepeatIsImageToEmoticonInstalled(void) {
+    return gInstalled.load() && gImageToEmoticonEnabled.load();
 }
 
 BOOL WCRMessageRepeatInstallMenuIconFill(const WCRPatchProfile *profile, NSError **error) {

@@ -22,6 +22,16 @@ static NSString *const kWCRFloatingBackgroundKey = @"WCRefineMacFloatingIDBackgr
 static NSString *const kWCRFloatingFontSizeKey = @"WCRefineMacFloatingIDFontSize";
 static NSString *const kWCRFloatingHueKey = @"WCRefineMacFloatingIDHue";
 static NSString *const kWCRPetBoundsMessageName = @"wcrPetBounds";
+static NSString *const kWCRPrivateFriendStateDidChangeNotification =
+    @"com.wcrefine.mac.private-friend.state-did-change";
+
+static BOOL WCRFloatingShouldConcealSessionID(NSString * _Nullable sessionID) {
+    if (sessionID.length == 0) return NO;
+    Class cls = NSClassFromString(@"WCRPrivateFriendBridge");
+    SEL sel = @selector(shouldConcealUsername:);
+    if (!cls || ![cls respondsToSelector:sel]) return NO;
+    return ((BOOL (*)(id, SEL, NSString *))objc_msgSend)(cls, sel, sessionID);
+}
 static const CGFloat kWCRDefaultFontSize = 13.0;
 // 身体中心 #1D89FF 的色相。滑杆停在这里时页面不改色，避免把原来的蓝洗掉。
 static const CGFloat kWCRDefaultPetHue = 211.33;
@@ -196,18 +206,40 @@ static id gResizeObserver = nil;
 static id gMainObserver = nil;
 static id gCloseObserver = nil;
 static id gFrontObserver = nil;
+static id gPrivateFriendObserver = nil;
 static NSTimer *gPositionTimer = nil;
 static NSTimer *gCursorTimer = nil;
 static CGPoint gLastCursor = {NAN, NAN};
 // 菜单追踪里抽默认模式会重入定时器。挡住再抽一次。
 static BOOL gHuePumping = NO;
 static CFAbsoluteTime gHuePumpedAt = 0;
+// 密友未读临时变色覆盖（纯内存态，绝不写入 NSUserDefaults）。
+static BOOL gPrivateUnreadAlertActive = NO;
+static CGFloat gPrivateUnreadAlertHue = -1.0;
 static CGFloat gLastAppliedPetHue = NAN;
+static uint64_t gHuePreviewGeneration = 0;
+static BOOL gPendingEffectiveHuePush = NO;
 static void WCRFloatingApplyFront(void);
 static void WCRFloatingReposition(void);
 static void WCRFloatingRepositionExcluding(NSWindow *excludingWindow);
 static void WCRPushCursor(void);
 static void WCRUpdateMousePassthrough(void);
+
+CGFloat WCRFloatingIDAutoContrastHue(CGFloat normalHue) {
+    CGFloat clamped = WCRClampHue(normalHue);
+    CGFloat shifted = fmod(clamped + 150.0, 360.0);
+    if (shifted < 0.0) shifted += 360.0;
+    return shifted;
+}
+
+static CGFloat WCRFloatingEffectiveHue(void) {
+    CGFloat normal = WCRFloatingHueValue();
+    if (!gPrivateUnreadAlertActive) return normal;
+    if (!isfinite(gPrivateUnreadAlertHue) || gPrivateUnreadAlertHue < 0.0) {
+        return WCRFloatingIDAutoContrastHue(normal);
+    }
+    return WCRClampHue(gPrivateUnreadAlertHue);
+}
 
 static void WCRFloatingPushHueToPet(CGFloat hue, BOOL force) {
     if (![NSThread isMainThread]) return;
@@ -221,6 +253,16 @@ static void WCRFloatingPushHueToPet(CGFloat hue, BOOL force) {
     [gBadge evalPet:script];
 }
 
+// 异步合并推送有效色相，避免在微信 C++/Qt 回调栈帧内同步调用 WKWebView/AppKit。
+static void WCRFloatingScheduleEffectiveHuePush(void) {
+    if (gPendingEffectiveHuePush) return;
+    gPendingEffectiveHuePush = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        gPendingEffectiveHuePush = NO;
+        WCRFloatingPushHueToPet(WCRFloatingEffectiveHue(), NO);
+    });
+}
+
 @implementation WCRFloatingIDBadgeView
 
 - (instancetype)initWithFrame:(NSRect)frame {
@@ -231,9 +273,9 @@ static void WCRFloatingPushHueToPet(CGFloat hue, BOOL force) {
     WKWebpagePreferences *page = [[WKWebpagePreferences alloc] init];
     page.allowsContentJavaScript = YES;
     config.defaultWebpagePreferences = page;
-    // 页面脚本跑起来之前就把色相写上，第一帧就是存好的颜色。
+    // 页面脚本跑起来之前就把色相写上，第一帧就是存好的颜色（或密友未读临时色相）。
     WKUserContentController *scripts = [[WKUserContentController alloc] init];
-    NSString *boot = [NSString stringWithFormat:@"window.__wcrHue=%.2f;", WCRFloatingHueValue()];
+    NSString *boot = [NSString stringWithFormat:@"window.__wcrHue=%.2f;", WCRFloatingEffectiveHue()];
     WKUserScript *hueBoot = [[WKUserScript alloc] initWithSource:boot
                                                    injectionTime:WKUserScriptInjectionTimeAtDocumentStart
                                                 forMainFrameOnly:YES];
@@ -496,6 +538,21 @@ static void WCRFloatingPushHueToPet(CGFloat hue, BOOL force) {
 }
 
 - (void)copySessionID:(NSString *)sessionID {
+    if (WCRFloatingShouldConcealSessionID(self.currentID) ||
+        WCRFloatingShouldConcealSessionID(sessionID)) {
+        self.currentID = nil;
+        self.hudText = nil;
+        if (self.hudLabel) {
+            self.hudLabel.hidden = YES;
+            self.hudLabel.stringValue = @"";
+        }
+        if (gAttachedWindow && gPanel) {
+            [gAttachedWindow removeChildWindow:gPanel];
+            gAttachedWindow = nil;
+        }
+        [gPanel orderOut:nil];
+        return;
+    }
     if (sessionID.length == 0) {
         [self showHUD:@"无记录"];
         return;
@@ -530,7 +587,7 @@ static void WCRFloatingPushHueToPet(CGFloat hue, BOOL force) {
             gPetReady = YES;
             os_log_info(WCRFloatingLog(), "floating pet mounted");
             [self evalPet:@"window.wcrResize()"];
-            WCRFloatingPushHueToPet(WCRFloatingHueValue(), YES);
+            WCRFloatingPushHueToPet(WCRFloatingEffectiveHue(), YES);
             return;
         }
         gPetReady = NO;
@@ -616,6 +673,11 @@ static void WCRFloatingReposition(void) {
 
 static void WCRFloatingRepositionExcluding(NSWindow *excludingWindow) {
     if (!gPanel) return;
+    if ((gBadge && WCRFloatingShouldConcealSessionID(gBadge.currentID)) ||
+        WCRFloatingShouldConcealSessionID(WCROriginalIDFrontValue())) {
+        WCRFloatingHideAndClearBadge();
+        return;
+    }
 
     NSWindow *target = WCRLargestChatWindow(excludingWindow);
     if (!target) {
@@ -660,7 +722,7 @@ static void WCRFloatingRepositionExcluding(NSWindow *excludingWindow) {
     }
     if (!gPanel.visible) {
         [gPanel orderFront:nil];
-        WCRFloatingPushHueToPet(WCRFloatingHueValue(), YES);
+        WCRFloatingPushHueToPet(WCRFloatingEffectiveHue(), YES);
     }
 }
 
@@ -753,6 +815,10 @@ static void WCRFloatingLayoutPet(void) {
 static void WCRFloatingApplyFront(void) {
     if (!gPanel || !gBadge) return;
     NSString *front = WCROriginalIDFrontValue() ?: @"";
+    if (WCRFloatingShouldConcealSessionID(front)) {
+        WCRFloatingHideAndClearBadge();
+        return;
+    }
     gBadge.currentID = front;
 
     WCRFloatingEnsureChrome();
@@ -806,13 +872,17 @@ BOOL WCRFloatingIDSetEnabled(BOOL enabled) {
         if (gMainObserver) [center removeObserver:gMainObserver];
         if (gCloseObserver) [center removeObserver:gCloseObserver];
         if (gFrontObserver) [center removeObserver:gFrontObserver];
+        if (gPrivateFriendObserver) [center removeObserver:gPrivateFriendObserver];
         gMoveObserver = gResizeObserver = gMainObserver = gCloseObserver = gFrontObserver = nil;
+        gPrivateFriendObserver = nil;
         [gPositionTimer invalidate];
         gPositionTimer = nil;
         [gCursorTimer invalidate];
         gCursorTimer = nil;
         gPetReady = NO;
         gLastAppliedPetHue = NAN;
+        gPendingEffectiveHuePush = NO;
+        ++gHuePreviewGeneration;
         gLastCursor = NSMakePoint(NAN, NAN);
         [gBadge.webView.configuration.userContentController
             removeScriptMessageHandlerForName:kWCRPetBoundsMessageName];
@@ -888,6 +958,18 @@ BOOL WCRFloatingIDSetEnabled(BOOL enabled) {
                                           queue:queue
                                      usingBlock:^(NSNotification *note) {
         (void)note;
+        WCRFloatingApplyFront();
+    }];
+    gPrivateFriendObserver = [center addObserverForName:kWCRPrivateFriendStateDidChangeNotification
+                                                 object:nil
+                                                  queue:queue
+                                             usingBlock:^(NSNotification *note) {
+        (void)note;
+        if (!gPanel || !gBadge) return;
+        if (WCRFloatingShouldConcealSessionID(gBadge.currentID)) {
+            WCRFloatingHideAndClearBadge();
+            return;
+        }
         WCRFloatingApplyFront();
     }];
     gPositionTimer = [NSTimer scheduledTimerWithTimeInterval:2.0
@@ -973,6 +1055,25 @@ NSColor *WCRFloatingIDHueColor(CGFloat hue) {
                                alpha:1.0];
 }
 
+void WCRFloatingIDSetPrivateUnreadAlert(BOOL active, CGFloat alertHue) {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            WCRFloatingIDSetPrivateUnreadAlert(active, alertHue);
+        });
+        return;
+    }
+    CGFloat normalizedHue = (!isfinite(alertHue) || alertHue < 0.0)
+        ? -1.0
+        : WCRClampHue(alertHue);
+    BOOL wasActive = gPrivateUnreadAlertActive;
+    CGFloat prevHue = gPrivateUnreadAlertHue;
+    gPrivateUnreadAlertActive = active;
+    gPrivateUnreadAlertHue = normalizedHue;
+    if (wasActive != active || fabs(prevHue - normalizedHue) >= 0.05) {
+        ++gHuePreviewGeneration;
+    }
+    WCRFloatingScheduleEffectiveHuePush();
+}
 
 void WCRFloatingIDSetHue(CGFloat hue) {
     hue = WCRClampHue(hue);
@@ -986,12 +1087,29 @@ void WCRFloatingIDSetHue(CGFloat hue) {
     if (![NSThread isMainThread]) {
         dispatch_async(dispatch_get_main_queue(), ^{
             WCRFloatingPushHueToPet(hue, YES);
+            if (gPrivateUnreadAlertActive) {
+                uint64_t gen = ++gHuePreviewGeneration;
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
+                               dispatch_get_main_queue(), ^{
+                    if (gen != gHuePreviewGeneration) return;
+                    WCRFloatingPushHueToPet(WCRFloatingEffectiveHue(), NO);
+                });
+            }
         });
         return;
     }
     if (!gBadge || !gPetReady) return;
     // 菜单追踪不提交网页的新帧，所以只改色相的话要等松手才看得到。
+    // 拖动常态颜色滑杆时先实时预览常态色相；若密友未读变色仍在生效，松手后自动恢复提醒色相。
     WCRFloatingPushHueToPet(hue, YES);
+    if (gPrivateUnreadAlertActive) {
+        uint64_t gen = ++gHuePreviewGeneration;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            if (gen != gHuePreviewGeneration) return;
+            WCRFloatingPushHueToPet(WCRFloatingEffectiveHue(), NO);
+        });
+    }
     if (gHuePumping) return;
     CFStringRef mode = CFRunLoopCopyCurrentMode(CFRunLoopGetMain());
     BOOL tracking = mode && CFStringCompare(mode, kCFRunLoopDefaultMode, 0) != kCFCompareEqualTo;

@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -57,6 +58,16 @@ constexpr size_t kMaxTemplateBytes = 1000;
 // 与撤回提示同一枚零宽字符。已经改写过的正文带上它，第二次经过收口就跳过。
 constexpr const char *kLeaveSentinel = "\xE2\x80\x8B";
 
+@protocol WCRPrivateFriendBridgeLookup <NSObject>
++ (BOOL)shouldConcealUsername:(NSString *)username;
++ (BOOL)isSelectedUsername:(NSString *)username;
+@end
+
+static BOOL WCRConcealsPrivateFriend(NSString *username) {
+    if (!username.length) return NO;
+    Class<WCRPrivateFriendBridgeLookup> bridge = NSClassFromString(@"WCRPrivateFriendBridge");
+    return bridge ? [bridge shouldConcealUsername:username] : NO;
+}
 
 namespace {
 
@@ -64,6 +75,10 @@ std::atomic_bool gEnabled(false);
 uint64_t gTypeOffset = 0;
 uint64_t gContentOffset = 0;
 uint64_t gCreateTimeSecOffset = 0;
+uint64_t gCreateTimeMsOffset = 0;
+uint64_t gServerIDOffset = 0;
+uint64_t gFinalizedOffset = 0;
+uint64_t gExtOffset = 0;
 
 os_log_t WCRLeaveLog(void) {
     static os_log_t log;
@@ -1139,7 +1154,94 @@ bool AssignMessageType(void *message, uint32_t type) {
     return true;
 }
 
+uint64_t ReadMessageServerID(const void *message) {
+    if (!message || gServerIDOffset == 0) return 0;
+    const auto *base = reinterpret_cast<const uint8_t *>(message);
+    uint64_t serverID = 0;
+    if (!IsAddressRangeReadable(base + gServerIDOffset, sizeof(serverID))) return 0;
+    memcpy(&serverID, base + gServerIDOffset, sizeof(serverID));
+    return serverID;
+}
+
+uint64_t ReadMessageCreateTimeMs(const void *message) {
+    if (!message || gCreateTimeMsOffset == 0) return 0;
+    const auto *base = reinterpret_cast<const uint8_t *>(message);
+    uint64_t ms = 0;
+    if (!IsAddressRangeReadable(base + gCreateTimeMsOffset, sizeof(ms))) return 0;
+    memcpy(&ms, base + gCreateTimeMsOffset, sizeof(ms));
+    return ms;
+}
+
+bool IsMessageFinalized(const void *message) {
+    if (!message || gFinalizedOffset == 0) return false;
+    const auto *base = reinterpret_cast<const uint8_t *>(message);
+    uint8_t flag = 0;
+    if (!IsAddressRangeReadable(base + gFinalizedOffset, sizeof(flag))) return false;
+    memcpy(&flag, base + gFinalizedOffset, sizeof(flag));
+    return flag != 0;
+}
+
+void ClearMessageFinalized(void *message) {
+    if (!message || gFinalizedOffset == 0) return;
+    auto *base = reinterpret_cast<uint8_t *>(message);
+    if (!IsAddressRangeReadable(base + gFinalizedOffset, 1)) return;
+    base[gFinalizedOffset] = 0;
+}
+
+// 群助手 49 号卡片转成 10000 灰字前，messagePrepare 已把 AppMsgExt 写进 ext 槽位。
+// 不清掉旧的 shared_ptr<IMsgExt>，收口函数里的 ensure_ext 会直接返回，
+// 后续 displayText 对 AppMsgExt 做 dynamic_cast<SystemMsgExt*> 拿到空指针而变空白。
+void ResetMessageExt(void *message) {
+    if (!message || gExtOffset == 0) return;
+    auto *base = reinterpret_cast<uint8_t *>(message);
+    void *slot = base + gExtOffset;
+    if (!IsAddressRangeReadable(slot, sizeof(std::shared_ptr<void>))) return;
+    reinterpret_cast<std::shared_ptr<void> *>(slot)->reset();
+}
+
+void ResolveExtGeometry(const WCRPatchProfile *profile,
+                        uint64_t *finalizedOut,
+                        uint64_t *extOut) {
+    uint64_t finalized = 0;
+    uint64_t ext = 0;
+    if (profile && profile->buildVersion) {
+        if (strcmp(profile->buildVersion, "270860") == 0 ||
+            strcmp(profile->buildVersion, "270861") == 0) {
+            finalized = 0x248;
+            ext = 0x210;
+        } else if (strcmp(profile->buildVersion, "270604") == 0 ||
+                   strcmp(profile->buildVersion, "270627") == 0 ||
+                   strcmp(profile->buildVersion, "270690") == 0 ||
+                   strcmp(profile->buildVersion, "270691") == 0 ||
+                   strcmp(profile->buildVersion, "270692") == 0) {
+            finalized = 0x240;
+            ext = 0x208;
+        }
+    }
+    if (finalized == 0 && profile) {
+        // 4.2.x arm64 收口首条指令为 ldrb w8, [x0, #finalized]，次条为 orn w8, w1, w8。
+        const uint32_t p0 = profile->messageFinalizerPrologue[0];
+        const uint32_t p1 = profile->messageFinalizerPrologue[1];
+        if ((p0 & 0xFFC003FFu) == 0x39400008u && p1 == 0x2A280028u) {
+            uint64_t decoded = (p0 >> 10) & 0xFFFu;
+            if (decoded >= 0x200) {
+                finalized = decoded;
+                ext = decoded - 0x38;
+            }
+        }
+    }
+    if (finalizedOut) *finalizedOut = finalized;
+    if (extOut) *extOut = ext;
+}
+
 #pragma mark - 同一次退群只提示一条
+
+enum class LeaveClaim {
+    Fresh,
+    Replay,
+    Upgrade,
+    Duplicate,
+};
 
 struct SeenLeave {
     std::string groupID;
@@ -1147,10 +1249,21 @@ struct SeenLeave {
     std::string value;
     double epoch = 0;
     bool linked = false;
+    uint64_t serverID = 0;
+    uint64_t createTimeMs = 0;
+    uint32_t messageType = 0;
+};
+
+struct CachedCommandMember {
+    std::string groupID;
+    std::string normalizedName;
+    Member member;
+    double epoch = 0;
 };
 
 std::mutex gSeenMutex;
 std::vector<SeenLeave> gSeenLeaves;
+std::vector<CachedCommandMember> gRecentCommandMembers;
 
 std::string NormalizeLeaveName(std::string name) {
     std::string out;
@@ -1180,19 +1293,77 @@ bool SameLeaveMoment(double left, double right) {
 }
 
 void PruneSeenLeaves() {
-    if (gSeenLeaves.size() > 64) {
-        gSeenLeaves.erase(gSeenLeaves.begin(), gSeenLeaves.end() - 64);
+    if (gSeenLeaves.size() > 128) {
+        gSeenLeaves.erase(gSeenLeaves.begin(), gSeenLeaves.end() - 128);
+    }
+    if (gRecentCommandMembers.size() > 32) {
+        gRecentCommandMembers.erase(gRecentCommandMembers.begin(),
+                                    gRecentCommandMembers.end() - 32);
     }
 }
 
-bool SeenLeaveValue(const std::string &group, const std::string &kind,
-                    const std::string &value, double epoch) {
-    if (value.empty()) return false;
-    for (const auto &item : gSeenLeaves) {
-        if (item.kind != kind || item.value != value) continue;
-        if (!SameLeaveMoment(epoch, item.epoch)) continue;
-        if (!group.empty() && !item.groupID.empty() && group != item.groupID) continue;
-        return true;
+void RememberCommandMembers(const GroupLeaveEvent &event) {
+    std::lock_guard<std::mutex> lock(gSeenMutex);
+    PruneSeenLeaves();
+    for (const auto &member : event.members) {
+        if (!CanProfileLink(member)) continue;
+        std::string norm = NormalizeLeaveName(member.name);
+        if (norm.empty()) continue;
+        bool updated = false;
+        for (auto &item : gRecentCommandMembers) {
+            if (item.groupID == event.groupID && item.normalizedName == norm &&
+                SameLeaveMoment(item.epoch, event.epoch)) {
+                item.member = member;
+                item.epoch = event.epoch;
+                updated = true;
+                break;
+            }
+        }
+        if (!updated) {
+            gRecentCommandMembers.push_back({event.groupID, norm, member, event.epoch});
+        }
+    }
+}
+
+void EnrichFromCommandMembers(GroupLeaveEvent *event) {
+    if (!event) return;
+    for (const auto &member : event->members) {
+        if (CanProfileLink(member)) return;
+    }
+    if (event->members.size() > 1) return;
+    std::string norm = NormalizeLeaveName(event->who);
+    if (norm.empty()) return;
+
+    std::lock_guard<std::mutex> lock(gSeenMutex);
+    for (auto it = gRecentCommandMembers.rbegin(); it != gRecentCommandMembers.rend(); ++it) {
+        if (it->normalizedName != norm) continue;
+        if (!SameLeaveMoment(event->epoch, it->epoch)) continue;
+        if (!event->groupID.empty() && !it->groupID.empty() &&
+            event->groupID != it->groupID) {
+            continue;
+        }
+        if (event->members.empty()) {
+            event->members.push_back(it->member);
+        } else {
+            event->members[0].id = it->member.id;
+            event->members[0].serverUser = true;
+            if (event->members[0].name.empty()) event->members[0].name = it->member.name;
+        }
+        if (event->whoID.empty()) event->whoID = it->member.id;
+        return;
+    }
+}
+
+bool SameMessageInstance(const SeenLeave &item,
+                         uint64_t serverID,
+                         uint64_t createTimeMs,
+                         uint32_t messageType) {
+    if (serverID != 0 && item.serverID != 0) {
+        return item.serverID == serverID;
+    }
+    if (serverID == 0 && item.serverID == 0 &&
+        createTimeMs != 0 && item.createTimeMs != 0) {
+        return item.createTimeMs == createTimeMs && item.messageType == messageType;
     }
     return false;
 }
@@ -1203,6 +1374,28 @@ bool SeenLeaveMatches(const SeenLeave &item, const std::string &group,
     if (!SameLeaveMoment(epoch, item.epoch)) return false;
     if (!group.empty() && !item.groupID.empty() && group != item.groupID) return false;
     return true;
+}
+
+bool SeenLeaveValue(const std::string &group, const std::string &kind,
+                    const std::string &value, double epoch) {
+    if (value.empty()) return false;
+    for (const auto &item : gSeenLeaves) {
+        if (SeenLeaveMatches(item, group, kind, value, epoch)) return true;
+    }
+    return false;
+}
+
+bool SeenLeaveIsReplay(const std::string &group, const std::string &kind,
+                       const std::string &value, double epoch,
+                       uint64_t serverID, uint64_t createTimeMs, uint32_t messageType) {
+    if (value.empty()) return false;
+    for (const auto &item : gSeenLeaves) {
+        if (SeenLeaveMatches(item, group, kind, value, epoch) &&
+            SameMessageInstance(item, serverID, createTimeMs, messageType)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool SeenLeaveWasLinked(const std::string &group, const std::string &kind,
@@ -1221,13 +1414,35 @@ void MarkLeaveLinked(const std::string &group, const std::string &kind,
 }
 
 void RememberLeaveValue(const std::string &group, const std::string &kind,
-                        const std::string &value, double epoch, bool linked) {
+                        const std::string &value, double epoch, bool linked,
+                        uint64_t serverID, uint64_t createTimeMs, uint32_t messageType) {
     if (value.empty()) return;
-    if (SeenLeaveValue(group, kind, value, epoch)) {
-        if (linked) MarkLeaveLinked(group, kind, value, epoch);
-        return;
+    for (auto &item : gSeenLeaves) {
+        if (!SeenLeaveMatches(item, group, kind, value, epoch)) continue;
+        if (SameMessageInstance(item, serverID, createTimeMs, messageType) ||
+            (serverID == 0 && item.serverID == 0 &&
+             createTimeMs == 0 && item.createTimeMs == 0)) {
+            if (linked) item.linked = true;
+            return;
+        }
     }
-    gSeenLeaves.push_back({group, kind, value, epoch, linked});
+    gSeenLeaves.push_back({group, kind, value, epoch, linked, serverID, createTimeMs, messageType});
+}
+
+// 微信只渲染带 <sysmsgtemplate> / <template> 的 10002。纯 delchatroommember 是后台
+// 同步指令，不进聊天气泡；改写它会打断微信自身成员同步，占位还会把随后到来的 10000 灰字吞空。
+bool IsHiddenSystemCommand(uint32_t messageType, const std::vector<LeaveSlot> &slots) {
+    if (messageType != kSystemCommandType) return false;
+    bool matchedLeave = false;
+    for (const auto &slot : slots) {
+        if (AlreadyRewritten(slot.text) || !LooksLikeGroupLeave(slot.text)) continue;
+        matchedLeave = true;
+        if (slot.text.find("<sysmsgtemplate") != std::string::npos ||
+            slot.text.find("<template") != std::string::npos) {
+            return false;
+        }
+    }
+    return matchedLeave;
 }
 
 bool TrustedAccountID(const std::string &id) {
@@ -1286,8 +1501,13 @@ std::string MemberDisplayName(const Member &member) {
 
 // 同一群、消息时间相差 10 分钟内，显示名或账号对上过，就是同一次退群。
 // 用消息自己的时间，不用当前时钟：收口晚了，按当前时钟会把早已分开的几条一起放行。
+// 同一条消息从数据库重载或再次进入收口时（同 serverID / 同本地毫秒时间戳），按重放放行
+// 重新渲染但不重复发文字通知，避免把原本应该显示的灰字擦成空白。
 // 有新人时仍提示，避免「A 已提示、随后 A 和 B 被一起移出」把 B 吞掉。
-bool ClaimLeaveNotice(const GroupLeaveEvent &event) {
+LeaveClaim ClaimLeaveNotice(const GroupLeaveEvent &event,
+                            uint64_t serverID,
+                            uint64_t createTimeMs,
+                            uint32_t messageType) {
     struct Identity {
         std::string id;
         std::string name;
@@ -1308,6 +1528,7 @@ bool ClaimLeaveNotice(const GroupLeaveEvent &event) {
     PruneSeenLeaves();
     int comparable = 0;
     bool allSeen = true;
+    bool isReplay = false;
     for (const auto &person : people) {
         bool hasID = !person.id.empty();
         bool hasName = !person.name.empty();
@@ -1316,17 +1537,37 @@ bool ClaimLeaveNotice(const GroupLeaveEvent &event) {
         bool idSeen = hasID && SeenLeaveValue(event.groupID, "id", person.id, event.epoch);
         bool nameSeen = hasName && SeenLeaveValue(event.groupID, "name", person.name, event.epoch);
         if (!(idSeen || nameSeen)) allSeen = false;
+        if ((hasID && SeenLeaveIsReplay(event.groupID, "id", person.id, event.epoch,
+                                        serverID, createTimeMs, messageType)) ||
+            (hasName && SeenLeaveIsReplay(event.groupID, "name", person.name, event.epoch,
+                                          serverID, createTimeMs, messageType))) {
+            isReplay = true;
+        }
     }
     if (!who.empty() && SeenLeaveValue(event.groupID, "name", who, event.epoch)) {
         comparable++;
         // who 已经提示过，这一条就是重复，即使成员表里还有一个对不上的别名。
         allSeen = true;
+        if (SeenLeaveIsReplay(event.groupID, "name", who, event.epoch,
+                              serverID, createTimeMs, messageType)) {
+            isReplay = true;
+        }
     }
-    if (comparable == 0) return true;
-    // 先到的灰字没有用户名时，后面那条带资料链的不要吞掉，名字才能点开。
+    if (comparable == 0) return LeaveClaim::Fresh;
     bool incomingLink = EventCanProfileLink(event);
+    if (isReplay) {
+        if (incomingLink) {
+            for (const auto &person : people) {
+                MarkLeaveLinked(event.groupID, "id", person.id, event.epoch);
+                MarkLeaveLinked(event.groupID, "name", person.name, event.epoch);
+            }
+            if (!who.empty()) MarkLeaveLinked(event.groupID, "name", who, event.epoch);
+        }
+        return LeaveClaim::Replay;
+    }
+    // 先到的灰字没有用户名时，后面那条带资料链的不要吞掉，名字才能点开。
     if (allSeen) {
-        if (!incomingLink) return false;
+        if (!incomingLink) return LeaveClaim::Duplicate;
         bool priorLinked = false;
         for (const auto &person : people) {
             if (!person.id.empty() &&
@@ -1342,23 +1583,34 @@ bool ClaimLeaveNotice(const GroupLeaveEvent &event) {
             SeenLeaveWasLinked(event.groupID, "name", who, event.epoch)) {
             priorLinked = true;
         }
-        if (priorLinked) return false;
+        if (priorLinked) return LeaveClaim::Duplicate;
         for (const auto &person : people) {
             MarkLeaveLinked(event.groupID, "id", person.id, event.epoch);
             MarkLeaveLinked(event.groupID, "name", person.name, event.epoch);
+            RememberLeaveValue(event.groupID, "id", person.id, event.epoch, true,
+                               serverID, createTimeMs, messageType);
+            RememberLeaveValue(event.groupID, "name", person.name, event.epoch, true,
+                               serverID, createTimeMs, messageType);
         }
-        if (!who.empty()) MarkLeaveLinked(event.groupID, "name", who, event.epoch);
-        return true;
+        if (!who.empty()) {
+            MarkLeaveLinked(event.groupID, "name", who, event.epoch);
+            RememberLeaveValue(event.groupID, "name", who, event.epoch, true,
+                               serverID, createTimeMs, messageType);
+        }
+        return LeaveClaim::Upgrade;
     }
 
     for (const auto &person : people) {
-        RememberLeaveValue(event.groupID, "id", person.id, event.epoch, incomingLink);
-        RememberLeaveValue(event.groupID, "name", person.name, event.epoch, incomingLink);
+        RememberLeaveValue(event.groupID, "id", person.id, event.epoch, incomingLink,
+                           serverID, createTimeMs, messageType);
+        RememberLeaveValue(event.groupID, "name", person.name, event.epoch, incomingLink,
+                           serverID, createTimeMs, messageType);
     }
     if (!who.empty()) {
-        RememberLeaveValue(event.groupID, "name", who, event.epoch, incomingLink);
+        RememberLeaveValue(event.groupID, "name", who, event.epoch, incomingLink,
+                           serverID, createTimeMs, messageType);
     }
-    return true;
+    return LeaveClaim::Fresh;
 }
 
 // 短于 23 字节会落进短字符串。微信再按严格 UTF-8 编 JSON 时会读到尾部垃圾。
@@ -1387,16 +1639,19 @@ void HideDuplicateLeave(void *message, uint32_t messageType,
                         const std::string &groupID) {
     const std::string hidden = HiddenLeaveText();
     bool hideApp = false;
+    bool mutated = false;
     for (const auto &slot : slots) {
         if (AlreadyRewritten(slot.text) || !LooksLikeGroupLeave(slot.text)) continue;
         if (slot.text.find('<') == std::string::npos) {
             if (messageType == kSystemCommandType) continue;
             AssignLeaveText(slot.address, hidden);
+            mutated = true;
             continue;
         }
         if (messageType == kAppMessageType) {
             AssignLeaveText(slot.address, hidden);
             hideApp = true;
+            mutated = true;
             continue;
         }
         std::string xml = slot.text;
@@ -1406,10 +1661,16 @@ void HideDuplicateLeave(void *message, uint32_t messageType,
         EraseTagBlock(&xml, "<link_list>", "</link_list>");
         if (xml.find(kLeaveSentinel) == std::string::npos) xml += kLeaveSentinel;
         AssignLeaveText(slot.address, xml);
+        mutated = true;
     }
     if (hideApp) {
         AssignMessageType(message, kSystemTipType);
+        ResetMessageExt(message);
         if (!groupID.empty()) AssignFromUser(message, groupID);
+    }
+    if (mutated) {
+        if (!hideApp && IsMessageFinalized(message)) ResetMessageExt(message);
+        ClearMessageFinalized(message);
     }
 }
 
@@ -1435,6 +1696,8 @@ extern "C" void WCRGroupLeaveOnMessage(const void *message) {
             std::vector<LeaveSlot> slots;
             CollectLeaveSlots(base, messageType, &slots);
 
+            bool hiddenCommand = IsHiddenSystemCommand(messageType, slots);
+
             std::vector<Member> borrowed;
             bool borrowedFromTable = false;
             GroupLeaveEvent noticeEvent;
@@ -1452,6 +1715,9 @@ extern "C" void WCRGroupLeaveOnMessage(const void *message) {
                 if (!ParseGroupLeaveEvent(slot.text, const_cast<void *>(message), &event)) continue;
                 if (messageType != kAppMessageType) {
                     ApplyActualSender(&event, ActualSenderID(message));
+                }
+                if (!hiddenCommand) {
+                    EnrichFromCommandMembers(&event);
                 }
                 bool memberTable = slot.text.find("<member>") != std::string::npos ||
                                    slot.text.find("<Member>") != std::string::npos;
@@ -1476,11 +1742,25 @@ extern "C" void WCRGroupLeaveOnMessage(const void *message) {
                 }
             }
 
-            if (haveNotice && !ClaimLeaveNotice(noticeEvent)) {
-                HideDuplicateLeave(const_cast<void *>(message), messageType, slots,
-                                   noticeEvent.groupID);
-                os_log_info(WCRLeaveLog(), "group leave duplicate suppressed");
+            if (hiddenCommand) {
+                if (haveNotice) RememberCommandMembers(noticeEvent);
                 return;
+            }
+
+            uint64_t serverID = ReadMessageServerID(message);
+            uint64_t createTimeMs = ReadMessageCreateTimeMs(message);
+            if (haveNotice) {
+                LeaveClaim claim = ClaimLeaveNotice(noticeEvent, serverID, createTimeMs,
+                                                    messageType);
+                if (claim == LeaveClaim::Duplicate) {
+                    HideDuplicateLeave(const_cast<void *>(message), messageType, slots,
+                                       noticeEvent.groupID);
+                    os_log_info(WCRLeaveLog(), "group leave duplicate suppressed");
+                    return;
+                }
+                if (claim == LeaveClaim::Replay || claim == LeaveClaim::Upgrade) {
+                    notify = false;
+                }
             }
 
             for (const auto &slot : slots) {
@@ -1497,6 +1777,7 @@ extern "C" void WCRGroupLeaveOnMessage(const void *message) {
                 if (messageType != kAppMessageType) {
                     ApplyActualSender(&event, ActualSenderID(message));
                 }
+                EnrichFromCommandMembers(&event);
                 std::string rewritten = RenderedPayload(slot.text, event);
                 if (rewritten != slot.text) {
                     AssignLeaveText(slot.address, rewritten);
@@ -1510,26 +1791,50 @@ extern "C" void WCRGroupLeaveOnMessage(const void *message) {
             // 49 的卡片改成 10000，否则还是发送者头像下的「不支持的消息」。
             // 没有用户名、退回普通灰字时，10002/49 仍收成 10000，避免解析器
             // 拿纯文本当 XML。
+            bool typeChanged = false;
             if (anyRewritten && wroteProfile && messageType == kAppMessageType) {
                 AssignMessageType(const_cast<void *>(message), kSystemTipType);
+                typeChanged = true;
                 if (!convertedGroupID.empty()) {
                     AssignFromUser(const_cast<void *>(message), convertedGroupID);
                 }
                 os_log_info(WCRLeaveLog(), "group leave appmsg converted to system tip");
             } else if (anyRewritten && !wroteProfile && messageType != kSystemTipType) {
                 AssignMessageType(const_cast<void *>(message), kSystemTipType);
+                typeChanged = true;
                 if (!convertedGroupID.empty()) {
                     AssignFromUser(const_cast<void *>(message), convertedGroupID);
                 }
                 os_log_info(WCRLeaveLog(), "group leave converted to plain system tip");
             }
 
+            if (anyRewritten) {
+                if (typeChanged || IsMessageFinalized(message)) {
+                    ResetMessageExt(const_cast<void *>(message));
+                }
+                ClearMessageFinalized(const_cast<void *>(message));
+            }
+
             if (anyRewritten && haveNotice && notify) {
-                std::string notice = RenderLeaveTemplate(noticeEvent.who, noticeEvent.timeText,
-                                                         noticeEvent.whoID, noticeEvent.groupID,
-                                                         false);
-                if (!notice.empty()) {
-                    WCRRecallNotifySendLeaveText(OwnedUTF8(notice), OwnedUTF8(noticeEvent.groupID));
+                bool concealed = WCRConcealsPrivateFriend(OwnedUTF8(noticeEvent.groupID));
+                if (!concealed) {
+                    for (const auto &member : noticeEvent.members) {
+                        if (WCRConcealsPrivateFriend(OwnedUTF8(member.id))) {
+                            concealed = true;
+                            break;
+                        }
+                    }
+                }
+                if (!concealed && noticeEvent.members.empty() && !noticeEvent.whoID.empty()) {
+                    concealed = WCRConcealsPrivateFriend(OwnedUTF8(noticeEvent.whoID));
+                }
+                if (!concealed) {
+                    std::string notice = RenderLeaveTemplate(noticeEvent.who, noticeEvent.timeText,
+                                                             noticeEvent.whoID, noticeEvent.groupID,
+                                                             false);
+                    if (!notice.empty()) {
+                        WCRRecallNotifySendLeaveText(OwnedUTF8(notice), OwnedUTF8(noticeEvent.groupID));
+                    }
                 }
             }
         } catch (...) {
@@ -1561,6 +1866,9 @@ BOOL WCRGroupLeaveMonitorInstall(const WCRPatchProfile *profile, NSError **error
     gTypeOffset = profile->messageTypeOffset;
     gContentOffset = profile->messageContentOffset;
     gCreateTimeSecOffset = profile->messageCreateTimeSecOffset;
+    gCreateTimeMsOffset = profile->messageCreateTimeMsOffset;
+    gServerIDOffset = profile->messageServerIDOffset;
+    ResolveExtGeometry(profile, &gFinalizedOffset, &gExtOffset);
     // 观察者槽位由 WCRefineMac.mm 的统一分发器持有（WCRMessageCaptureDispatch
     // 转发给本函数），这里只开自己的开关。
     gEnabled.store(true);
@@ -1570,6 +1878,9 @@ BOOL WCRGroupLeaveMonitorInstall(const WCRPatchProfile *profile, NSError **error
 BOOL WCRGroupLeaveMonitorUninstall(NSError **error) {
     (void)error;
     gEnabled.store(false);
+    std::lock_guard<std::mutex> lock(gSeenMutex);
+    gSeenLeaves.clear();
+    gRecentCommandMembers.clear();
     return YES;
 }
 

@@ -14,6 +14,7 @@
 #import "WCRVoiceAutoText.h"
 #import "WCRAvatarRound.h"
 #import "WCRMessageRepeat.h"
+#import "WCRImageToEmoticon.h"
 #import "WCRMessageDecrypt.h"
 #import "WCRCommentRepeat.h"
 #import "WCRMessageBlock.h"
@@ -38,6 +39,10 @@
 #import "WCRContactPicker.h"
 #import "WCRConfigStore.h"
 #import "WCROtherApps.h"
+#import "WCRPrivateFriendStore.h"
+#import "WCRPrivateFriendImporter.h"
+#import "WCRPrivateFriendHooks.h"
+#import "WCRPrivateFriendUI.h"
 
 #include <cstring>
 #include <cstdlib>
@@ -53,6 +58,7 @@ static NSString *const kWCRDefaultsKeyVoiceForwardEnabled = @"WCRefineMacVoiceFo
 static NSString *const kWCRDefaultsKeyMessageRepeatEnabled = @"WCRefineMacMessageRepeatEnabled";
 static NSString *const kWCRDefaultsKeyMessageDecryptEnabled = @"WCRefineMacMessageDecryptEnabled";
 static NSString *const kWCRDefaultsKeyEmoticonSaveEnabled = @"WCRefineMacEmoticonSaveEnabled";
+static NSString *const kWCRDefaultsKeyImageToEmoticonEnabled = @"WCRefineMacImageToEmoticonEnabled";
 static NSString *const kWCRDefaultsKeyMenuIconFillEnabled = @"WCRefineMacMenuIconFillEnabled";
 static NSString *const kWCRDefaultsKeyMultiSelectLimitEnabled = @"WCRefineMacMultiSelectLimitEnabled";
 static NSString *const kWCRDefaultsKeyForwardLimitEnabled = @"WCRefineMacForwardLimitEnabled";
@@ -67,7 +73,7 @@ static NSString *const kWCRDefaultsKeyAutoUpdateDisabled = @"WCRefineMacAutoUpda
 
 /// 菜单里展示的插件版本号；构建时从 Resources/Info.plist 自动注入。
 #ifndef WCR_PLUGIN_VERSION
-#define WCR_PLUGIN_VERSION "2.0.0"
+#define WCR_PLUGIN_VERSION "2.0.2"
 #endif
 static NSString *const kWCRPluginVersion = @WCR_PLUGIN_VERSION;
 
@@ -167,7 +173,10 @@ static NSString *WCRRecallNotifyTargetLabel(void) {
 @property(nonatomic, strong) NSMenuItem *voiceAutoTextGroupItem;
 @property(nonatomic, strong) NSMenuItem *voiceAutoTextIgnoreSelfItem;
 @property(nonatomic, strong) NSMenuItem *messageRepeatItem;
+@property(nonatomic, strong) NSMenu *emoticonMenu;
+@property(nonatomic, strong) NSMenuItem *emoticonParentItem;
 @property(nonatomic, strong) NSMenuItem *emoticonSaveItem;
+@property(nonatomic, strong) NSMenuItem *imageToEmoticonItem;
 @property(nonatomic, strong) NSMenuItem *menuIconFillItem;
 @property(nonatomic, strong) NSMenuItem *messageDecryptParentItem;
 @property(nonatomic, strong) NSMenuItem *messageDecryptItem;
@@ -214,6 +223,18 @@ static NSString *WCRRecallNotifyTargetLabel(void) {
 @property(nonatomic, strong) NSMenuItem *messageBlockAllTypesItem;
 @property(nonatomic, strong) NSArray<NSMenuItem *> *messageBlockTypeItems;
 @property(nonatomic, strong) NSMenuItem *messageBlockShowTipItem;
+@property(nonatomic, strong) NSMenu *privateFriendMenu;
+@property(nonatomic, strong) NSMenuItem *privateFriendItem;
+@property(nonatomic, strong) NSMenuItem *privateFriendEnableItem;
+@property(nonatomic, strong) NSMenuItem *privateFriendLockItem;
+@property(nonatomic, strong) NSMenuItem *privateFriendManagerItem;
+@property(nonatomic, strong) NSMenuItem *privateFriendImportFileItem;
+@property(nonatomic, strong) NSMenuItem *privateFriendImportTextItem;
+@property(nonatomic, strong) NSMenuItem *privateFriendExportItem;
+@property(nonatomic, strong) NSMenuItem *privateFriendPasswordItem;
+@property(nonatomic, strong) NSMenuItem *privateFriendDisablePasswordItem;
+@property(nonatomic, strong) NSMenuItem *privateFriendStatusItem;
+@property(nonatomic, assign) BOOL privateFriendStealthRevealed;
 @property(nonatomic, strong) NSMenuItem *avatarToggleItem;
 @property(nonatomic, strong) NSMenu *avatarSubmenu;
 @property(nonatomic, strong) NSMenuItem *avatarParentItem;
@@ -260,6 +281,7 @@ static NSString *WCRRecallNotifyTargetLabel(void) {
 /// 消息复读跟随偏好安装长按菜单 Hook。关闭时卸掉，菜单立即恢复原生。
 - (BOOL)syncMessageRepeat:(NSError **)error;
 - (BOOL)syncEmoticonSave:(NSError **)error;
+- (BOOL)syncImageToEmoticon:(NSError **)error;
 - (BOOL)syncMenuIconFill:(NSError **)error;
 - (BOOL)syncMessageDecrypt:(NSError **)error;
 /// 多选突破跟随偏好改写条数上限和转发校验。关闭时恢复原来的 100 条。
@@ -279,8 +301,10 @@ static NSString *WCRRecallNotifyTargetLabel(void) {
 - (BOOL)syncCommentRepeat:(NSError **)error;
 /// 消息屏蔽跟随偏好安装新消息过滤 Hook。关闭时恢复微信原生行为。
 - (BOOL)syncMessageBlock:(NSError **)error;
+- (BOOL)syncPrivateFriend:(NSError **)error;
 - (BOOL)currentProfileSupportsMessageBlock;
 - (BOOL)currentProfileSupportsOriginalID;
+- (BOOL)currentProfileSupportsPrivateFriend;
 @end
 
 /// 自定义菜单行。原生 NSMenuItem 在动作执行后会结束整个菜单跟踪；勾选项改用
@@ -811,6 +835,11 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     return stored ? [stored boolValue] : YES;
 }
 
+- (BOOL)imageToEmoticonEnabled {
+    id stored = [[NSUserDefaults standardUserDefaults] objectForKey:kWCRDefaultsKeyImageToEmoticonEnabled];
+    return stored ? [stored boolValue] : NO;
+}
+
 - (BOOL)menuIconFillEnabled {
     id stored = [[NSUserDefaults standardUserDefaults] objectForKey:kWCRDefaultsKeyMenuIconFillEnabled];
     return stored ? [stored boolValue] : NO;
@@ -914,6 +943,10 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kWCRDefaultsKeyEmoticonSaveEnabled];
 }
 
+- (void)setImageToEmoticonEnabled:(BOOL)enabled {
+    [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kWCRDefaultsKeyImageToEmoticonEnabled];
+}
+
 - (void)setMenuIconFillEnabled:(BOOL)enabled {
     [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kWCRDefaultsKeyMenuIconFillEnabled];
 }
@@ -991,6 +1024,13 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     return WCRMessageRepeatSupportsProfile(WCRCurrentProcessProfile(&error));
 }
 
+- (BOOL)currentProfileSupportsImageToEmoticon {
+    NSError *error = nil;
+    const WCRPatchProfile *profile = WCRCurrentProcessProfile(&error);
+    return WCRMessageRepeatSupportsProfile(profile) &&
+           WCRImageToEmoticonSupportsProfile(profile);
+}
+
 - (BOOL)currentProfileSupportsMultiSelectLimit {
     NSError *error = nil;
     return WCRMultiSelectLimitSupportsProfile(WCRCurrentProcessProfile(&error));
@@ -1046,6 +1086,11 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
         [self showFailureTitle:@"无法开启客户自动回复" error:error];
     }
     item.title = WCRCodexGeneration() ? @"停止客户自动回复" : @"客户自动回复…";
+}
+
+- (BOOL)currentProfileSupportsPrivateFriend {
+    NSError *error = nil;
+    return WCRPrivateFriendSupportsProfile(WCRCurrentProcessProfile(&error));
 }
 
 /// 消息收口 Hook 的统一装/卸：撤回原文捕获、原始 ID 记录与退群监控共用
@@ -1289,6 +1334,24 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     return YES;
 }
 
+/// 图片转表情打开时复用消息右键菜单 Hook，在图片消息右键菜单中追加「转表情」。
+- (BOOL)syncImageToEmoticon:(NSError **)error {
+    if (![self imageToEmoticonEnabled]) {
+        return WCRMessageRepeatUninstallImageToEmoticon(error);
+    }
+
+    if (!WCRMessageRepeatIsImageToEmoticonInstalled()) {
+        NSError *profileError = nil;
+        const WCRPatchProfile *profile = WCRCurrentProcessProfile(&profileError);
+        if (!profile) {
+            if (error) *error = profileError;
+            return NO;
+        }
+        if (!WCRMessageRepeatInstallImageToEmoticon(profile, error)) return NO;
+    }
+    return YES;
+}
+
 /// 补全菜单图标打开时复用消息右键菜单 Hook，为缺失图标的原生条目补齐微信内置图标。
 - (BOOL)syncMenuIconFill:(NSError **)error {
     if (![self menuIconFillEnabled]) {
@@ -1378,18 +1441,70 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
 
 /// 原始 ID 搜索打开时，搜索框直接输入好友 wxid 或群 ID（至少 4 个 ASCII 字符）也能搜出结果。
 /// 原微信号/备注/昵称 FTS 搜索完全保留，命中结果按匹配度追加到末尾。默认关闭。
+/// 与私密好友共用 contact_fts 搜索 Hook：仅原始 ID 搜索开启时才追加 ID 命中项。
 - (BOOL)syncIDSearch:(NSError **)error {
-    if (![self idSearchEnabled]) {
+    BOOL idWanted = [self idSearchEnabled];
+    BOOL pfWanted = WCRPrivateFriendIsEnabled();
+    WCRIDSearchSetAppendIDMatchesEnabled(idWanted);
+    if (!idWanted && !pfWanted) {
         return WCRIDSearchUninstall(error);
     }
     if (WCRIDSearchIsInstalled()) return YES;
     NSError *profileError = nil;
     const WCRPatchProfile *profile = WCRCurrentProcessProfile(&profileError);
     if (!profile) {
+        if (idWanted) {
+            if (error) *error = profileError;
+            return NO;
+        }
+        return YES;
+    }
+    if (!WCRIDSearchSupportsProfile(profile)) {
+        if (idWanted) {
+            return WCRIDSearchInstall(profile, error);
+        }
+        return YES;
+    }
+    return WCRIDSearchInstall(profile, error);
+}
+
+/// 私密好友开启时同步当前登录账号槽位、安装隐藏与搜索框解锁 Hook，并协同挂载 contact_fts 过滤。
+/// 关闭时卸载私密好友内联 Hook，并交由 syncIDSearch: 决定是否保留 contact_fts Hook。
+- (BOOL)syncPrivateFriend:(NSError **)error {
+    static thread_local bool inSync = false;
+    if (inSync) return YES;
+    struct WCRSyncGuard {
+        bool *flag;
+        ~WCRSyncGuard() { *flag = false; }
+    } syncGuard{&inSync};
+    inSync = true;
+
+    NSString *selfWxid = WCROriginalIDSelfWXID();
+    if (selfWxid.length > 0) {
+        WCRPrivateFriendStoreSyncAccount(selfWxid);
+    }
+    if (!WCRPrivateFriendIsEnabled()) {
+        if (WCRPrivateFriendHooksAreInstalled() && [NSThread isMainThread]) {
+            WCRPrivateFriendRefreshAllUI(NO);
+        }
+        BOOL ok = WCRPrivateFriendHooksUninstall(error);
+        [self syncIDSearch:nil];
+        return ok;
+    }
+    NSError *profileError = nil;
+    const WCRPatchProfile *profile = WCRCurrentProcessProfile(&profileError);
+    if (!profile) {
         if (error) *error = profileError;
         return NO;
     }
-    return WCRIDSearchInstall(profile, error);
+    BOOL ok = WCRPrivateFriendHooksInstall(profile, error);
+    NSError *ftsError = nil;
+    BOOL ftsOk = [self syncIDSearch:&ftsError];
+    if (!ftsOk) {
+        os_log_error(WCRLog(), "private friend FTS filter sync failed: %{public}@",
+                     ftsError.localizedDescription ?: @"unknown");
+    }
+    return ok;
 }
 
 /// 禁用消息折叠打开时，长消息不再截成前几个字加「…更多」；关闭时写回原跳转。
@@ -1896,9 +2011,24 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
                                                         action:@selector(toggleMessageRepeat:)
                                                           menu:submenu];
 
+    // 表情相关功能集中入口：表情保存本地、图片转表情。
+    NSMenu *emoticonMenu = [[NSMenu alloc] initWithTitle:@"表情相关功能"];
+    emoticonMenu.delegate = self;
+    emoticonMenu.autoenablesItems = NO;
+    self.emoticonMenu = emoticonMenu;
     self.emoticonSaveItem = [self persistentMenuItemWithTitle:@"表情保存本地"
                                                        action:@selector(toggleEmoticonSave:)
-                                                         menu:submenu];
+                                                         menu:emoticonMenu];
+    self.imageToEmoticonItem = [self persistentMenuItemWithTitle:@"图片转表情"
+                                                          action:@selector(toggleImageToEmoticon:)
+                                                            menu:emoticonMenu];
+    NSMenuItem *emoticonParent = [[NSMenuItem alloc] initWithTitle:@"表情相关功能"
+                                                            action:nil
+                                                     keyEquivalent:@""];
+    self.emoticonParentItem = emoticonParent;
+    emoticonParent.submenu = emoticonMenu;
+    [submenu addItem:emoticonParent];
+
     self.menuIconFillItem = [self persistentMenuItemWithTitle:@"补全菜单图标"
                                                        action:@selector(toggleMenuIconFill:)
                                                          menu:submenu];
@@ -2126,6 +2256,75 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     messageBlockParent.submenu = messageBlockMenu;
     [submenu addItem:messageBlockParent];
 
+    // 私密好友：独立加密存储（不入 NSUserDefaults），父行只展开子菜单，不与子开关共用 action。
+    NSMenu *privateFriendMenu = [[NSMenu alloc] initWithTitle:@"私密好友"];
+    privateFriendMenu.delegate = self;
+    privateFriendMenu.autoenablesItems = NO;
+    self.privateFriendMenu = privateFriendMenu;
+
+    self.privateFriendEnableItem = [self persistentMenuItemWithTitle:@"启用私密好友"
+                                                              action:@selector(togglePrivateFriend:)
+                                                                menu:privateFriendMenu];
+
+    self.privateFriendLockItem = [[NSMenuItem alloc] initWithTitle:@"解锁私密好友…"
+                                                            action:@selector(togglePrivateFriendLock:)
+                                                     keyEquivalent:@""];
+    self.privateFriendLockItem.target = self;
+    [privateFriendMenu addItem:self.privateFriendLockItem];
+
+    [privateFriendMenu addItem:[NSMenuItem separatorItem]];
+
+    self.privateFriendManagerItem = [[NSMenuItem alloc] initWithTitle:@"管理私密好友与设置…"
+                                                               action:@selector(openPrivateFriendManager:)
+                                                        keyEquivalent:@""];
+    self.privateFriendManagerItem.target = self;
+    [privateFriendMenu addItem:self.privateFriendManagerItem];
+
+    self.privateFriendImportFileItem = [[NSMenuItem alloc] initWithTitle:@"导入 WCRefine-S 密友配置…"
+                                                                  action:@selector(importPrivateFriendFromFile:)
+                                                           keyEquivalent:@""];
+    self.privateFriendImportFileItem.target = self;
+    [privateFriendMenu addItem:self.privateFriendImportFileItem];
+
+    self.privateFriendImportTextItem = [[NSMenuItem alloc] initWithTitle:@"粘贴导入密友名单 / JSON…"
+                                                                  action:@selector(importPrivateFriendFromText:)
+                                                           keyEquivalent:@""];
+    self.privateFriendImportTextItem.target = self;
+    [privateFriendMenu addItem:self.privateFriendImportTextItem];
+
+    self.privateFriendExportItem = [[NSMenuItem alloc] initWithTitle:@"导出密友配置…"
+                                                              action:@selector(exportPrivateFriendConfig:)
+                                                       keyEquivalent:@""];
+    self.privateFriendExportItem.target = self;
+    [privateFriendMenu addItem:self.privateFriendExportItem];
+
+    [privateFriendMenu addItem:[NSMenuItem separatorItem]];
+
+    self.privateFriendPasswordItem = [[NSMenuItem alloc] initWithTitle:@"设置 / 修改密友密码…"
+                                                                action:@selector(changePrivateFriendPassword:)
+                                                         keyEquivalent:@""];
+    self.privateFriendPasswordItem.target = self;
+    [privateFriendMenu addItem:self.privateFriendPasswordItem];
+
+    self.privateFriendDisablePasswordItem = [[NSMenuItem alloc] initWithTitle:@"设置关闭密友密码…"
+                                                                       action:@selector(changePrivateFriendDisablePassword:)
+                                                                keyEquivalent:@""];
+    self.privateFriendDisablePasswordItem.target = self;
+    [privateFriendMenu addItem:self.privateFriendDisablePasswordItem];
+
+    self.privateFriendStatusItem = [[NSMenuItem alloc] initWithTitle:@"保护状态检查…"
+                                                              action:@selector(showPrivateFriendStatus:)
+                                                       keyEquivalent:@""];
+    self.privateFriendStatusItem.target = self;
+    [privateFriendMenu addItem:self.privateFriendStatusItem];
+
+    NSMenuItem *privateFriendParent = [[NSMenuItem alloc] initWithTitle:@"私密好友"
+                                                                 action:nil
+                                                          keyEquivalent:@""];
+    self.privateFriendItem = privateFriendParent;
+    privateFriendParent.submenu = privateFriendMenu;
+    [submenu addItem:privateFriendParent];
+
     // 圆角头像：二级菜单 = 开关 + 圆角大小预设（勾选当前档位）。
     NSMenu *avatarMenu = [[NSMenu alloc] initWithTitle:@"启用圆角头像"];
     avatarMenu.delegate = self;
@@ -2316,16 +2515,47 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     return YES;
 }
 
+- (void)clearHoverStateInMenu:(NSMenu *)menu {
+    if (!menu) return;
+    for (NSMenuItem *item in menu.itemArray) {
+        if ([item.view isKindOfClass:[WCRPersistentMenuItemRow class]]) {
+            WCRPersistentMenuItemRow *row = (WCRPersistentMenuItemRow *)item.view;
+            if (row.hovered) {
+                row.hovered = NO;
+                [row setNeedsDisplay:YES];
+            }
+        }
+    }
+}
+
 - (void)menuWillOpen:(NSMenu *)menu {
     // 自定义行可能保留上次打开时的绘制状态；每次展开前都从偏好重新同步，
     // 避免“偏好已关，菜单仍全勾”的假状态。
-    (void)menu;
+    [self clearHoverStateInMenu:menu];
+    if (menu == self.topMenuItem.submenu) {
+        self.privateFriendStealthRevealed =
+            self.privateFriendStealthRevealed ||
+            ((NSEvent.modifierFlags & NSEventModifierFlagOption) != 0);
+    }
     [self refreshState];
+}
+
+- (void)menuDidClose:(NSMenu *)menu {
+    [self clearHoverStateInMenu:menu];
+    if (menu == self.topMenuItem.submenu) {
+        self.privateFriendStealthRevealed = NO;
+        [self refreshState];
+    }
 }
 
 - (void)menuNeedsUpdate:(NSMenu *)menu {
     for (NSMenuItem *item in [menu.itemArray copy]) {
         if (item.tag >= kWCRDynamicItemTag) [menu removeItem:item];
+    }
+
+    if (menu == self.topMenuItem.submenu) {
+        self.privateFriendStealthRevealed =
+            (NSEvent.modifierFlags & NSEventModifierFlagOption) != 0;
     }
 
     if (menu == self.messageBlockManageMenu) {
@@ -2715,7 +2945,8 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
 - (void)toggleCurrentGroupRedPacketFilter:(id)sender {
     (void)sender;
     NSString *front = WCROriginalIDFrontValue();
-    if (!WCRRedPacketGroupFilterValidGroupID(front)) return;
+    if (!WCRRedPacketGroupFilterValidGroupID(front) ||
+        WCRPrivateFriendShouldConcealUsername(front)) return;
     BOOL selected = WCRRedPacketGroupFilterContainsSession(front);
     WCRRedPacketGroupFilterSetSessionSelected(front, !selected);
     [self refreshState];
@@ -2723,7 +2954,13 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
 
 - (void)clearRedPacketGroupFilter:(id)sender {
     (void)sender;
-    WCRRedPacketGroupFilterReplaceSessions(@[]);
+    NSMutableArray<NSString *> *preserved = [NSMutableArray array];
+    for (NSString *groupID in WCRRedPacketGroupFilterSessions()) {
+        if (WCRPrivateFriendShouldConcealUsername(groupID)) {
+            [preserved addObject:groupID];
+        }
+    }
+    WCRRedPacketGroupFilterReplaceSessions(preserved);
     [self refreshState];
 }
 
@@ -2743,7 +2980,8 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
 - (void)toggleCurrentGroupTransferFilter:(id)sender {
     (void)sender;
     NSString *front = WCROriginalIDFrontValue();
-    if (!WCRTransferGroupFilterValidGroupID(front)) return;
+    if (!WCRTransferGroupFilterValidGroupID(front) ||
+        WCRPrivateFriendShouldConcealUsername(front)) return;
     BOOL selected = WCRTransferGroupFilterContainsSession(front);
     WCRTransferGroupFilterSetSessionSelected(front, !selected);
     [self refreshState];
@@ -2751,7 +2989,13 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
 
 - (void)clearTransferGroupFilter:(id)sender {
     (void)sender;
-    WCRTransferGroupFilterReplaceSessions(@[]);
+    NSMutableArray<NSString *> *preserved = [NSMutableArray array];
+    for (NSString *groupID in WCRTransferGroupFilterSessions()) {
+        if (WCRPrivateFriendShouldConcealUsername(groupID)) {
+            [preserved addObject:groupID];
+        }
+    }
+    WCRTransferGroupFilterReplaceSessions(preserved);
     [self refreshState];
 }
 
@@ -2971,10 +3215,27 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     self.messageRepeatItem.enabled = supportsMessageRepeat;
 
     BOOL emoticonSaveOn = [self emoticonSaveEnabled];
-    self.emoticonSaveItem.state = (supportsMessageRepeat && emoticonSaveOn)
+    BOOL emoticonSaveActive = supportsMessageRepeat && emoticonSaveOn;
+    self.emoticonSaveItem.state = emoticonSaveActive
         ? NSControlStateValueOn : NSControlStateValueOff;
     self.emoticonSaveItem.enabled = supportsMessageRepeat || emoticonSaveOn;
     self.emoticonSaveItem.toolTip = @"右键聊天中的表情包，点击「保存本地」即可导出原图或动图";
+
+    BOOL supportsImageToEmoticon = [self currentProfileSupportsImageToEmoticon];
+    BOOL imageToEmoticonOn = [self imageToEmoticonEnabled];
+    BOOL imageToEmoticonActive = supportsImageToEmoticon && imageToEmoticonOn;
+    self.imageToEmoticonItem.state = imageToEmoticonActive
+        ? NSControlStateValueOn : NSControlStateValueOff;
+    self.imageToEmoticonItem.enabled = supportsImageToEmoticon || imageToEmoticonOn;
+    self.imageToEmoticonItem.toolTip = supportsImageToEmoticon
+        ? @"右键聊天中的图片，点击「转表情」即可直接作为表情发送到当前会话（不加入表情收藏）"
+        : @"当前微信版本暂不支持图片转表情";
+
+    self.emoticonParentItem.state = (emoticonSaveActive || imageToEmoticonActive)
+        ? NSControlStateValueOn : NSControlStateValueOff;
+    self.emoticonParentItem.enabled = supportsMessageRepeat || emoticonSaveOn ||
+                                      supportsImageToEmoticon || imageToEmoticonOn;
+    self.emoticonParentItem.toolTip = @"表情保存本地、图片转表情";
 
     BOOL menuIconFillOn = [self menuIconFillEnabled];
     self.menuIconFillItem.state = (supportsMessageRepeat && menuIconFillOn)
@@ -3044,7 +3305,8 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     self.redPacketParentItem.state = (privatePackets || groupPackets) ? NSControlStateValueOn : NSControlStateValueOff;
     self.redPacketParentItem.enabled = receiveSupported;
     NSString *frontGroup = WCROriginalIDFrontValue();
-    BOOL frontIsRedPacketGroup = WCRRedPacketGroupFilterValidGroupID(frontGroup);
+    BOOL frontIsRedPacketGroup = WCRRedPacketGroupFilterValidGroupID(frontGroup) &&
+                                 !WCRPrivateFriendShouldConcealUsername(frontGroup);
     WCRRedPacketGroupFilterMode packetFilterMode = WCRRedPacketGroupFilterCurrentMode();
     NSUInteger packetFilterCount = WCRRedPacketGroupFilterVisibleSessionCount();
     self.redPacketGroupFilterParentItem.enabled = receiveSupported;
@@ -3089,7 +3351,8 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     self.transferParentItem.state = (privateTransfers || groupTransfers)
         ? NSControlStateValueOn : NSControlStateValueOff;
     self.transferParentItem.enabled = transferSupported;
-    BOOL frontIsTransferGroup = WCRTransferGroupFilterValidGroupID(frontGroup);
+    BOOL frontIsTransferGroup = WCRTransferGroupFilterValidGroupID(frontGroup) &&
+                                !WCRPrivateFriendShouldConcealUsername(frontGroup);
     WCRTransferGroupFilterMode transferFilterMode = WCRTransferGroupFilterCurrentMode();
     NSUInteger transferFilterCount = WCRTransferGroupFilterVisibleSessionCount();
     self.transferGroupFilterParentItem.enabled = transferSupported;
@@ -3202,6 +3465,57 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
         self.messageBlockCurrentItem.toolTip = [NSString stringWithFormat:
             @"%@\n%@", frontName, frontSession];
     }
+    BOOL supportsPrivateFriend = [self currentProfileSupportsPrivateFriend];
+    BOOL pfEnabled = WCRPrivateFriendIsEnabled();
+    BOOL pfLocked = WCRPrivateFriendIsLocked();
+    BOOL pfHidden = WCRPrivateFriendAreHidden();
+    BOOL reveal = self.privateFriendStealthRevealed ||
+        ((NSEvent.modifierFlags & NSEventModifierFlagOption) != 0);
+    BOOL wasHidden = self.privateFriendItem.hidden;
+    if (supportsPrivateFriend && pfHidden && WCRPrivateFriendHideMenuWhenLocked() && !reveal) {
+        self.privateFriendItem.hidden = YES;
+    } else {
+        self.privateFriendItem.hidden = NO;
+    }
+    if (wasHidden != self.privateFriendItem.hidden && self.privateFriendItem.menu) {
+        [self.privateFriendItem.menu itemChanged:self.privateFriendItem];
+    }
+    if (!supportsPrivateFriend && pfEnabled) {
+        self.privateFriendItem.title = @"私密好友（当前版本未适配，未隐藏）";
+        self.privateFriendItem.toolTip = @"当前微信构建尚未适配私密好友隐藏钩子，私密好友当前未被隐藏";
+        self.privateFriendEnableItem.enabled = YES;
+        self.privateFriendEnableItem.toolTip = @"当前微信构建尚未适配私密好友隐藏钩子，可点击关闭";
+    } else if (!supportsPrivateFriend && !pfEnabled) {
+        self.privateFriendItem.title = @"私密好友";
+        self.privateFriendItem.toolTip = @"当前微信构建尚未适配私密好友隐藏钩子";
+        self.privateFriendEnableItem.enabled = NO;
+        self.privateFriendEnableItem.toolTip = @"当前微信构建尚未适配私密好友隐藏钩子";
+    } else {
+        if (!pfEnabled) {
+            self.privateFriendItem.title = @"私密好友";
+        } else if (pfHidden) {
+            self.privateFriendItem.title = @"私密好友（已隐藏）";
+        } else {
+            self.privateFriendItem.title = @"私密好友（已解锁）";
+        }
+        self.privateFriendItem.toolTip = @"隐藏指定私密好友会话、通讯录、搜索结果与消息通知，支持搜索框输入密码解锁";
+        self.privateFriendEnableItem.enabled = YES;
+        self.privateFriendEnableItem.toolTip = @"开启后自动隐藏已选私密好友；关闭需验证密友密码或 Touch ID";
+    }
+    self.privateFriendEnableItem.state = (supportsPrivateFriend && pfEnabled)
+        ? NSControlStateValueOn : NSControlStateValueOff;
+    self.privateFriendItem.state = self.privateFriendEnableItem.state;
+    self.privateFriendItem.enabled = YES;
+    self.privateFriendLockItem.title = pfLocked ? @"解锁私密好友…" : @"立即锁定隐藏";
+    self.privateFriendLockItem.enabled = supportsPrivateFriend && pfEnabled;
+    self.privateFriendManagerItem.enabled = YES;
+    self.privateFriendImportFileItem.enabled = YES;
+    self.privateFriendImportTextItem.enabled = YES;
+    self.privateFriendExportItem.enabled = YES;
+    self.privateFriendPasswordItem.enabled = YES;
+    self.privateFriendDisablePasswordItem.enabled = YES;
+    self.privateFriendStatusItem.enabled = YES;
+
     self.avatarToggleItem.state = [self avatarRoundEnabled] ? NSControlStateValueOn : NSControlStateValueOff;
     // 容器行也要反映开关状态（用户期望：开启即打勾）。
     self.avatarParentItem.state = [self avatarRoundEnabled] ? NSControlStateValueOn : NSControlStateValueOff;
@@ -3677,6 +3991,27 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     os_log_info(WCRLog(), "emoticon save changed enabled=%{public}d", enable ? 1 : 0);
 }
 
+- (void)toggleImageToEmoticon:(NSMenuItem *)sender {
+    BOOL enable = !WCRMenuItemChecked(sender);
+    [self setImageToEmoticonEnabled:enable];
+    NSError *error = nil;
+    BOOL ok = [self syncImageToEmoticon:&error];
+    if (!ok) {
+        NSString *message = error.localizedDescription ?: @"";
+        BOOL pending = [message containsString:@"尚未加载"];
+        if (enable && !pending) {
+            [self setImageToEmoticonEnabled:NO];
+            [self syncImageToEmoticon:nil];
+            [self showFailureTitle:@"无法开启图片转表情" error:error];
+        } else if (!enable) {
+            [self setImageToEmoticonEnabled:YES];
+            [self showFailureTitle:@"无法关闭图片转表情" error:error];
+        }
+    }
+    [self refreshState];
+    os_log_info(WCRLog(), "image to emoticon changed enabled=%{public}d", enable ? 1 : 0);
+}
+
 - (void)toggleMenuIconFill:(NSMenuItem *)sender {
     BOOL enable = !WCRMenuItemChecked(sender);
     [self setMenuIconFillEnabled:enable];
@@ -4084,6 +4419,178 @@ static BOOL WCRMenuItemChecked(NSMenuItem *item) {
     os_log_info(WCRLog(), "message block sessions cleared");
 }
 
+#pragma mark - 私密好友
+
+- (void)dismissMenuForSender:(NSMenuItem *)sender {
+    NSMenu *root = sender.menu;
+    if (!root) return;
+    while (root.supermenu) root = root.supermenu;
+    [root cancelTracking];
+}
+
+- (void)enablePrivateFriendAfterPasswordReady {
+    NSError *error = nil;
+    if (!WCRPrivateFriendSetEnabled(YES, &error)) {
+        [self refreshState];
+        [self showFailureTitle:@"无法开启私密好友" error:error];
+        return;
+    }
+    if (![self syncPrivateFriend:&error]) {
+        NSString *message = error.localizedDescription ?: @"";
+        BOOL pending = [message containsString:@"尚未加载"];
+        if (!pending) {
+            WCRPrivateFriendSetEnabled(NO, nil);
+            [self syncPrivateFriend:nil];
+            [self refreshState];
+            [self showFailureTitle:@"无法开启私密好友" error:error];
+            return;
+        }
+    }
+    WCRPrivateFriendRefreshAllUI(YES);
+    [self refreshState];
+    os_log_info(WCRLog(), "private friend changed enabled=1");
+}
+
+- (void)togglePrivateFriend:(NSMenuItem *)sender {
+    BOOL enable = !WCRPrivateFriendIsEnabled();
+    if (enable) {
+        const WCRPatchProfile *profile = WCRCurrentProcessProfile(nil);
+        if (!WCRPrivateFriendSupportsProfile(profile)) {
+            [self dismissMenuForSender:sender];
+            [self refreshState];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                NSError *unsupported = [NSError errorWithDomain:@"com.wcrefine.mac.private-friend"
+                                                           code:1
+                                                       userInfo:@{NSLocalizedDescriptionKey :
+                                                           @"当前微信构建尚未适配私密好友隐藏钩子。"}];
+                [self showFailureTitle:@"无法开启私密好友" error:unsupported];
+            });
+            return;
+        }
+        if (!WCRPrivateFriendHasPassword()) {
+            [self dismissMenuForSender:sender];
+            [self refreshState];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                WCRPrivateFriendNoteAuthModalBegin();
+                NSAlert *prompt = [[NSAlert alloc] init];
+                prompt.alertStyle = NSAlertStyleInformational;
+                prompt.messageText = @"启用前需先设置密友密码";
+                prompt.informativeText = @"私密好友隐藏后可通过微信搜索框输入密码或 Touch ID 解锁。是否现在设置解锁密码？";
+                [prompt addButtonWithTitle:@"立即设置密码…"];
+                [prompt addButtonWithTitle:@"取消"];
+                NSModalResponse resp = [prompt runModal];
+                WCRPrivateFriendNoteAuthModalEnd();
+                if (resp != NSAlertFirstButtonReturn) {
+                    [self refreshState];
+                    return;
+                }
+                WCRPrivateFriendPresentSetPasswordFlowWithCompletion(^(BOOL saved) {
+                    if (saved) {
+                        [self enablePrivateFriendAfterPasswordReady];
+                    } else {
+                        [self refreshState];
+                    }
+                });
+            });
+            return;
+        }
+        [self dismissMenuForSender:sender];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self enablePrivateFriendAfterPasswordReady];
+        });
+        return;
+    }
+
+    [self dismissMenuForSender:sender];
+    [self refreshState];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        void (^disableBlock)(void) = ^{
+            NSError *error = nil;
+            if (!WCRPrivateFriendSetEnabled(NO, &error)) {
+                [self refreshState];
+                [self showFailureTitle:@"无法关闭私密好友" error:error];
+                return;
+            }
+            if (WCRPrivateFriendHooksAreInstalled()) {
+                WCRPrivateFriendRefreshAllUI(NO);
+            }
+            [self syncPrivateFriend:nil];
+            WCRPrivateFriendShowHUDToast(@"私密好友已关闭", YES);
+            [self refreshState];
+            os_log_info(WCRLog(), "private friend changed enabled=0");
+        };
+        if (WCRPrivateFriendHasPassword()) {
+            WCRPrivateFriendPresentAuthPrompt(@"关闭私密好友保护前，请先验证身份", ^(BOOL authenticated) {
+                if (!authenticated) {
+                    [self refreshState];
+                    return;
+                }
+                disableBlock();
+            });
+        } else {
+            disableBlock();
+        }
+    });
+}
+
+- (void)togglePrivateFriendLock:(id)sender {
+    (void)sender;
+    if (!WCRPrivateFriendIsEnabled()) return;
+    if (!WCRPrivateFriendIsLocked()) {
+        WCRPrivateFriendLockNow();
+        WCRPrivateFriendRefreshAllUI(YES);
+        [self refreshState];
+        return;
+    }
+    WCRPrivateFriendPresentUnlockPrompt(@"输入特殊功能密码", ^(BOOL authenticated) {
+        if (!authenticated || !WCRPrivateFriendIsEnabled()) {
+            [self refreshState];
+            return;
+        }
+        if (WCRPrivateFriendIsLocked()) {
+            WCRPrivateFriendUnlockAuthenticated();
+            WCRPrivateFriendRefreshAllUI(NO);
+        }
+        WCRPrivateFriendShowHUDToast(@"私密好友已解锁", YES);
+        [self refreshState];
+    });
+}
+
+- (void)openPrivateFriendManager:(id)sender {
+    (void)sender;
+    WCRPrivateFriendPresentManagerWindow();
+}
+
+- (void)importPrivateFriendFromFile:(id)sender {
+    (void)sender;
+    WCRPrivateFriendPresentImportFromFile();
+}
+
+- (void)importPrivateFriendFromText:(id)sender {
+    (void)sender;
+    WCRPrivateFriendPresentImportFromText();
+}
+
+- (void)exportPrivateFriendConfig:(id)sender {
+    (void)sender;
+    WCRPrivateFriendPresentExportToFile();
+}
+
+- (void)changePrivateFriendPassword:(id)sender {
+    (void)sender;
+    WCRPrivateFriendPresentSetPasswordFlow();
+}
+
+- (void)changePrivateFriendDisablePassword:(id)sender {
+    (void)sender;
+    WCRPrivateFriendPresentSetDisablePasswordFlow();
+}
+
+- (void)showPrivateFriendStatus:(id)sender {
+    (void)sender;
+    WCRPrivateFriendPresentStatusReport();
+}
+
 - (void)toggleAvatarRound:(NSMenuItem *)sender {
     BOOL enable = !WCRMenuItemChecked(sender);
     [self setAvatarRoundEnabled:enable];
@@ -4397,6 +4904,8 @@ static BOOL WCRApplyStartupMode(NSError **error) {
     [gMenuController syncMessageRepeat:nil];
     // 表情保存本地默认开启；在表情消息右键菜单中追加「保存本地」。失败不清偏好。
     [gMenuController syncEmoticonSave:nil];
+    // 图片转表情默认关闭；开启后在图片消息右键菜单中追加「转表情」。失败不清偏好。
+    [gMenuController syncImageToEmoticon:nil];
     // 补全菜单图标默认关闭；开启后为聊天右键菜单缺失图标的条目补齐原生图标。
     [gMenuController syncMenuIconFill:nil];
     // 消息解密默认关闭；开启后复用消息右键菜单 Hook 追加「解密」。失败不清偏好。
@@ -4407,6 +4916,9 @@ static BOOL WCRApplyStartupMode(NSError **error) {
     [gMenuController syncForwardLimit:nil];
     // 自动勾选合并默认关闭；开启后 2 张及以上图片或视频默认合并发送。失败不清偏好。
     [gMenuController syncAutoMerge:nil];
+    // 私密好友按当前登录账号同步槽位，并挂载会话/通讯录/搜索/通知隐藏钩子。
+    // 必须在 syncIDSearch: 之前调用，确保 contact_fts 过滤状态与启用态一致。
+    [gMenuController syncPrivateFriend:nil];
     // 原始 ID 搜索默认关闭；开启后搜索框支持直接搜 wxid 和群 ID。失败不清偏好。
     [gMenuController syncIDSearch:nil];
     // 禁用消息折叠默认关闭；开启后长消息不再截成「…更多」。失败不清偏好。
@@ -4457,6 +4969,7 @@ static void WCRImageAdded(const struct mach_header *header, intptr_t slide) {
     if (gMenuController && header && dladdr(header, &image) && image.dli_fname &&
         strstr(image.dli_fname, "/wechat.dylib")) {
         [gMenuController syncVoiceAutoText:nil];
+        [gMenuController syncPrivateFriend:nil];
     }
     dispatch_async(dispatch_get_main_queue(), ^{
         NSError *error = nil;
@@ -4505,6 +5018,11 @@ static BOOL WCRIsSelfTest(void) {
     return raw && strcmp(raw, "1") == 0;
 }
 
+static BOOL WCRPrivateFriendSyncBridge(NSError **error) {
+    if (!gMenuController) return NO;
+    return [gMenuController syncPrivateFriend:error];
+}
+
 __attribute__((constructor)) static void WCRefineMacInitialize(void) {
     @autoreleasepool {
         NSBundle *bundle = [NSBundle mainBundle];
@@ -4532,8 +5050,29 @@ __attribute__((constructor)) static void WCRefineMacInitialize(void) {
             // 不拦安全模式，也不拦 crashpad 的崩溃日志。
             WCRAutoUpdateSetEnabled([gMenuController autoUpdateDisabled]);
             WCRAutoUpdateInstall();
+            // 私密好友冷启动同步加载预登录并集快照，早于 wechat.dylib 首帧渲染挂载观察者。
+            WCRPrivateFriendStoreBootstrap();
+            WCRPrivateFriendUISetSyncCallback(&WCRPrivateFriendSyncBridge);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                WCRPrivateFriendUIInstallObservers();
+            });
             NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
             NSOperationQueue *mainQueue = [NSOperationQueue mainQueue];
+            [center addObserverForName:WCRPrivateFriendStateDidChangeNotification
+                                object:nil
+                                 queue:mainQueue
+                            usingBlock:^(NSNotification *note) {
+                (void)note;
+                [gMenuController refreshState];
+                if (WCRPrivateFriendHooksAreInstalled() != WCRPrivateFriendIsEnabled()) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        if (WCRPrivateFriendHooksAreInstalled() != WCRPrivateFriendIsEnabled()) {
+                            [gMenuController syncPrivateFriend:nil];
+                            [gMenuController refreshState];
+                        }
+                    });
+                }
+            }];
             [center addObserverForName:WCRRedPacketGroupFilterDidChangeNotification
                                 object:nil
                                  queue:mainQueue

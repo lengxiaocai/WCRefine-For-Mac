@@ -40,7 +40,20 @@ void WCRConfigStoreBumpRevision(void) {
 }
 
 static BOOL LocalOnlyPreference(NSString *key) {
-    return [key hasPrefix:@"WCRefineMacAutoRedPacket"] || [key hasPrefix:@"WCRefineMacAutoTransfer"];
+    return [key hasPrefix:@"WCRefineMacAutoRedPacket"] ||
+           [key hasPrefix:@"WCRefineMacAutoTransfer"] ||
+           [key hasPrefix:@"WCRefineMacPrivateFriend"];
+}
+
+@protocol WCRPrivateFriendBridgeLookup <NSObject>
++ (BOOL)shouldConcealUsername:(NSString *)username;
++ (BOOL)isSelectedUsername:(NSString *)username;
+@end
+
+static BOOL WCRIsPrivateFriendSelected(NSString *username) {
+    if (!username.length) return NO;
+    Class<WCRPrivateFriendBridgeLookup> bridge = NSClassFromString(@"WCRPrivateFriendBridge");
+    return bridge ? [bridge isSelectedUsername:username] : NO;
 }
 
 static NSDictionary *Preferences(void) {
@@ -51,6 +64,36 @@ static NSDictionary *Preferences(void) {
         if (LocalOnlyPreference(key)) continue;
         id value = all[key];
         if (!PlistValue(value)) continue;
+        if ([key isEqualToString:@"WCRefineMacNotifyContactIDs"] ||
+            [key isEqualToString:@"WCRefineMacMessageBlockSessions"]) {
+            if ([value isKindOfClass:[NSArray class]]) {
+                NSMutableArray *filtered = [NSMutableArray arrayWithCapacity:[(NSArray *)value count]];
+                for (id item in (NSArray *)value) {
+                    if ([item isKindOfClass:[NSString class]] && WCRIsPrivateFriendSelected((NSString *)item)) {
+                        continue;
+                    }
+                    [filtered addObject:item];
+                }
+                value = filtered;
+            }
+        } else if ([key isEqualToString:@"WCRefineMacRecallNotifyTargetSession"]) {
+            if ([value isKindOfClass:[NSString class]] && WCRIsPrivateFriendSelected((NSString *)value)) {
+                continue;
+            }
+        } else if ([key isEqualToString:@"WCRefineMacMessageBlockSessionTypes"]) {
+            if ([value isKindOfClass:[NSDictionary class]]) {
+                NSMutableDictionary *filtered =
+                    [NSMutableDictionary dictionaryWithCapacity:[(NSDictionary *)value count]];
+                [(NSDictionary *)value enumerateKeysAndObjectsUsingBlock:^(id k, id obj, BOOL *stop) {
+                    (void)stop;
+                    if ([k isKindOfClass:[NSString class]] && WCRIsPrivateFriendSelected((NSString *)k)) {
+                        return;
+                    }
+                    filtered[k] = obj;
+                }];
+                value = filtered;
+            }
+        }
         prefs[key] = value;
     }
     return prefs;

@@ -32,4 +32,9 @@ BOOL WCRMessageRepeatInstallEmoticonSave(const WCRPatchProfile *profile, NSError
 BOOL WCRMessageRepeatUninstallEmoticonSave(NSError **error);
 BOOL WCRMessageRepeatIsEmoticonSaveInstalled(void);
 
+/// 图片转表情同样复用同一个消息右键菜单构建 Hook，在图片消息右键菜单中追加「转表情」。
+BOOL WCRMessageRepeatInstallImageToEmoticon(const WCRPatchProfile *profile, NSError **error);
+BOOL WCRMessageRepeatUninstallImageToEmoticon(NSError **error);
+BOOL WCRMessageRepeatIsImageToEmoticonInstalled(void);
+
 NS_ASSUME_NONNULL_END

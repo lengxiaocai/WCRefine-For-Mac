@@ -12,6 +12,16 @@ static const NSUInteger kMaxRecords = 512;
 static const NSUInteger kMaxNotify = 8;
 constexpr NSInteger kContactNameSchemaVersion = 2;
 
+@protocol WCRPrivateFriendBridgeLookup <NSObject>
++ (BOOL)shouldConcealUsername:(NSString *)username;
++ (BOOL)isSelectedUsername:(NSString *)username;
+@end
+
+static BOOL WCRIsPrivateFriendSelected(NSString *username) {
+    if (!username.length) return NO;
+    Class<WCRPrivateFriendBridgeLookup> bridge = NSClassFromString(@"WCRPrivateFriendBridge");
+    return bridge ? [bridge isSelectedUsername:username] : NO;
+}
 
 static os_log_t NameLog(void) {
     static os_log_t log;
@@ -112,6 +122,8 @@ static void EnsureLoaded(void) {
             (void)stop;
             if (![key isKindOfClass:[NSString class]] || !UserNameOK(key)) return;
             if (![obj isKindOfClass:[NSDictionary class]]) return;
+            // 在 gLock 外检查私密名单，避免与 WCRPrivateFriendStore 产生锁序反转。
+            if (WCRIsPrivateFriendSelected((NSString *)key)) return;
             NSArray<NSString *> *fields =
                 (needsMigration && !IsChatroomKey((NSString *)key))
                     ? @[@"remark", @"alias"]
@@ -165,9 +177,11 @@ static PendingSave SnapshotForSaveLocked(void) {
 
 static void SaveLocked(const PendingSave &snapshot) {
     if (!snapshot.records) return;
+    // 在 gLock 和 gSaveLock 外过滤私密名单，避免锁序反转并避免持久化任何已选中的私密好友。
     NSMutableDictionary *filtered = [NSMutableDictionary dictionaryWithCapacity:snapshot.records.count];
     [snapshot.records enumerateKeysAndObjectsUsingBlock:^(NSString *key, NSDictionary *obj, BOOL *stop) {
         (void)stop;
+        if (WCRIsPrivateFriendSelected(key)) return;
         filtered[key] = obj;
     }];
     std::lock_guard<std::mutex> saveLock(gSaveLock);
@@ -328,6 +342,7 @@ void WCRContactNameRemember(NSString *userName,
                             NSString *alias) {
     NSString *who = NonEmpty(userName);
     if (!UserNameOK(who) || gTesting || !HostIsWeChat()) return;
+    if (WCRIsPrivateFriendSelected(who)) return;
     EnsureLoaded();
     PendingSave snapshot;
     {
@@ -374,6 +389,7 @@ NSArray<NSDictionary<NSString *, NSString *> *> *WCRContactNameRecords(void) {
     NSMutableArray<NSDictionary<NSString *, NSString *> *> *visible =
         [NSMutableArray arrayWithCapacity:rows.count];
     for (NSDictionary<NSString *, NSString *> *row in rows) {
+        if (WCRIsPrivateFriendSelected(row[@"userName"])) continue;
         [visible addObject:row];
     }
     [visible sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
@@ -402,7 +418,7 @@ void WCRContactNameReplaceRecords(NSArray<NSDictionary<NSString *, NSString *> *
     for (id item in records) {
         if (![item isKindOfClass:[NSDictionary class]]) continue;
         NSString *who = NonEmpty(((NSDictionary *)item)[@"userName"]);
-        if (!UserNameOK(who)) continue;
+        if (!UserNameOK(who) || WCRIsPrivateFriendSelected(who)) continue;
         [filtered addObject:(NSDictionary *)item];
     }
     PendingSave snapshot;

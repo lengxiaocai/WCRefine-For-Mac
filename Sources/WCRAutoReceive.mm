@@ -248,6 +248,28 @@ constexpr NativeProfile kNativeProfiles[] = {
             {0x624480, {0xd10303ff, 0xa9085ff8, 0xa90957f6}},
         },
     },
+    {
+        "270861",
+        0x437f8a4, 0x42ba4dc, 0x8f82af8, 0x4c3f7c,
+        0x41634fc, 0x4163504, 0x627548,
+        0x48717fc, 0x48d78cc,
+        0x8fa8c70, 0x9230da0, 0x9230e20,
+        0x926c038, 0x9272998, 0x4163460, 0x624500,
+        0xD8, 0x108, 0x180, 0x198, 0x20, 0x40, 0x1B0,
+        {
+            {0x48717fc, {0xd10243ff, 0xa9055ff8, 0xa90657f6}},
+            {0x48d78cc, {0xa9be4ff4, 0xa9017bfd, 0x910043fd}},
+            {0x437f8a4, {0xb0029848, 0xf9439100, 0xd65f03c0}},
+            {0x42ba4dc, {0xa9bb67fa, 0xa9015ff8, 0xa90257f6}},
+            {0x41634fc, {0xf9401c00, 0x17ffaad9, 0xf9401c00}},
+            {0x4163504, {0xf9401c00, 0x17ffab9d, 0xf9401c00}},
+            {0x627548, {0xd10303ff, 0xa9085ff8, 0xa90957f6}},
+            {0x41490e8, {0xd10543ff, 0xa90f6ffc, 0xa91067fa}},
+            {0x4148bcc, {0xa9bd57f6, 0xa9014ff4, 0xa9027bfd}},
+            {0x4163460, {0xd100c3ff, 0xa9014ff4, 0xa9027bfd}},
+            {0x624500, {0xd10303ff, 0xa9085ff8, 0xa90957f6}},
+        },
+    },
 };
 #else
 constexpr NativeCheck IntelEntry(uintptr_t address) {
@@ -357,6 +379,31 @@ constexpr NativeProfile kNativeProfiles[] = {
             IntelTransferField(0x51c8f10, 0x180), IntelTransferField(0x51c8f20, 0x198),
         },
     },
+    {
+        "270861",
+        0x4afd550, 0x4a1fb50, 0x8a2a060, 0x534c70,
+        0x48a43b0, 0x48a43c0, 0x6bafc0,
+        0x50b0c00, 0x51292d0,
+        0x8a501d8, 0x8cd77e8, 0x8cd7868,
+        0x8d12a08, 0x8d19350, 0x48a4310, 0x6b7d90,
+        0xD8, 0x108, 0x180, 0x198, 0x20, 0x40, 0x1B0,
+        {
+            IntelEntry(0x50b0c00),
+            {0x51292d0, {0x55, 0x48, 0x89, 0xe5, 0x41, 0x56, 0x53, 0x48, 0x89, 0xfb, 0x4c, 0x8b}},
+            {0x4afd550, {0x55, 0x48, 0x89, 0xe5, 0x48, 0x8b, 0x05, 0x75, 0x47, 0x63, 0x04, 0x5d}},
+            IntelEntry(0x4a1fb50),
+            {0x48a43b0, {0x55, 0x48, 0x89, 0xe5, 0x48, 0x8b, 0x76, 0x38, 0x5d, 0xe9, 0xd2, 0x7d}},
+            {0x48a43c0, {0x55, 0x48, 0x89, 0xe5, 0x48, 0x8b, 0x76, 0x38, 0x5d, 0xe9, 0x02, 0x81}},
+            IntelEntry(0x6bafc0),
+            {0x488c190, {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x53, 0x48, 0x81, 0xec}},
+            IntelEntry(0x488c4d0),
+            {0x48a4310, {0x55, 0x48, 0x89, 0xe5, 0x41, 0x56, 0x53, 0x48, 0x83, 0xec, 0x10, 0x48}},
+            IntelEntry(0x6b7d90),
+            IntelTransferField(0x51cdc30, 0xd8),
+            {0x51cdc80, {0x55, 0x48, 0x89, 0xe5, 0x8b, 0x87, 8, 1, 0, 0, 0x5d, 0xc3}},
+            IntelTransferField(0x51cdcc0, 0x180), IntelTransferField(0x51cdcd0, 0x198),
+        },
+    },
 };
 #endif
 
@@ -405,6 +452,7 @@ std::string gPacketStatusSession;
 std::string gPacketStatusSender;
 std::string gTransferStatusSession;
 std::string gTransferStatusSender;
+id gPrivateFriendStateObserver = nil;
 id gRedPacketGroupFilterObserver = nil;
 id gTransferGroupFilterObserver = nil;
 NSMutableOrderedSet<NSString *> *gSeen;
@@ -595,6 +643,94 @@ struct TransferInfoObject {
     }
 };
 
+static BOOL WCRAutoReceiveShouldConcealUsername(NSString * _Nullable username) {
+    if (username.length == 0) return NO;
+    Class cls = NSClassFromString(@"WCRPrivateFriendBridge");
+    SEL sel = @selector(shouldConcealUsername:);
+    if (!cls || ![cls respondsToSelector:sel]) return NO;
+    return ((BOOL (*)(id, SEL, NSString *))objc_msgSend)(cls, sel, username);
+}
+
+static BOOL WCRAutoReceiveShouldConcealUTF8(const char * _Nullable bytes, size_t len) {
+    if (!bytes || len == 0 || len > 256) return NO;
+    NSString *s = [[NSString alloc] initWithBytes:bytes length:len encoding:NSUTF8StringEncoding];
+    return WCRAutoReceiveShouldConcealUsername(s);
+}
+
+static BOOL WCRAutoReceiveShouldConcealStdString(const std::string &value) {
+    return WCRAutoReceiveShouldConcealUTF8(value.data(), value.size());
+}
+
+static std::string TrimASCIIWhitespace(std::string_view value) {
+    size_t start = 0;
+    while (start < value.size()) {
+        const unsigned char ch = static_cast<unsigned char>(value[start]);
+        if (ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n') break;
+        ++start;
+    }
+    size_t end = value.size();
+    while (end > start) {
+        const unsigned char ch = static_cast<unsigned char>(value[end - 1]);
+        if (ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n') break;
+        --end;
+    }
+    return std::string(value.substr(start, end - start));
+}
+
+static BOOL WCRAutoReceiveConcealsSnapshot(const MessageSnapshot &snapshot) {
+    if (WCRAutoReceiveShouldConcealStdString(snapshot.from) ||
+        WCRAutoReceiveShouldConcealStdString(snapshot.to) ||
+        WCRAutoReceiveShouldConcealStdString(snapshot.session) ||
+        WCRAutoReceiveShouldConcealStdString(snapshot.sender)) {
+        return YES;
+    }
+    if (!snapshot.content.empty()) {
+        const std::string &content = snapshot.content;
+        const size_t colonPos = content.find(":\n");
+        if (colonPos != std::string::npos && colonPos > 0 && colonPos < 128) {
+            const size_t anglePos = content.find('<');
+            if (anglePos == std::string::npos || colonPos < anglePos) {
+                std::string prefix = TrimASCIIWhitespace(
+                    std::string_view(content).substr(0, colonPos));
+                if (!prefix.empty() && WCRAutoReceiveShouldConcealStdString(prefix)) {
+                    return YES;
+                }
+            }
+        }
+        static constexpr std::string_view kFromOpen = "<fromusername>";
+        static constexpr std::string_view kFromClose = "</fromusername>";
+        const size_t openPos = content.find(kFromOpen);
+        if (openPos != std::string::npos) {
+            const size_t valueStart = openPos + kFromOpen.size();
+            const size_t closePos = content.find(kFromClose, valueStart);
+            if (closePos != std::string::npos && closePos > valueStart &&
+                closePos - valueStart <= 256) {
+                std::string fromUser = TrimASCIIWhitespace(
+                    std::string_view(content).substr(valueStart, closePos - valueStart));
+                static constexpr std::string_view kCdataOpen = "<![CDATA[";
+                static constexpr std::string_view kCdataClose = "]]>";
+                if (fromUser.size() >= kCdataOpen.size() + kCdataClose.size() &&
+                    fromUser.compare(0, kCdataOpen.size(), kCdataOpen) == 0 &&
+                    fromUser.compare(fromUser.size() - kCdataClose.size(),
+                                     kCdataClose.size(), kCdataClose) == 0) {
+                    fromUser = TrimASCIIWhitespace(std::string_view(fromUser).substr(
+                        kCdataOpen.size(),
+                        fromUser.size() - kCdataOpen.size() - kCdataClose.size()));
+                }
+                if (!fromUser.empty() && fromUser.size() <= 128 &&
+                    WCRAutoReceiveShouldConcealStdString(fromUser)) {
+                    return YES;
+                }
+            }
+        }
+    }
+    return NO;
+}
+
+static BOOL WCRAutoReceiveConcealsReceipt(const Receipt &receipt) {
+    return WCRAutoReceiveShouldConcealStdString(receipt.session) ||
+           WCRAutoReceiveShouldConcealStdString(receipt.sender);
+}
 
 NSError *ReceiveError(NSString *message) {
     return [NSError errorWithDomain:@"WCRefineMac.AutoReceive"
@@ -1410,6 +1546,7 @@ NSString *ConfiguredReplyText(BOOL transfer) {
 
 /// 领取成功后在来源会话里发一条文字。自动回复文本为空时不做任何事。
 void SendAutoReply(const Receipt &receipt) {
+    if (WCRAutoReceiveConcealsReceipt(receipt)) return;
     const bool transfer = receipt.kind == ReceiptKind::Transfer;
     NSString *body = ConfiguredReplyText(transfer);
     if (!body.length) {
@@ -1417,8 +1554,13 @@ void SendAutoReply(const Receipt &receipt) {
         return;
     }
     NSString *session = StringValue(receipt.session);
+    NSString *sender = StringValue(receipt.sender);
     if (!session.length) {
         AutoLog("reply skipped kind=%s reason=no-session", transfer ? "transfer" : "packet");
+        return;
+    }
+    if (WCRAutoReceiveShouldConcealUsername(session) ||
+        WCRAutoReceiveShouldConcealUsername(sender)) {
         return;
     }
     AutoLog("reply queued kind=%s session=%s len=%lu", transfer ? "transfer" : "packet",
@@ -1426,6 +1568,10 @@ void SendAutoReply(const Receipt &receipt) {
     // 微信发送函数必须在主线程，且只发到来源会话，不群发。
     dispatch_async(dispatch_get_main_queue(), ^{
         @autoreleasepool {
+            if (WCRAutoReceiveShouldConcealUsername(session) ||
+                WCRAutoReceiveShouldConcealUsername(sender)) {
+                return;
+            }
             BOOL sent = WCRRecallNotifySendTextToSession(session, body);
             AutoLog("reply result kind=%s sent=%d", transfer ? "transfer" : "packet", sent ? 1 : 0);
         }
@@ -1476,6 +1622,7 @@ bool ReceiptQueue::contains(NSString *key) const {
 void ReceiptQueue::promote() {
     const auto discard = [](const auto &attempt) {
         return !attempt ||
+               WCRAutoReceiveConcealsReceipt(attempt->receipt) ||
                !GroupFilterAllows(attempt->receipt) ||
                !Fresh(attempt->created) ||
                !GateFor(attempt->receipt).accepts(attempt->epoch, attempt->createdMs);
@@ -1489,7 +1636,7 @@ void ReceiptQueue::promote() {
 }
 
 void ReceiptQueue::enqueue(const std::shared_ptr<Attempt> &attempt) {
-    if (!attempt) return;
+    if (!attempt || WCRAutoReceiveConcealsReceipt(attempt->receipt)) return;
     promote();
     PruneSeen();
     NSString *key = attempt->key;
@@ -1510,6 +1657,7 @@ bool Eligible(const std::shared_ptr<Attempt> &attempt) {
         return false;
     }
     const Receipt &receipt = attempt->receipt;
+    if (WCRAutoReceiveConcealsReceipt(receipt)) return false;
     // 以消息里的接收方与绑定账号哈希为准，不依赖 CurrentAccount 的瞬时结果。
     const bool bound = gBoundAccountToken &&
         ConstantTimeEqual(gBoundAccountToken, AccountToken(StringValue(receipt.account)));
@@ -1533,11 +1681,16 @@ void WCRAutoReceivePump(void);
 
 void FinishPacket(std::shared_ptr<Attempt> attempt, const char *status) {
     if (!attempt || attempt->stage == PacketStage::Done) return;
-    AutoLog("packet finish status=%s", status ? status : "(null)");
+    const bool concealed = WCRAutoReceiveConcealsReceipt(attempt->receipt);
+    if (!concealed) {
+        AutoLog("packet finish status=%s", status ? status : "(null)");
+    }
     attempt->stage = PacketStage::Done;
     attempt->subscription = {};
     RetireAttempt(attempt);
-    SetPacketStatus(status, &attempt->receipt);
+    if (!concealed) {
+        SetPacketStatus(status, &attempt->receipt);
+    }
     if (gPackets.current == attempt) {
         gPackets.current.reset();
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC),
@@ -1643,7 +1796,9 @@ void AcquirePacketService(std::shared_ptr<Attempt> attempt) {
         return;
     }
     ++attempt->serviceRetries;
-    SetPacketStatus("等待红包服务就绪", &attempt->receipt);
+    if (!WCRAutoReceiveConcealsReceipt(attempt->receipt)) {
+        SetPacketStatus("等待红包服务就绪", &attempt->receipt);
+    }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                  kServiceRetryDelayMilliseconds * NSEC_PER_MSEC),
                    dispatch_get_main_queue(), ^{
@@ -1657,7 +1812,7 @@ void WCRAutoReceivePump(void) {
     if (gPackets.pending.empty()) return;
     auto attempt = gPackets.pending.front();
     gPackets.pending.pop_front();
-    if (!attempt) return;
+    if (!attempt || WCRAutoReceiveConcealsReceipt(attempt->receipt)) return;
     gPackets.current = attempt;
     AutoLog("packet pump start session=%s sendID=%s", attempt->receipt.session.c_str(),
             attempt->receipt.sendID.c_str());
@@ -1681,6 +1836,10 @@ void HandlePacketReply(const std::shared_ptr<Attempt> &attempt,
         const PacketStage expected =
             opening ? PacketStage::Opening : PacketStage::Receiving;
         if (attempt->stage != expected || gPackets.current != attempt) return;
+        if (WCRAutoReceiveConcealsReceipt(attempt->receipt)) {
+            FinishPacket(attempt, nullptr);
+            return;
+        }
         if (!response || !Eligible(attempt)) {
             FinishPacket(attempt, "红包状态已变化，已跳过");
             return;
@@ -1759,7 +1918,9 @@ void CancelCurrentPacket(const char *status) {
             current->stage = PacketStage::Done;
             current->subscription = {};
             RetireAttempt(current);
-            if (status) SetPacketStatus(status, &current->receipt);
+            if (status && !WCRAutoReceiveConcealsReceipt(current->receipt)) {
+                SetPacketStatus(status, &current->receipt);
+            }
         }
     }
     gPackets.pending.clear();
@@ -1770,7 +1931,10 @@ void PumpTransfer(bool group);
 
 void FinishTransfer(std::shared_ptr<Attempt> attempt, const char *status) {
     if (!attempt || attempt->transferStage == TransferStage::Done) return;
-    AutoLog("transfer finish status=%s", status ? status : "(null)");
+    const bool concealed = WCRAutoReceiveConcealsReceipt(attempt->receipt);
+    if (!concealed) {
+        AutoLog("transfer finish status=%s", status ? status : "(null)");
+    }
     const bool group = attempt->receipt.group;
     auto &queue = Transfers(group);
     const bool currentGeneration =
@@ -1779,7 +1943,9 @@ void FinishTransfer(std::shared_ptr<Attempt> attempt, const char *status) {
     attempt->transferStage = TransferStage::Done;
     attempt->subscription = {};
     RetireAttempt(attempt);
-    if (currentGeneration && status) SetTransferStatus(status, &attempt->receipt);
+    if (!concealed && currentGeneration && status) {
+        SetTransferStatus(status, &attempt->receipt);
+    }
     if (queue.current == attempt) {
         queue.current.reset();
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC),
@@ -1833,7 +1999,9 @@ void SubmitTransfer(std::shared_ptr<Attempt> attempt) {
         if (!attempt->service) {
             if (attempt->serviceRetries < kMaxServiceRetries) {
                 ++attempt->serviceRetries;
-                SetTransferStatus("等待转账服务就绪", &attempt->receipt);
+                if (!WCRAutoReceiveConcealsReceipt(attempt->receipt)) {
+                    SetTransferStatus("等待转账服务就绪", &attempt->receipt);
+                }
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                              kServiceRetryDelayMilliseconds * NSEC_PER_MSEC),
                                dispatch_get_main_queue(), ^{
@@ -1855,12 +2023,19 @@ void SubmitTransfer(std::shared_ptr<Attempt> attempt) {
             return;
         }
         SuccessCallback success = [attempt, profile](const std::shared_ptr<void> &response) {
-            const bool confirmed = TransferResponseConfirmed(*profile, response);
-            AutoLog("transfer reply confirmed=%d", confirmed ? 1 : 0);
+            const bool concealed = WCRAutoReceiveConcealsReceipt(attempt->receipt);
+            const bool confirmed = !concealed && TransferResponseConfirmed(*profile, response);
+            if (!concealed) {
+                AutoLog("transfer reply confirmed=%d", confirmed ? 1 : 0);
+            }
             std::shared_ptr<Attempt> heldAttempt = attempt;
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (Transfers(heldAttempt->receipt.group).current == heldAttempt &&
                     heldAttempt->transferStage == TransferStage::Running) {
+                    if (concealed || WCRAutoReceiveConcealsReceipt(heldAttempt->receipt)) {
+                        FinishTransfer(heldAttempt, nullptr);
+                        return;
+                    }
                     FinishTransfer(heldAttempt, confirmed
                         ? "已确认收款转账，请以微信结果为准"
                         : "微信未确认收款，请手动查看且不会重试");
@@ -1913,7 +2088,7 @@ void PumpTransfer(bool group) {
     if (queue.pending.empty()) return;
     auto attempt = queue.pending.front();
     queue.pending.pop_front();
-    if (!attempt) return;
+    if (!attempt || WCRAutoReceiveConcealsReceipt(attempt->receipt)) return;
     queue.current = attempt;
     AutoLog("transfer pump start group=%d session=%s transferID=%s", group ? 1 : 0,
             attempt->receipt.session.c_str(), attempt->receipt.transferID.c_str());
@@ -1986,6 +2161,28 @@ void StopAccountMonitor(void) {
     gAccountTimer = nil;
 }
 
+void HandlePrivateFriendStateDidChange(void) {
+    gPackets.promote();
+    gPrivateQueue.promote();
+    gGroupQueue.promote();
+    if (gPackets.current && WCRAutoReceiveConcealsReceipt(gPackets.current->receipt)) {
+        FinishPacket(gPackets.current, nullptr);
+    }
+    if (gPrivateQueue.current && WCRAutoReceiveConcealsReceipt(gPrivateQueue.current->receipt)) {
+        FinishTransfer(gPrivateQueue.current, nullptr);
+    }
+    if (gGroupQueue.current && WCRAutoReceiveConcealsReceipt(gGroupQueue.current->receipt)) {
+        FinishTransfer(gGroupQueue.current, nullptr);
+    }
+    if (WCRAutoReceiveShouldConcealStdString(gPacketStatusSession) ||
+        WCRAutoReceiveShouldConcealStdString(gPacketStatusSender)) {
+        SetPacketStatus(nullptr, nullptr);
+    }
+    if (WCRAutoReceiveShouldConcealStdString(gTransferStatusSession) ||
+        WCRAutoReceiveShouldConcealStdString(gTransferStatusSender)) {
+        SetTransferStatus(nullptr, nullptr);
+    }
+}
 
 void HandleGroupFilterDidChange(BOOL transfer) {
     if (transfer) {
@@ -2053,10 +2250,34 @@ void StopGroupFilterObservers(void) {
     }
 }
 
+void StartPrivateFriendObserver(void) {
+    if (gPrivateFriendStateObserver) return;
+    gPrivateFriendStateObserver = [[NSNotificationCenter defaultCenter]
+        addObserverForName:@"com.wcrefine.mac.private-friend.state-did-change"
+                    object:nil
+                     queue:nil
+                usingBlock:^(NSNotification * _Nonnull note) {
+                    (void)note;
+                    if (NSThread.isMainThread) {
+                        HandlePrivateFriendStateDidChange();
+                    } else {
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            HandlePrivateFriendStateDidChange();
+                        });
+                    }
+                }];
+}
+
+void StopPrivateFriendObserver(void) {
+    if (!gPrivateFriendStateObserver) return;
+    [[NSNotificationCenter defaultCenter] removeObserver:gPrivateFriendStateObserver];
+    gPrivateFriendStateObserver = nil;
+}
 
 void HandleSnapshot(const std::shared_ptr<MessageSnapshot> &snapshot,
                     const std::shared_ptr<DisplayStorage> &display) {
     @autoreleasepool {
+        if (snapshot && WCRAutoReceiveConcealsSnapshot(*snapshot)) return;
         if (!snapshot || snapshot->generation != gGeneration.load(std::memory_order_acquire) ||
             !ActiveNativeProfile() || !Fresh(snapshot->created)) {
             AutoLog("snapshot reject: stale/gen/profile/fresh created=%u", snapshot ? snapshot->created : 0);
@@ -2098,7 +2319,8 @@ void HandleSnapshot(const std::shared_ptr<MessageSnapshot> &snapshot,
                     snapshot->wireType, snapshot->content.size(), isGroup ? 1 : 0);
             return;
         }
-            const bool transfer = receipt.kind == ReceiptKind::Transfer;
+        if (WCRAutoReceiveConcealsReceipt(receipt)) return;
+        const bool transfer = receipt.kind == ReceiptKind::Transfer;
         const bool group = receipt.group;
         const uint64_t capturedEpoch = transfer
             ? (group ? snapshot->groupTransferEpoch : snapshot->privateTransferEpoch)
@@ -2478,7 +2700,15 @@ void WCRAutoReceiveSetReplyText(NSString *text, BOOL transfer) {
 
 NSString *WCRAutoReceiveStatusText(BOOL transfer) {
     if (transfer) {
+        if (WCRAutoReceiveShouldConcealStdString(gTransferStatusSession) ||
+            WCRAutoReceiveShouldConcealStdString(gTransferStatusSender)) {
+            return nil;
+        }
         return gTransferStatus.length ? gTransferStatus : nil;
+    }
+    if (WCRAutoReceiveShouldConcealStdString(gPacketStatusSession) ||
+        WCRAutoReceiveShouldConcealStdString(gPacketStatusSender)) {
+        return nil;
     }
     return gPacketStatus.length ? gPacketStatus : nil;
 }
@@ -2503,6 +2733,7 @@ BOOL WCRAutoReceiveConfigure(const WCRPatchProfile *profile,
         }
         lastSignature.clear();
         WCRMessageCaptureSetPostObjectObserver(nullptr);
+        StopPrivateFriendObserver();
         StopGroupFilterObservers();
         if (!gBoundAccountToken) return YES;
         StopAccountMonitor();
@@ -2591,6 +2822,7 @@ BOOL WCRAutoReceiveConfigure(const WCRPatchProfile *profile,
     if (!groupTransferAccount) CancelTransfers(true);
     WCRMessageCaptureSetPostObjectObserver(WCRAutoReceiveObserveFinalizedObject);
     StartAccountMonitor();
+    StartPrivateFriendObserver();
     StartGroupFilterObservers();
     if (changed) {
         AutoLog("configure applied pktPriv=%d pktGroup=%d trPriv=%d trGroup=%d capture=%d",
@@ -2629,6 +2861,7 @@ void WCRAutoReceiveObserveFinalizedObject(const void *object, uint32_t mode) {
                 }
                 return;
             }
+            if (WCRAutoReceiveConcealsSnapshot(*snapshot)) return;
             const bool hasPay = snapshot->content.find("<wcpayinfo") != std::string::npos;
             const bool packetWire = snapshot->wireType == 49 ||
                 snapshot->wireType == 2001 ||

@@ -156,6 +156,9 @@ const ContactCacheSites *ContactCacheSitesFor(uintptr_t slide) {
     static const ContactCacheSites k270860 = {
         0x96A0880, 0x437CC18, 0x422FF38, 0x8F8AC28, 0x42378A0, 0x6ECEEC4,
     };
+    static const ContactCacheSites k270861 = {
+        0x9688720, 0x4380718, 0x4233A38, 0x8F72C28, 0x423B3A0, 0x6EBED44,
+    };
     static const uint32_t kGetCacheWords[] = {
         0xD102C3FF, 0xA90667FA, 0xA9075FF8, 0xA90857F6,
         0xA9094FF4, 0xA90A7BFD, 0x910283FD, 0xAA0103F4,
@@ -190,12 +193,28 @@ const ContactCacheSites *ContactCacheSitesFor(uintptr_t slide) {
                                sizeof(void *))) {
         return &k270860;
     }
+    static const uint32_t kRoot270861[] = {
+        0xD100C3FF, 0xA9014FF4, 0xA9027BFD, 0x910083FD,
+        0xAA0803F3, 0x90029848, 0xF9439100, 0xF9400008,
+    };
+    static const uint32_t kRelease270861[] = {0xD0012890, 0xF943C210, 0xD61F0200};
+    if (MatchesWords(slide, k270861.getRoot, kRoot270861, 8) &&
+        MatchesWords(slide, k270861.getCache, kGetCacheWords, 8) &&
+        MatchesWords(slide, k270861.contactCacheGet, kContactCacheGetWords, 8) &&
+        MatchesWords(slide, k270861.releaseControl, kRelease270861, 3) &&
+        IsAddressRangeReadable(reinterpret_cast<const void *>(slide + k270861.contactCacheKey),
+                               sizeof(void *))) {
+        return &k270861;
+    }
 #elif defined(__x86_64__)
     static const ContactCacheSites k270692 = {
         0x8892790, 0x43E65E0, 0x4270300, 0x81BEF98, 0x42790C0, 0x7182CE0,
     };
     static const ContactCacheSites k270860 = {
         0x9144E30, 0x4AF9340, 0x497F7E0, 0x8A2BDB0, 0x49885A0, 0x78F8390,
+    };
+    static const ContactCacheSites k270861 = {
+        0x9131CD0, 0x4AFE660, 0x4984B00, 0x8A19DB0, 0x498D8C0, 0x78E7230,
     };
     static const uint8_t kGetCacheBytes[] = {
         0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56,
@@ -236,6 +255,21 @@ const ContactCacheSites *ContactCacheSitesFor(uintptr_t slide) {
         IsAddressRangeReadable(reinterpret_cast<const void *>(slide + k270860.contactCacheKey),
                                sizeof(void *))) {
         return &k270860;
+    }
+    static const uint8_t kRoot270861[] = {
+        0x55, 0x48, 0x89, 0xE5, 0x53, 0x48, 0x83, 0xEC,
+        0x18, 0x48, 0x89, 0xFB, 0x48, 0x8B, 0x35, 0x5D,
+        0x36, 0x63, 0x04, 0x48, 0x8B, 0x06, 0x48, 0x8D,
+    };
+    static const uint8_t kRelease270861[] = {0xFF, 0x25, 0x4A, 0xD5, 0x58, 0x01};
+    if (MatchesBytes(slide, k270861.getRoot, kRoot270861, sizeof(kRoot270861)) &&
+        MatchesBytes(slide, k270861.getCache, kGetCacheBytes, sizeof(kGetCacheBytes)) &&
+        MatchesBytes(slide, k270861.contactCacheGet, kContactCacheGetBytes,
+                     sizeof(kContactCacheGetBytes)) &&
+        MatchesBytes(slide, k270861.releaseControl, kRelease270861, sizeof(kRelease270861)) &&
+        IsAddressRangeReadable(reinterpret_cast<const void *>(slide + k270861.contactCacheKey),
+                               sizeof(void *))) {
+        return &k270861;
     }
 #else
     (void)slide;
@@ -504,6 +538,29 @@ bool Matches270860(uintptr_t slide) {
            MatchesWords(slide, 0x6ECEEC4, kRelease, 3);
 }
 
+// 270861（4.2.2.13）：展示名 0x2b2a9fc，根对象 0x4380718，联系人 0x255733c。
+// 根指针在 0x9688720，TLS 槽在 0x9652b00（__thread_vars，__tlv_bootstrap），
+// __release_weak 在 0x6ebed44。
+bool Matches270861(uintptr_t slide) {
+    static const uint32_t kShowName[] = {
+        0xD0031A48, 0xF941CD08, 0xF9400108, 0xF81C83A8,
+        0x4F05E540, 0x3D8002C0, 0x9102C3E8, 0x97FFC78C,
+    };
+    static const uint32_t kRoot[] = {
+        0xD100C3FF, 0xA9014FF4, 0xA9027BFD, 0x910083FD,
+        0xAA0803F3, 0x90029848, 0xF9439100, 0xF9400008,
+    };
+    static const uint32_t kContact[] = {
+        0xD101C3FF, 0xA9054FF4, 0xA9067BFD, 0x910183FD,
+        0xAA0003F4, 0xAA0803F3, 0x90035F68, 0x912AE108,
+    };
+    static const uint32_t kRelease[] = {0xD0012890, 0xF943C210, 0xD61F0200};
+    return MatchesWords(slide, 0x2B2AA24, kShowName, 8) &&
+           MatchesWords(slide, 0x4380718, kRoot, 8) &&
+           MatchesWords(slide, 0x255733C, kContact, 8) &&
+           MatchesWords(slide, 0x6EBED44, kRelease, 3);
+}
+
 const GroupNameSites *SitesFor(uintptr_t slide) {
     static const GroupNameSites k270390 = {
         0x28689C4, 0x4033790, 0x2150570, 0x6ABD2B4, 0x9D596E8, 0x9B42630,
@@ -527,6 +584,9 @@ const GroupNameSites *SitesFor(uintptr_t slide) {
     static const GroupNameSites k270860 = {
         0x2B2797C, 0x437CC18, 0x25542BC, 0x6ECEEC4, 0x96A0880, 0x966AC68,
     };
+    static const GroupNameSites k270861 = {
+        0x2B2A9FC, 0x4380718, 0x255733C, 0x6EBED44, 0x9688720, 0x9652B00,
+    };
     if (Matches270390(slide)) return &k270390;
     if (Matches270604(slide)) return &k270604;
     if (Matches270627(slide)) return &k270627;
@@ -534,6 +594,7 @@ const GroupNameSites *SitesFor(uintptr_t slide) {
     if (Matches270691(slide)) return &k270691;
     if (Matches270692(slide)) return &k270692;
     if (Matches270860(slide)) return &k270860;
+    if (Matches270861(slide)) return &k270861;
     return nullptr;
 }
 
@@ -578,8 +639,9 @@ NSString *GroupLabelLive(NSString *sessionID) {
     void **tls = getTls(reinterpret_cast<void *>(slide + sites->tlsSlot));
     if (!tls || !*tls) return nil;
     if (sites->tlsSlot == 0x89DED68 || sites->tlsSlot == 0x8D5C130 ||
-        sites->tlsSlot == 0x8D58130 || sites->tlsSlot == 0x966AC68) {
-        // 270627 / 270691 / 270692 / 270860：TLS 里是 {对象指针, 引用计数指针}，
+        sites->tlsSlot == 0x8D58130 || sites->tlsSlot == 0x966AC68 ||
+        sites->tlsSlot == 0x9652B00) {
+        // 270627 / 270691 / 270692 / 270860 / 270861：TLS 里是 {对象指针, 引用计数指针}，
         // 登录同步或退出阶段可能为空或弱引用已过期。
         // getContact 内部直接解引用或抛 bad_weak_ptr，这里先确认两项非空且强引用未归零。
         void **block = reinterpret_cast<void **>(*tls);

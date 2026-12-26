@@ -84,6 +84,16 @@ void PostFilterDidChangeNotification(void) {
 
 }  // namespace
 
+@protocol WCRRedPacketPrivateFriendBridgeLookup <NSObject>
++ (BOOL)shouldConcealUsername:(NSString *)username;
+@end
+
+static BOOL WCRConcealsPrivateFriend(NSString * _Nullable username) {
+    if (username.length == 0) return NO;
+    Class<WCRRedPacketPrivateFriendBridgeLookup> bridge =
+        NSClassFromString(@"WCRPrivateFriendBridge");
+    return bridge ? [bridge shouldConcealUsername:username] : NO;
+}
 
 static NSString *ResolveGroupTitle(NSString *groupID,
                                    NSDictionary<NSString *, id> * _Nullable record) {
@@ -143,7 +153,13 @@ NSArray<NSString *> *WCRRedPacketGroupFilterSessions(void) {
 }
 
 NSUInteger WCRRedPacketGroupFilterVisibleSessionCount(void) {
-    return WCRRedPacketGroupFilterSessions().count;
+    NSUInteger count = 0;
+    for (NSString *session in WCRRedPacketGroupFilterSessions()) {
+        if (!WCRConcealsPrivateFriend(session)) {
+            count += 1;
+        }
+    }
+    return count;
 }
 
 BOOL WCRRedPacketGroupFilterContainsSession(NSString * _Nullable sessionID) {
@@ -232,7 +248,7 @@ NSMutableArray<NSMutableDictionary<NSString *, id> *> *WCRRedPacketGroupFilterBu
         if (![item isKindOfClass:[NSDictionary class]]) continue;
         NSDictionary<NSString *, id> *record = (NSDictionary<NSString *, id> *)item;
         NSString *who = TrimmedString(record[@"userName"]);
-        if (!IsValidTrimmedGroupID(who)) continue;
+        if (!IsValidTrimmedGroupID(who) || WCRConcealsPrivateFriend(who)) continue;
         known[who] = record;
     }
 
@@ -240,7 +256,7 @@ NSMutableArray<NSMutableDictionary<NSString *, id> *> *WCRRedPacketGroupFilterBu
     NSMutableArray<NSString *> *orderedSelected = [NSMutableArray array];
     for (id item in selectedSessions) {
         NSString *who = TrimmedString(item);
-        if (!IsValidTrimmedGroupID(who)) continue;
+        if (!IsValidTrimmedGroupID(who) || WCRConcealsPrivateFriend(who)) continue;
         if ([chosen containsObject:who]) continue;
         [chosen addObject:who];
         [orderedSelected addObject:who];
@@ -252,6 +268,7 @@ NSMutableArray<NSMutableDictionary<NSString *, id> *> *WCRRedPacketGroupFilterBu
     void (^appendGroup)(NSString *) = ^(NSString *rawID) {
         NSString *who = TrimmedString(rawID);
         if (!IsValidTrimmedGroupID(who) || [seen containsObject:who]) return;
+        if (WCRConcealsPrivateFriend(who)) return;
         NSDictionary<NSString *, id> *record = known[who];
         NSString *title = ResolveGroupTitle(who, record);
         NSMutableDictionary<NSString *, id> *row = [@{
@@ -518,6 +535,10 @@ shouldEditTableColumn:(NSTableColumn *)column
         [alert beginSheetModalForWindow:self.window completionHandler:nil];
         return;
     }
+    if (WCRConcealsPrivateFriend(who)) {
+        self.addField.stringValue = @"";
+        return;
+    }
     for (NSMutableDictionary<NSString *, id> *row in self.rows) {
         if ([row[@"userName"] isEqualToString:who]) {
             row[@"selected"] = @YES;
@@ -568,6 +589,14 @@ shouldEditTableColumn:(NSTableColumn *)column
     }
 
     NSMutableArray<NSString *> *sessions = [NSMutableArray array];
+    for (NSString *saved in WCRRedPacketGroupFilterSessions()) {
+        if (!WCRRedPacketGroupFilterValidGroupID(saved) || !WCRConcealsPrivateFriend(saved)) {
+            continue;
+        }
+        if ([sessions containsObject:saved]) continue;
+        [sessions addObject:saved];
+        if (sessions.count >= kMaxGroupSessions) break;
+    }
     for (NSString *who in chosen) {
         if (sessions.count >= kMaxGroupSessions) break;
         if ([sessions containsObject:who]) continue;

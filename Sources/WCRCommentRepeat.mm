@@ -145,6 +145,12 @@ constexpr uint32_t kFreePrologue270860[4] = {0xd00128d0, 0xf9400610, 0xd61f0200,
 constexpr uint32_t kQStringFreePrologue270860[4] = {0xb0014ea8, 0x91150108, 0xeb08001f, 0x54000040};
 constexpr uint32_t kEmojiTypeGetterPrologue270860[4] = {0xb0029928, 0xf9444100, 0xd65f03c0, 0xd100c3ff};
 constexpr uint32_t kDynCastPrologue270860[4] = {0xd00128d0, 0xf9440610, 0xd61f0200, 0xd00128d0};
+// 270861（4.2.2.13）：connectImpl 序言同 270860，其余 5 个 ADRP 页地址随段移位变更。
+constexpr uint32_t kMallocPrologue270861[4] = {0xd0012890, 0xf9401a10, 0xd61f0200, 0xd0012890};
+constexpr uint32_t kFreePrologue270861[4] = {0xd0012890, 0xf9400610, 0xd61f0200, 0xd0012890};
+constexpr uint32_t kQStringFreePrologue270861[4] = {0xb0014e68, 0x910f0108, 0xeb08001f, 0x54000040};
+constexpr uint32_t kEmojiTypeGetterPrologue270861[4] = {0xb0029848, 0xf9439100, 0xd65f03c0, 0xd100c3ff};
+constexpr uint32_t kDynCastPrologue270861[4] = {0xd0012890, 0xf9440610, 0xd61f0200, 0xd0012890};
 #endif
 
 // 评论列表虚表有 kViewVptrOffset 和 kViewVptrAltOffset 两个兄弟类型。行和列表
@@ -430,6 +436,18 @@ static const CommentSites kCommentSites[] = {
         0x8e49e38, 0x70f5220, 0x8b94f88, 0x8b94ff8, 0x8a04580,
         0x89fec90, 0, 0x89ff9f0, 0, 0x892c000,
     },
+    {
+        // 270861（4.2.2.13，Intel/x86_64）：菜单构建 0x20a70d0（由 0x1f14540 / 0x1f1c9f0 调用）。
+        // 主列表虚表 0x89f2580、备用列表虚表 0x89ed9f0，文字虚表 0x89ecc90（+0x1f8 为 0x25b2fc0）。
+        // 描述符槽 0x8ba9360 值 0x912b0d0；字段偏移与 270860 一致。
+        "270861",
+        0x20a70d0, 0x24afbe0, 0x7117660, 0x7775f20, 0x7771fd0,
+        0x7694290, 0x78e6cb4, 0x78e6c96, 0x7630960, 0,
+        0x16530, 0, 0, 0, 0, 0, 0x25b2fc0, 0x23fff0,
+        0x11288d0, 0x9f560, 0x78e7290, 0x204ba00, 0x8ba9360,
+        0x8e37038, 0x70e4220, 0x8b82ed8, 0x8b82f48, 0x89f2580,
+        0x89ecc90, 0, 0x89ed9f0, 0, 0x891a000,
+    },
 #else
     {
         "270627",
@@ -489,6 +507,21 @@ static const CommentSites kCommentSites[] = {
         0x93aa670, 0x675afa4, 0x90f3d30, 0x90f3da0, 0x8f633f8,
         0x8f5db08, 0, 0x8f5e868, 0, 0x8e8c000,
     },
+    {
+        // 270861（4.2.2.13，arm64）：菜单构建 0x1df3380（由 0x1c81180 / 0x1c88d80 调用）。
+        // 主列表虚表 0x8f4b3f8（+0x258=0x1d44fa4）、备用列表虚表 0x8f46868（+0x258=0x1c8d884），
+        // 控制器仍在 +0x268，同一对 typeinfo 0x90dbc80 / 0x90dbcf0。
+        // 文字虚表 0x8f45b08 的 +0x1f8 为 0x22971b0，片段仍在 +0x3a8/+0x3b0。
+        // 描述符槽 0x9102270 的值为 0x9681c20；QAction::staticMetaObject 为 0x9391880。
+        "270861",
+        0x1df3380, 0x21aac10, 0x677da28, 0x6d9c154, 0x6d98348,
+        0x6cafe18, 0x6ebe24c, 0x6ebe210, 0x6c5727c, 0x6d9a40,
+        0x1604c, 0x18004, 0x18170, 0x1c75a80,
+        0x437f8a4, 0, 0x22971b0, 0x2005a8,
+        0xfbf46c, 0x9b5e0, 0x6ebee10, 0x1d9cb1c, 0x9102270,
+        0x9391880, 0x674afa4, 0x90dbc80, 0x90dbcf0, 0x8f4b3f8,
+        0x8f45b08, 0, 0x8f46868, 0, 0x8e74000,
+    },
 #endif
 };
 
@@ -533,6 +566,8 @@ static const CommentFields kCommentFields[] = {
     // 270860：A/B 评论行字段均后移 +0x30；模型正文（+0x40）已于 x86_64 反汇编核对，启用 readModelText 并在失败时回退可见文字。
     {"270860", 0x268, 0x3a8, 0x3b0, 0x230, 0x260, 0x228, 0x230,
      true, false, false, 0, 0, 0, false},
+    {"270861", 0x268, 0x3a8, 0x3b0, 0x230, 0x260, 0x228, 0x230,
+     true, false, false, 0, 0, 0, false},
 #else
     {"270627", 0x268, 0x3a8, 0x3b0, 0x200, 0x240, 0x1f8, 0x200,
      true, false, false, 0, 0, 0, false},
@@ -546,6 +581,8 @@ static const CommentFields kCommentFields[] = {
     // A/B 评论行控件与模型字段均后移 +0x30（A: 0x230/0x260；B: 0x228/0x230）。
     {"270860", 0x268, 0x3a8, 0x3b0, 0x230, 0x260, 0x228, 0x230,
      true, false, false, 0, 0, 0, false},
+    {"270861", 0x268, 0x3a8, 0x3b0, 0x230, 0x260, 0x228, 0x230,
+     true, false, false, 0, 0, 0, false},
 #endif
 };
 
@@ -557,7 +594,13 @@ static const uint32_t *PrologueFor(const char *build, const uint32_t *baseline,
                                    const uint32_t *override270691 = nullptr,
                                    const uint32_t *override270692 = nullptr,
                                    const uint32_t *override270627 = nullptr,
-                                   const uint32_t *override270860 = nullptr) {
+                                   const uint32_t *override270860 = nullptr,
+                                   const uint32_t *override270861 = nullptr) {
+    if (build && strcmp(build, "270861") == 0) {
+        if (override270861) return override270861;
+        if (override270860) return override270860;
+        return override270604 ? override270604 : baseline;
+    }
     if (build && strcmp(build, "270860") == 0) {
         if (override270860) return override270860;
         return override270604 ? override270604 : baseline;
@@ -1163,7 +1206,8 @@ static bool AttachEmoji(void *collect, uintptr_t slide, size_t widgetOffset, uin
                      PrologueFor(gSites->build, kEmojiTypeGetterPrologue, kEmojiTypeGetterPrologue270390,
                                  kEmojiTypeGetterPrologue270604, kEmojiTypeGetterPrologue270690,
                                  kEmojiTypeGetterPrologue270691, kEmojiTypeGetterPrologue270692,
-                                 kEmojiTypeGetterPrologue270627, kEmojiTypeGetterPrologue270860),
+                                 kEmojiTypeGetterPrologue270627, kEmojiTypeGetterPrologue270860,
+                                 kEmojiTypeGetterPrologue270861),
                      @"表情类型", nullptr)) {
         LogLine(@"submit: emoji entry changed");
         return false;
@@ -1624,7 +1668,8 @@ static bool VerifyX86CommentSites(uintptr_t slide, NSError **error) {
     const bool appStore = strcmp(gSites->build, "270627") == 0;
     const bool build270692 = strcmp(gSites->build, "270692") == 0;
     const bool build270860 = strcmp(gSites->build, "270860") == 0;
-    if (appStore || build270692 || build270860) {
+    const bool build270861 = strcmp(gSites->build, "270861") == 0;
+    if (appStore || build270692 || build270860 || build270861) {
         const uint8_t insert[] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56,
                                   0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x30, 0x48, 0x85, 0xd2};
         const uint8_t cleanup421[] = {0x55, 0x48, 0x89, 0xe5, 0x53, 0x50, 0x48, 0x8b, 0x1f,
@@ -1641,6 +1686,8 @@ static bool VerifyX86CommentSites(uintptr_t slide, NSError **error) {
                                          0xd6, 0x97, 0x01, 0x48, 0x39, 0xc7, 0x74, 0x06};
         const uint8_t freeString270860[] = {0x55, 0x48, 0x89, 0xe5, 0x48, 0x8d, 0x05, 0x1d,
                                             0x9d, 0xa9, 0x01, 0x48, 0x39, 0xc7, 0x74, 0x06};
+        const uint8_t freeString270861[] = {0x55, 0x48, 0x89, 0xe5, 0x48, 0x8d, 0x05, 0x9d,
+                                            0x7b, 0xa9, 0x01, 0x48, 0x39, 0xc7, 0x74, 0x06};
         const uint8_t storeStubs[][6] = {{0xff, 0x25, 0x96, 0x42, 0x3f, 1},
                                          {0xff, 0x25, 0x8c, 0x42, 0x3f, 1},
                                          {0xff, 0x25, 0x88, 0x44, 0x3f, 1}};
@@ -1650,9 +1697,14 @@ static bool VerifyX86CommentSites(uintptr_t slide, NSError **error) {
         const uint8_t stubs270860[][6] = {{0xff, 0x25, 0x16, 0xf2, 0x58, 1},
                                           {0xff, 0x25, 0x0c, 0xf2, 0x58, 1},
                                           {0xff, 0x25, 0x0a, 0xf4, 0x58, 1}};
-        const uint8_t *cleanup = build270860 ? cleanup270860 : cleanup421;
-        const uint8_t *freeString = appStore ? freeStringStore : (build270860 ? freeString270860 : freeStringWeb);
-        const auto &stubs = appStore ? storeStubs : (build270860 ? stubs270860 : webStubs);
+        const uint8_t stubs270861[][6] = {{0xff, 0x25, 0x76, 0xd3, 0x58, 1},
+                                          {0xff, 0x25, 0x6c, 0xd3, 0x58, 1},
+                                          {0xff, 0x25, 0x6a, 0xd5, 0x58, 1}};
+        const uint8_t *cleanup = (build270860 || build270861) ? cleanup270860 : cleanup421;
+        const uint8_t *freeString = appStore ? freeStringStore
+            : (build270861 ? freeString270861 : (build270860 ? freeString270860 : freeStringWeb));
+        const auto &stubs = appStore ? storeStubs
+            : (build270861 ? stubs270861 : (build270860 ? stubs270860 : webStubs));
         return VerifyBytes(slide, gSites->builder, kX86BuilderPrologue, sizeof(kX86BuilderPrologue), @"评论菜单入口", error) &&
                VerifyBytes(slide, gSites->addItem, kX86AddItemPrologue, sizeof(kX86AddItemPrologue), @"评论添加项", error) &&
                VerifyBytes(slide, gSites->insertAction, insert, sizeof(insert), @"评论插入项", error) &&
@@ -1807,19 +1859,20 @@ BOOL WCRCommentRepeatInstall(const WCRPatchProfile *profile, NSError **error) {
                      PrologueFor(build, kMallocPrologue, kMallocPrologue270390,
                                  kMallocPrologue270604, kMallocPrologue270690,
                                  kMallocPrologue270691, kMallocPrologue270692, kMallocPrologue270627,
-                                 kMallocPrologue270860),
+                                 kMallocPrologue270860, kMallocPrologue270861),
                      @"评论菜单分配", error) ||
         !VerifyEntry(slide, gSites->free,
                      PrologueFor(build, kFreePrologue, kFreePrologue270390,
                                  kFreePrologue270604, kFreePrologue270690,
                                  kFreePrologue270691, kFreePrologue270692, kFreePrologue270627,
-                                 kFreePrologue270860),
+                                 kFreePrologue270860, kFreePrologue270861),
                      @"评论菜单释放", error) ||
         !VerifyEntry(slide, gSites->qstringFree,
                      PrologueFor(build, kQStringFreePrologue, kQStringFreePrologue270390,
                                  kQStringFreePrologue270604, kQStringFreePrologue270690,
                                  kQStringFreePrologue270691, kQStringFreePrologue270692,
-                                 kQStringFreePrologue270627, kQStringFreePrologue270860),
+                                 kQStringFreePrologue270627, kQStringFreePrologue270860,
+                                 kQStringFreePrologue270861),
                      @"评论菜单标题释放", error) ||
         !VerifyEntry(slide, gSites->stringFromQ, kStringFromQPrologue, @"评论文字转换", error) ||
         !VerifyEntry(slide, gSites->stringCopy, kStringCopyPrologue, @"评论文字复制", error) ||
@@ -1832,7 +1885,8 @@ BOOL WCRCommentRepeatInstall(const WCRPatchProfile *profile, NSError **error) {
                      PrologueFor(build, kEmojiTypeGetterPrologue, kEmojiTypeGetterPrologue270390,
                                  kEmojiTypeGetterPrologue270604, kEmojiTypeGetterPrologue270690,
                                  kEmojiTypeGetterPrologue270691, kEmojiTypeGetterPrologue270692,
-                                 kEmojiTypeGetterPrologue270627, kEmojiTypeGetterPrologue270860),
+                                 kEmojiTypeGetterPrologue270627, kEmojiTypeGetterPrologue270860,
+                                 kEmojiTypeGetterPrologue270861),
                      @"表情类型", error) ||
         (gSites->textQString != 0 &&
          !VerifyEntry(slide, gSites->textQString, kTextQStringPrologue, @"评论文字读取", error)) ||
@@ -1848,7 +1902,8 @@ BOOL WCRCommentRepeatInstall(const WCRPatchProfile *profile, NSError **error) {
                      PrologueFor(build, kDynCastPrologue, kDynCastPrologue270390,
                                  kDynCastPrologue270604, kDynCastPrologue270690,
                                  kDynCastPrologue270691, kDynCastPrologue270692,
-                                 kDynCastPrologue270627, kDynCastPrologue270860),
+                                 kDynCastPrologue270627, kDynCastPrologue270860,
+                                 kDynCastPrologue270861),
                      @"评论控制器转换", error) ||
         !VerifyEntry(slide, gSites->submit, kSubmitPrologue, @"评论发送入口", error)) {
         return NO;

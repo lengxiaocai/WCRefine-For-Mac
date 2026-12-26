@@ -10,6 +10,17 @@ NSString *const WCRNotifyContactsDidChangeNotification = @"WCRefineMacNotifyCont
 
 static const NSUInteger kMaxNotify = 8;
 
+@protocol WCRPrivateFriendBridgeLookup <NSObject>
++ (BOOL)shouldConcealUsername:(NSString *)username;
++ (BOOL)isSelectedUsername:(NSString *)username;
+@end
+
+static BOOL WCRConcealsPrivateFriend(NSString *username) {
+    if (!username.length) return NO;
+    Class<WCRPrivateFriendBridgeLookup> bridge = NSClassFromString(@"WCRPrivateFriendBridge");
+    return bridge ? [bridge shouldConcealUsername:username] : NO;
+}
+
 static NSString *Trim(NSString *value) {
     return [value stringByTrimmingCharactersInSet:
         [NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
@@ -42,7 +53,7 @@ static BOOL UserNameOK(NSString *userName) {
 }
 
 static NSString *RowTitle(NSDictionary *row) {
-    for (NSString *field in @[@"remark", @"groupNickname", @"nickname", @"alias"]) {
+    for (NSString *field in @[@"remark", @"nickname", @"groupNickname", @"alias"]) {
         NSString *text = Trim(row[field]);
         if (text.length) return text;
     }
@@ -225,6 +236,10 @@ static NSString *RowTitle(NSDictionary *row) {
         [alert beginSheetModalForWindow:self.window completionHandler:nil];
         return;
     }
+    if (WCRConcealsPrivateFriend(who)) {
+        self.addField.stringValue = @"";
+        return;
+    }
     for (NSMutableDictionary *row in self.rows) {
         if ([row[@"userName"] isEqualToString:who]) {
             row[@"notify"] = @YES;
@@ -266,8 +281,20 @@ static NSString *RowTitle(NSDictionary *row) {
         }
         [records addObject:record];
     }
+    NSMutableArray<NSString *> *notify = [NSMutableArray array];
+    for (NSString *saved in WCRContactNameNotifyUserNames()) {
+        if (!UserNameOK(saved) || !WCRConcealsPrivateFriend(saved)) continue;
+        if ([notify containsObject:saved]) continue;
+        [notify addObject:saved];
+        if (notify.count >= kMaxNotify) break;
+    }
+    for (NSString *who in chosen) {
+        if (notify.count >= kMaxNotify) break;
+        if ([notify containsObject:who]) continue;
+        [notify addObject:who];
+    }
     WCRContactNameReplaceRecords(records);
-    WCRContactNameSetNotifyUserNames(chosen);
+    WCRContactNameSetNotifyUserNames(notify);
     WCRConfigStoreBumpRevision();
     [[NSNotificationCenter defaultCenter]
         postNotificationName:WCRNotifyContactsDidChangeNotification object:nil];
@@ -285,6 +312,7 @@ NSMutableArray<NSMutableDictionary<NSString *, id> *> *WCRContactPickerBuildRows
     for (NSDictionary<NSString *, id> *record in records) {
         id raw = record[@"userName"];
         if (![raw isKindOfClass:[NSString class]] || !UserNameOK((NSString *)raw)) continue;
+        if (WCRConcealsPrivateFriend((NSString *)raw)) continue;
         known[(NSString *)raw] = [record mutableCopy];
     }
 
@@ -295,6 +323,7 @@ NSMutableArray<NSMutableDictionary<NSString *, id> *> *WCRContactPickerBuildRows
         if (![raw isKindOfClass:[NSString class]]) continue;
         NSString *who = (NSString *)raw;
         if (!UserNameOK(who) || [seen containsObject:who]) continue;
+        if (WCRConcealsPrivateFriend(who)) continue;
         NSMutableDictionary<NSString *, id> *row = known[who] ?: [NSMutableDictionary dictionary];
         row[@"userName"] = who;
         [rows addObject:row];
@@ -306,6 +335,7 @@ NSMutableArray<NSMutableDictionary<NSString *, id> *> *WCRContactPickerBuildRows
         if (![raw isKindOfClass:[NSString class]]) continue;
         NSString *who = (NSString *)raw;
         if (!UserNameOK(who) || [seen containsObject:who]) continue;
+        if (WCRConcealsPrivateFriend(who)) continue;
         [rows addObject:known[who]];
         [seen addObject:who];
     }
@@ -315,6 +345,7 @@ NSMutableArray<NSMutableDictionary<NSString *, id> *> *WCRContactPickerBuildRows
         if (![item isKindOfClass:[NSString class]]) continue;
         NSString *who = (NSString *)item;
         if (!UserNameOK(who) || [seen containsObject:who]) continue;
+        if (WCRConcealsPrivateFriend(who)) continue;
         [rows addObject:[@{@"userName": who} mutableCopy]];
         [seen addObject:who];
     }

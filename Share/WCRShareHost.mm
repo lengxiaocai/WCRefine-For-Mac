@@ -4,7 +4,7 @@
 #import <ApplicationServices/ApplicationServices.h>
 
 #ifndef WCR_PLUGIN_VERSION
-#define WCR_PLUGIN_VERSION "2.0.0"
+#define WCR_PLUGIN_VERSION "2.0.2"
 #endif
 
 static NSString *const kWCRShareGeneratorVersion = @"3";

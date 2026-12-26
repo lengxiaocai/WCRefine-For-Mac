@@ -12,6 +12,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, assign) unsigned long long byteSize;
 @property(nonatomic, assign) BOOL selectedByDefault;
 @property(nonatomic, assign) BOOL preferenceKeysOnly;
+/// 目录内包含私密好友配置或备份文件。扫描时会默认取消勾选以免误删。
+@property(nonatomic, assign) BOOL containsPrivateFriendConfig;
 /// 清理前需要请这个 bundle id 自己退出。管理器自己的标识不会出现。
 @property(nonatomic, copy, nullable) NSString *runningBundleIdentifier;
 /// 共享扩展还在跑时，连同 com.wcrefine.mac.sharehost / entry.* / share.* 一起请退出。

@@ -149,6 +149,15 @@ constexpr uint64_t kAvatarVtables270860[] = {
     0x8eec7a8,
     0x8f63c68,
 };
+// 270861（4.2.2.13）。绘制函数 0x21bcc80，头像虚表 +0x1f0 指向它。
+// 0x9108500 mmui::XAvatarImage
+// 0x8ed47a8 mmui::ContactHeadView（会话列表和聊天头像）
+// 0x8f4bc68 mmui::SNSAvatarHeadView（朋友圈头像）
+constexpr uint64_t kAvatarVtables270861[] = {
+    0x9108500,
+    0x8ed47a8,
+    0x8f4bc68,
+};
 #endif
 static const uint64_t *gAvatarVtables = kAvatarVtableOffsets;
 static size_t gAvatarVtableCount = sizeof(kAvatarVtableOffsets) / sizeof(kAvatarVtableOffsets[0]);
@@ -378,6 +387,9 @@ BOOL WCRAvatarRoundInstall(NSError **error) {
     } else if (build && strcmp(build, "270860") == 0) {
         gAvatarVtables = kAvatarVtables270860;
         gAvatarVtableCount = sizeof(kAvatarVtables270860) / sizeof(kAvatarVtables270860[0]);
+    } else if (build && strcmp(build, "270861") == 0) {
+        gAvatarVtables = kAvatarVtables270861;
+        gAvatarVtableCount = sizeof(kAvatarVtables270861) / sizeof(kAvatarVtables270861[0]);
     } else {
         gAvatarVtables = kAvatarVtableOffsets;
         gAvatarVtableCount = sizeof(kAvatarVtableOffsets) / sizeof(kAvatarVtableOffsets[0]);

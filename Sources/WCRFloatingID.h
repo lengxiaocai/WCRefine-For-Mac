@@ -27,4 +27,11 @@ void WCRFloatingIDSetHue(CGFloat hue);
 /// 滑杆旁边的色块。默认色相返回原来的身体蓝，其它色相保持同样的明度。
 NSColor *WCRFloatingIDHueColor(CGFloat hue);
 
+/// 计算给定常态色相对应的自动对比色相（0–360°）。
+CGFloat WCRFloatingIDAutoContrastHue(CGFloat normalHue);
+/// 密友未读临时变色覆盖（纯内存态，绝不改写用户保存的常态色相偏好）。
+/// active=YES 时按 alertHue 着色（alertHue < 0 表示自动对比色）；active=NO 时恢复常态色相。
+/// 调用方须在主线程。
+void WCRFloatingIDSetPrivateUnreadAlert(BOOL active, CGFloat alertHue);
+
 NS_ASSUME_NONNULL_END

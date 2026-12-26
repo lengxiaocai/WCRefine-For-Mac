@@ -1185,7 +1185,21 @@ static BOOL WCROfficialWeChatInstalled(void) {
         [alert runModal];
         return;
     }
-    NSArray<WCRLeftoverItem *> *chosen = WCRLeftoverConfirm(items, message, informative);
+    BOOL hasPrivateFriendWarning = NO;
+    for (WCRLeftoverItem *item in items) {
+        if (item.containsPrivateFriendConfig) {
+            hasPrivateFriendWarning = YES;
+            break;
+        }
+    }
+    NSString *finalInformative = informative ?: @"";
+    if (hasPrivateFriendWarning) {
+        NSString *warning = @"检测到包含私密好友配置的目录，已默认取消勾选以免误删。";
+        finalInformative = finalInformative.length > 0
+            ? [NSString stringWithFormat:@"%@\n\n%@", finalInformative, warning]
+            : warning;
+    }
+    NSArray<WCRLeftoverItem *> *chosen = WCRLeftoverConfirm(items, message, finalInformative);
     if (!chosen) return;
     if (chosen.count == 0) {
         self.statusField.textColor = [NSColor secondaryLabelColor];
