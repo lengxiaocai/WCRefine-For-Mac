@@ -17,14 +17,13 @@ import time
 import wechat_events as events
 import wechat_expressions as expressions
 import wechat_native
+import wechat_ledger as ledger
 import wechat_cards as cards
 import wechat_history as history
 import wechat_image as images
 from wechat_sqlcipher import load_keys
 
 WEB = Path(__file__).with_name("wechat_web")
-TASK_STATES = ("待处理", "进行中", "已完成", "已归档")
-TYPES = ("跟进", "需求", "故障", "回访", "其他")
 DRAFT_STATES = ("待审核", "已处理", "已忽略")
 ImageRef = namedtuple("ImageRef", "digests server_id")
 
@@ -106,9 +105,12 @@ class Console:
                 CREATE TABLE IF NOT EXISTS reports(id INTEGER PRIMARY KEY, session TEXT,
                     content TEXT, created INTEGER);
             """)
-            db.execute("INSERT OR IGNORE INTO owner VALUES(?)", (self.account,))
-            if db.execute("SELECT count(*) FROM owner").fetchone()[0] != 1:
+            db.execute("BEGIN IMMEDIATE")
+            owners = db.execute("SELECT account FROM owner").fetchall()
+            if owners and (len(owners) != 1 or owners[0][0] != self.account):
                 raise ValueError("管理库账号不匹配")
+            ledger.migrate(db)
+            db.execute("INSERT OR IGNORE INTO owner VALUES(?)", (self.account,))
 
     def index(self, force=False):
         with self.lock:
@@ -266,8 +268,10 @@ class Console:
                     for table in ("prefs", "read_marks", "drafts"):
                         db.execute("DELETE FROM " + table + " WHERE session=?", (uid,))
                     if row["include_records"]:
-                        for table in ("tasks", "reports"):
+                        for table in ("tasks", "reports", "clients"):
                             db.execute("DELETE FROM " + table + " WHERE session=?", (uid,))
+                    else:
+                        db.execute("UPDATE clients SET watching=0 WHERE session=?", (uid,))
                     # Keep the scanner's high-water mark so it cannot replay old messages.
                     with connect(self.store, True) as store:
                         store.execute("DELETE FROM events WHERE session=? AND time<=?", (uid, when))
@@ -313,6 +317,7 @@ class Console:
         with connect(self.data) as db:
             marks = {r["session"]:r for r in db.execute("SELECT * FROM read_marks")}
             prefs = {r["session"]:dict(r) for r in db.execute("SELECT * FROM prefs")}
+            clients = {r["session"]:dict(r) for r in db.execute("SELECT * FROM clients")}
             tasks = [dict(r) for r in db.execute("SELECT * FROM tasks ORDER BY updated DESC,id DESC")]
             drafts = [dict(r) for r in db.execute("SELECT * FROM drafts ORDER BY id DESC")]
             reports = [dict(r) for r in db.execute("SELECT * FROM reports ORDER BY id DESC")]
@@ -336,7 +341,7 @@ class Console:
                                native=wechat_native.supported(session, self.account),
                                nativeUnread=count, cleared=cleared, seq=seq, time=max(stamp,self.recent.get(session,0))))
         result.sort(key=lambda r: (r["prefs"].get("pinned",0), r["time"], r["seq"]), reverse=True)
-        return dict(cursor=cursor,state=state, sessions=result, tasks=tasks, drafts=drafts, reports=reports)
+        return dict(cursor=cursor,state=state, sessions=result, tasks=tasks, clients=clients, drafts=drafts, reports=reports)
 
     def register_image(self,session,ref,attachment,content,compression,server_id):
         # The packed attachment may only identify a thumbnail. Keep the
@@ -599,7 +604,26 @@ class Console:
         except (OSError, ValueError, sqlite3.Error):
             return {"ok": True, "warning": wechat_native.UNAVAILABLE["read"]}
 
+    def process_clients(self):
+        with connect(self.data) as db:
+            clients = db.execute("SELECT session,cursor FROM clients WHERE watching=1").fetchall()
+        if not clients:
+            return
+        with connect(self.store) as store:
+            latest = dict(store.execute("SELECT session,max(id) FROM events WHERE outgoing=0 GROUP BY session"))
+        for client in clients:
+            if latest.get(client["session"],0) > client["cursor"] and client["session"] not in self.deleted:
+                ledger.incremental(self, client["session"], True, automatic=True)
+
     def handle(self, action, request):
+        if action == "portfolio":
+            with connect(self.data) as db:
+                return {"projects":ledger.project_view(db)}
+        if action == "daily":
+            return ledger.daily(self,dt.date.today())
+        if action == "timeline":
+            with connect(self.data) as db:
+                return {"events":ledger.timeline(db,clean(request,"session",256,True),request.get("id"))}
         if action == "avatar":
             uid=clean(request,"id",256,True)
             if uid not in self.visible:
@@ -637,6 +661,14 @@ class Console:
             return self.load_image(session, clean(request,"ref",100,True))
         if action == "openchat":
             return {"error": wechat_native.UNAVAILABLE[action]}
+        if action == "extract":
+            rows = self.messages(session,enum(request.get("days",7),(1,7,30)), "", 1000)
+            if rows["more"]:
+                return {"error":"所选时段超过 1000 条，请缩短时段或使用技能分批提取"}
+            with connect(self.data, True) as db:
+                client = db.execute("SELECT project FROM clients WHERE session=?", (session,)).fetchone()
+                items = ledger.propose(db,session,rows["rows"],ledger.default_project(self,session,client),True)
+            return {"count":len(items)}
         if action == "watchdelete":
             if request.get("confirmed") is not True or session not in self.visible:
                 raise ValueError("请确认要在本机微信中删除的会话")
@@ -685,18 +717,11 @@ class Console:
                            (session,clean(request,"label",50),clean(request,"note",1000),
                             request.get("pinned") is True,enabled,keyword,answer,current))
             elif action == "task":
-                due = clean(request,"due",10)
-                if due:
-                    dt.date.fromisoformat(due)
-                values = (clean(request,"title",120,True),enum(request.get("category"),TYPES),
-                          enum(request.get("status"),TASK_STATES),due,clean(request,"detail",4000))
-                if request.get("id"):
-                    if not db.execute("UPDATE tasks SET title=?, category=?,status=?,due=?,detail=?,updated=? "
-                                      "WHERE id=? AND session=?",values+(now,request["id"],session)).rowcount:
-                        raise ValueError("事项不存在")
-                else:
-                    db.execute("INSERT INTO tasks VALUES(NULL,?,?,?,?,?,?,?,?)",
-                               (session,)+values+(clean(request,"source",100),now))
+                return {"ok":True,"task":ledger.save(db,session,request,now)}
+            elif action == "applychange":
+                return {"ok":True,"task":ledger.apply_change(db,session,request)}
+            elif action == "client":
+                ledger.profile(db,session,request,current)
             elif action == "draft":
                 if not db.execute("UPDATE drafts SET answer=?,status=? WHERE id=? AND session=?",
                                   (clean(request,"answer",1000,True),enum(request.get("status"),DRAFT_STATES),
@@ -733,7 +758,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         files = {"/":("index.html","text/html"),"/cards.js":("cards.js","text/javascript"),"/app.js":("app.js","text/javascript"),
-                 "/workspace.js":("workspace.js","text/javascript"),"/app.css":("app.css","text/css"),"/logo.svg":("logo.svg","image/svg+xml")}
+                 "/ledger.js":("ledger.js","text/javascript"),"/workspace.js":("workspace.js","text/javascript"),"/app.css":("app.css","text/css"),"/logo.svg":("logo.svg","image/svg+xml")}
         if self.headers.get("Host") != self.server.host:
             return self.reply(404,{})
         if self.path == "/expressions.json":
@@ -775,7 +800,9 @@ class Handler(BaseHTTPRequestHandler):
         except (sqlite3.Error, OSError):
             return self.reply(400,{"error":"暂时无法读取本机数据，请稍后刷新重试"})
         except (ValueError,TypeError,KeyError):
-            reason = {"openchat":"找不到对应会话，请刷新后重新打开",
+            reason = {"task":"事项可能已更新，请核对字段并刷新重试",
+                      "applychange":"请刷新并核对原需求、客户和项目",
+                      "openchat":"找不到对应会话，请刷新后重新打开",
                       "deletechat":"请刷新并核对会话及删除确认信息"}.get(
                           self.path[5:], "操作未完成，请检查输入内容并刷新会话")
             return self.reply(400,{"error":reason})
@@ -817,7 +844,7 @@ def serve(args, port=18768):
     console = Console(args)
     # Keep the web UI and API on the same revision until the next worker restart.
     assets = {name: (WEB/name).read_bytes() for name in
-              ("index.html", "cards.js", "workspace.js", "app.js", "app.css", "logo.svg")}
+              ("index.html", "ledger.js", "cards.js", "workspace.js", "app.js", "app.css", "logo.svg")}
     server = ThreadingHTTPServer(("127.0.0.1",port),Handler)
     server.assets = assets
     server.host = "127.0.0.1:%d" % server.server_port
@@ -851,9 +878,10 @@ def start_installed(args):
             try:
                 with events.notifications([args.store]) as queue:
                     server.console.process_rules()
+                    server.console.process_clients()
                     server.console.warning = ""
                     queue.control(None,1,30)
             except (ValueError, OSError, sqlite3.Error):
-                server.console.warning = "拟稿读取失败，将自动重试"
+                server.console.warning = "拟稿或需求提取失败，将自动重试"
                 time.sleep(10)
     threading.Thread(target=rules,daemon=True).start()

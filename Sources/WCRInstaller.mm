@@ -21,6 +21,20 @@ static void WCRReport(WCRInstallProgressBlock progress, NSString *message) {
     if (progress) progress(message);
 }
 
+// This fork ships the console and local support service together. Never load
+// the candidate dylib into the installer merely to check its capabilities.
+static BOOL WCRHasConsoleBridge(NSString *path) {
+    NSData *binary = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:nil];
+    if (!binary.length) return NO;
+    for (NSString *symbol in @[@"WCRConsoleStart", @"WCRConsoleLoadImage", @"WCRConsoleImagesReady",
+                               @"WCRConsoleSessionsReady", @"WCRCodexGeneration", @"loadimage"]) {
+        NSData *marker = [symbol dataUsingEncoding:NSASCIIStringEncoding];
+        if ([binary rangeOfData:marker options:0 range:NSMakeRange(0, binary.length)].location == NSNotFound)
+            return NO;
+    }
+    return YES;
+}
+
 static BOOL WCRCheckPluginArchitectures(NSURL *app, NSURL *plugin, NSError **error) {
     NSURL *executable = [app URLByAppendingPathComponent:@"Contents/MacOS/WeChat"];
     NSArray<NSNumber *> *required = CFBridgingRelease(
@@ -296,6 +310,19 @@ BOOL WCRInstallEnhancedCopyWithOptions(NSURL *sourceApp,
         }
     }
 
+    if (!WCRHasConsoleBridge(dylibPath)) {
+        if (error) *error = WCRInstallError(@"候选插件缺少会话簿接口，请使用本仓库构建的完整插件。");
+        return NO;
+    }
+    NSString *oldPlugin = [destinationPath stringByAppendingPathComponent:@"Contents/Resources/WCRefineMac.dylib"];
+    if (replaceExisting && WCRHasConsoleBridge(oldPlugin) && ![buildLabel isEqual:@"270692"]) {
+        NSDictionary *oldInfo = [NSDictionary dictionaryWithContentsOfFile:
+            [destinationPath stringByAppendingPathComponent:@"Contents/Info.plist"]];
+        if ([oldInfo[@"CFBundleVersion"] isEqual:@"270692"]) {
+            if (error) *error = WCRInstallError(@"目标微信未适配会话簿原图下载。已保留现有副本，可改选原微信构建 270692。");
+            return NO;
+        }
+    }
     NSURL *plugin = [NSURL fileURLWithPath:dylibPath];
     if (!WCRCheckPluginArchitectures(sourceApp, plugin, error)) return NO;
 

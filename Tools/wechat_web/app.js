@@ -64,7 +64,7 @@ const canUse = (s, action) => s?.native && data.state.nativeActions.includes(act
 const find = (id) => data.sessions.find((s) => s.id === id);
 const title = (s) => s?.prefs.label || s?.name || "未选择会话";
 const group = (s) => s.id.endsWith("@chatroom");
-const todo = (t) => ["待处理", "进行中"].includes(t.status);
+const todo = (t) => ["待确认", "待处理", "进行中", "待验收"].includes(t.status);
 const selected = (x, y) => (x === y ? " selected" : "");
 const avatar = (name, id) =>
   '<span class="avatar a' +
@@ -498,7 +498,7 @@ function workspace() {
   const isLedger = page === "ledger",
     isReport = page === "reports";
   const stages = isLedger
-    ? ["全部", "待处理", "进行中", "已完成", "已归档"]
+    ? ["全部", ...taskStates]
     : ["全部", "待审核", "已处理", "已忽略"];
   if (!stage) stage = page === "reply" ? "待审核" : "全部";
   $("#work").innerHTML =
@@ -508,7 +508,7 @@ function workspace() {
     ' <small id="recordCount"></small>' +
     "</h1>" +
     (isLedger
-      ? btn("add", "新增事项", "add", 'class="main"')
+      ? ledgerHeader()
       : isReport
         ? btn("summary", "生成总结", "add", 'class="main"')
         : btn("prefs", "回复设置", "prefs")) +
@@ -522,15 +522,15 @@ function workspace() {
       : '<div class="tabs">' +
         stages.map((s) => btn("stage", s, "", 'class="' + (stage === s ? "active" : "") + '"')).join("") +
         "</div>") +
-    '</div><div class="scroll" id="records"></div>';
+    '</div>' + (isLedger ? ledgerBar() : '') + '<div class="scroll" id="records"></div>';
   records();
 }
 function records() {
-  const items = page === "ledger" ? data.tasks : page === "reply" ? data.drafts : data.reports;
+  const items = page === "ledger" ? ledgerRows(data.tasks) : page === "reply" ? data.drafts : data.reports;
   const body = items.filter(
     (t) =>
       (!t.status || stage === "全部" || t.status === stage) &&
-      [title(find(t.session)), t.session, t.category, t.title, t.detail, t.content, t.answer, t.sender]
+      [title(find(t.session)), t.session, t.category, t.title, t.project, t.milestone, t.priority, t.assignee, t.acceptance, t.detail, t.content, t.answer, t.sender]
         .join(" ")
         .toLowerCase()
         .includes(filter.toLowerCase()),
@@ -540,7 +540,7 @@ function records() {
     body
       .map((t) => {
         const attr = 'data-id="' + t.id + '"';
-        const late = t.due && t.due < today() && todo(t);
+        const late = overdue(t);
         return (
           '<article class="record">' +
           avatar(title(find(t.session)), t.session) +
@@ -552,6 +552,7 @@ function records() {
           stamp(t.updated || t.created) +
           "</small></div>" +
           (t.title ? "<h3>" + esc(t.category) + " · " + esc(t.title) + "</h3>" : "") +
+          (page === "ledger" ? ledgerMeta(t) : "") +
           "<p>" +
           withFaces(t.content || t.detail || t.answer || "") +
           "</p>" +
@@ -569,7 +570,7 @@ function records() {
             ? btn("goto", t.source ? "查看原消息" : "打开会话", "", attr)
             : "<small>会话已删除</small>") +
           (page === "ledger"
-            ? btn("edit", "编辑", "", attr)
+            ? ledgerActions(t, attr)
             : page === "reply"
               ? btn("review", "审核", "", attr)
               : btn("copy", "复制", "copy", attr)) +
@@ -594,6 +595,7 @@ function records() {
 }
 function show(next, readOnOpen = false) {
   if (narrow.matches) detailOpen = false;
+  if (page !== next) Object.assign(ledgerFilters, {project:"", session:"", category:"", late:false});
   page = next;
   stage = "";
   filter = "";
@@ -786,31 +788,6 @@ function prefs(id) {
   form.elements.enabled.onchange = toggle;
   form.elements.session.onchange = (e) => prefs(e.target.value);
 }
-function task(t = {}, message) {
-  const id = t.session || sid;
-  modal(
-    t.id ? "编辑事项" : "新增事项",
-    sessionSelect(id, !!t.id || !!message) +
-      field("事项标题", "title", t.title || message?.text.slice(0, 90), 120, 0, true) +
-      '<div class="row"><label>类别<select name="category">' +
-      options(["跟进", "需求", "故障", "回访", "其他"], t.category) +
-      '</select></label><label>状态<select name="status">' +
-      options(["待处理", "进行中", "已完成", "已归档"], t.status) +
-      "</select></label></div>" +
-      '<label>截止日期<input type="date" name="due" value="' +
-      esc(t.due) +
-      '"></label>' +
-      field(
-        "跟进记录",
-        "detail",
-        t.detail || (message ? stamp(message.time) + " " + message.who + "\n" + message.text : ""),
-        4000,
-        5,
-      ),
-    "保存事项",
-    (v) => api("task", { ...v, session: v.session || id, id: t.id, source: message?.ref || "" }),
-  );
-}
 function review(t) {
   const s = find(t.session);
   const direct = canUse(s, "send");
@@ -960,7 +937,7 @@ function confirmDelete(id) {
   const s = find(id);
   if (!s) return;
   if (deleting) return toast("请先完成上一次删除，或停止等待");
-  const linked = [...data.tasks, ...data.reports].some((t) => t.session === id);
+  const linked = Object.hasOwn(data.clients, id) || [...data.tasks, ...data.reports].some((t) => t.session === id);
   modal(
     "同步微信删除记录",
     '<div class="replyTarget">' +
@@ -972,7 +949,7 @@ function confirmDelete(id) {
       "</small></div></div>" +
       '<p class="deleteNote">当前会话未连接微信删除接口。开启同步只会等待 5 分钟，不会操作微信或删除微信聊天。</p>' +
       '<div class="note">仅在这段时间内检测到该聊天已从微信删除，才会清除会话簿中的设置、草稿和监听记录。此操作不可恢复。</div>' +
-      (linked ? check("includeRecords", "同时删除该会话的事项台账和已保存总结", false) : ""),
+      (linked ? check("includeRecords", "同时删除客户档案、事项台账、变更历史和已保存总结", false) : ""),
     "等待微信删除记录",
     async (values) => {
       const result = await api("watchdelete", {
@@ -1167,6 +1144,12 @@ async function act(b) {
     case "from":
       task({}, messages[+id]);
       break;
+    case "timeline": return timeline(record());
+    case "client": return clientForm(sid);
+    case "extract": return extract();
+    case "mergeChange": return mergeChange(record());
+    case "daily": return daily();
+    case "portfolio": return portfolio();
     case "edit":
       task(data.tasks.find((t) => t.id === +id));
       break;
@@ -1218,6 +1201,14 @@ document.addEventListener("input", (e) => {
   if (e.target.id === "filter" && data) people();
 });
 document.addEventListener("change", (e) => {
+  if (e.target.dataset.ledger) {
+    ledgerFilters[e.target.dataset.ledger] = e.target.value;
+    records();
+  }
+  if (e.target.name === "overdue") {
+    ledgerFilters.late = e.target.checked;
+    records();
+  }
   if (e.target.id === "period") $("[data-do=search]").click();
 });
 document.addEventListener("keydown", (e) => {

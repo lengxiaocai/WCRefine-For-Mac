@@ -244,6 +244,7 @@ function renderInspector() {
     "</small></div>" +
     quickButton("copyID", "复制会话 ID", "copy") +
     "</div>" +
+    btn("client","客户档案","user") +
     "<dl><dt>会话类型</dt><dd>" +
     chip(group(s) ? "群聊" : "私聊", group(s) ? "users" : "user", "blue") +
     "</dd><dt>最近消息</dt><dd>" +
@@ -288,8 +289,8 @@ function renderInspector() {
     '<div class="detailblock">' +
     (canUse(s, "deletechat")
       ? '<p class="deleteNote">立即删除本机微信中的聊天记录及会话簿设置、草稿和监听记录，无法恢复。</p>' +
-        (data.tasks.some((t) => t.session === sid) || reports.length
-          ? check("includeRecords", "同时删除事项台账和已保存总结", includeRecords)
+        (Object.hasOwn(data.clients, sid) || data.tasks.some((t) => t.session === sid) || reports.length
+          ? check("includeRecords", "同时删除客户档案、事项台账、变更历史和已保存总结", includeRecords)
           : "") +
         btn("deleteNow", "彻底删除聊天", "trash", 'class="dangerLink" data-session="' + esc(s.id) + '"')
       : btn("deleteChat", "同步微信删除记录", "trash", 'class="dangerLink" data-session="' + esc(s.id) + '"')) +

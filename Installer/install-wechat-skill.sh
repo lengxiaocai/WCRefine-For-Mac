@@ -36,6 +36,9 @@ if [ -d "$HOME/.claude/skills" ]; then
     link_skill "$HOME/.claude/skills"
 fi
 link_skill "$HOME/.codex/skills"
+if [[ -n "${CODEX_HOME:-}" && "$CODEX_HOME" != "$HOME/.codex" ]]; then
+    link_skill "$CODEX_HOME/skills"
+fi
 
 echo "WeChat Skill 安装完成。"
 echo "  Codex：新会话输入 \$wechat 或直接说明使用 WeChat Skill"

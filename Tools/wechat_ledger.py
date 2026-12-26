@@ -1,0 +1,466 @@
+"""Local, account-scoped project ledger. All writes use the caller's transaction."""
+
+import datetime as dt
+import json
+import re
+import time
+
+STATES = ("待确认", "待处理", "进行中", "待验收", "已完成", "已归档")
+TYPES = ("跟进", "需求", "需求变更", "故障", "交付", "回访", "其他")
+PRIORITIES = ("紧急", "高", "普通", "低")
+LIMITS = dict(
+    title=120,
+    category=12,
+    status=12,
+    due=10,
+    detail=4000,
+    project=100,
+    assignee=80,
+    priority=8,
+    milestone=100,
+    acceptance=1000,
+)
+DEFAULTS = dict(category="跟进", status="待处理", priority="普通")
+
+
+def migrate(db):
+    if not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
+    cols = {r[1] for r in db.execute("PRAGMA table_info(tasks)")}
+    for key, typ in dict(
+        project="TEXT DEFAULT ''",
+        assignee="TEXT DEFAULT ''",
+        priority="TEXT DEFAULT '普通'",
+        milestone="TEXT DEFAULT ''",
+        acceptance="TEXT DEFAULT ''",
+        version="INTEGER DEFAULT 1",
+        created="INTEGER",
+        requested="INTEGER",
+        parent="INTEGER",
+    ).items():
+        if key not in cols:
+            db.execute(f"ALTER TABLE tasks ADD COLUMN {key} {typ}")
+    db.execute("""CREATE TABLE IF NOT EXISTS changes(
+        task INTEGER, version INTEGER, session TEXT, at INTEGER, occurred INTEGER,
+        reason TEXT, source TEXT, sender TEXT, snapshot TEXT, PRIMARY KEY(task,version))""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS clear_changes AFTER DELETE ON tasks
+                  BEGIN DELETE FROM changes WHERE task=old.id; END""")
+    db.execute("""CREATE TABLE IF NOT EXISTS clients(session TEXT PRIMARY KEY, project TEXT,
+                  preference TEXT, notes TEXT, watching INTEGER, cursor INTEGER)""")
+    db.execute("CREATE INDEX IF NOT EXISTS task_source ON tasks(session,source)")
+    db.execute("CREATE INDEX IF NOT EXISTS change_date ON changes(at)")
+    for row in db.execute(
+        "SELECT * FROM tasks WHERE NOT EXISTS(SELECT 1 FROM changes WHERE task=tasks.id)"
+    ):
+        record(db, dict(row), "旧台账快照", row["source"], None, "")
+
+
+def text(value, limit):
+    if not isinstance(value, str) or len(value) > limit or "\0" in value:
+        raise ValueError("内容过长或格式无效")
+    return value.strip()
+
+
+def record(db, row, reason, source, occurred, sender):
+    snapshot = {k: row[k] for k in LIMITS}
+    db.execute(
+        "INSERT INTO changes VALUES(?,?,?,?,?,?,?,?,?)",
+        (
+            row["id"],
+            row["version"],
+            row["session"],
+            row["updated"],
+            occurred,
+            reason,
+            source,
+            sender,
+            json.dumps(snapshot, ensure_ascii=False),
+        ),
+    )
+
+
+def get(db, session, key):
+    if type(key) is not int or key <= 0:
+        raise ValueError("事项编号无效")
+    row = db.execute("SELECT * FROM tasks WHERE id=? AND session=?", (key, session)).fetchone()
+    if not row:
+        raise ValueError("未找到该会话的事项")
+    return dict(row)
+
+
+def timeline(db, session, key):
+    get(db, session, key)
+    result, prev = [], {}
+    for row in db.execute(
+        "SELECT * FROM changes WHERE task=? AND session=? ORDER BY version", (key, session)
+    ):
+        entry = dict(row)
+        current = json.loads(entry.pop("snapshot"))
+        entry["diff"] = {
+            k: [prev.get(k), v] for k, v in current.items() if v != prev.get(k) and (prev or v)
+        }
+        result.append(entry)
+        prev = current
+    return result
+
+
+def save(db, session, req, now=None):
+    if not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
+    now = now or int(time.time())
+    old = get(db, session, req["id"]) if req.get("id") else {}
+    if old.get("parent"):
+        raise ValueError("已合入的变更单只读，请编辑原需求")
+    if old and req.get("version") != old["version"]:
+        raise ValueError("事项已更新，请刷新后重试")
+    values = {k: text(req.get(k, old.get(k, DEFAULTS.get(k, ""))), n) for k, n in LIMITS.items()}
+    if (
+        not values["title"]
+        or values["category"] not in TYPES
+        or values["status"] not in STATES
+        or values["priority"] not in PRIORITIES
+    ):
+        raise ValueError("事项标题、类别、优先级或状态无效")
+    if not old and values["category"] == "需求变更" and "status" not in req:
+        values["status"] = "待确认"
+    if values["due"]:
+        dt.date.fromisoformat(values["due"])
+    reason = text(req.get("reason", ""), 1000)
+    source = text(req.get("changeSource" if old else "source", ""), 100)
+    sender = text(req.get("sender", ""), 256)
+    occurred = req.get("occurred") or None
+    if occurred is not None and (type(occurred) is not int or not 0 < occurred <= now + 300):
+        raise ValueError("消息时间无效")
+    if old:
+        if not reason and not source and not occurred and all(old[k] == v for k, v in values.items()):
+            return old
+        key = old["id"]
+        db.execute(
+            "UPDATE tasks SET "
+            + ",".join(k + "=?" for k in LIMITS)
+            + ", version=version+1, updated=? WHERE id=?",
+            (*values.values(), now, key),
+        )
+    else:
+        key = db.execute(
+            "INSERT INTO tasks(session,source,created,updated,requested,"
+            + ",".join(LIMITS)
+            + ") VALUES(?,?,?,?,?,"
+            + ",".join("?" * len(LIMITS))
+            + ")",
+            (session, source, now, now, occurred, *values.values()),
+        ).lastrowid
+    saved = get(db, session, key)
+    record(db, saved, reason or ("调整事项" if old else "登记事项"), source, occurred, sender)
+    return saved
+
+
+def apply_change(db, session, req):
+    """Explicitly selected revision and target. Preserve both source messages."""
+    db.execute("BEGIN IMMEDIATE")
+    change = get(db, session, req.get("change"))
+    target = get(db, session, req.get("id"))
+    if (
+        change["id"] == target["id"]
+        or change["category"] != "需求变更"
+        or change["status"] != "待确认"
+        or change["version"] != req.get("changeVersion")
+        or target["status"] in ("待确认", "已归档")
+        or target["category"] != "需求"
+        or change["project"] != target["project"]
+    ):
+        raise ValueError("请选择同一客户、项目下的有效需求和待确认变更")
+    if not any(
+        k in req and text(req[k], LIMITS[k]) != target[k]
+        for k in LIMITS
+        if k not in ("project", "category")
+    ):
+        raise ValueError("请填写变更后的需求内容、交期或状态")
+    reason = text(req.get("reason", ""), 1000) or change["title"]
+    first = db.execute(
+        "SELECT sender FROM changes WHERE task=? AND version=1", (change["id"],)
+    ).fetchone()
+    updated = save(
+        db,
+        session,
+        dict(
+            req,
+            reason=f"变更 #{change['id']} · {reason[:950]}",
+            occurred=change["requested"],
+            sender=first[0],
+            changeSource=change["source"],
+            category="需求",
+            project=target["project"],
+        ),
+    )
+    save(
+        db,
+        session,
+        dict(
+            id=change["id"],
+            version=change["version"],
+            status="已归档",
+            reason=f"已合入需求 #{target['id']}",
+        ),
+    )
+    db.execute("UPDATE tasks SET parent=? WHERE id=?", (target["id"], change["id"]))
+    return updated
+
+
+def profile(db, session, req, high):
+    if not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
+    row = db.execute("SELECT * FROM clients WHERE session=?", (session,)).fetchone()
+    old = dict(row) if row else {}
+    watching = req.get("watching", bool(old.get("watching")))
+    if type(watching) is not bool:
+        raise ValueError("监听设置无效")
+    cursor = old.get("cursor", 0)
+    if watching and not old.get("watching"):
+        cursor = high
+    fields = [
+        text(req.get(k, old.get(k, "")), n)
+        for k, n in (("project", 100), ("preference", 500), ("notes", 2000))
+    ]
+    db.execute("REPLACE INTO clients VALUES(?,?,?,?,?,?)", (session, *fields, watching, cursor))
+
+
+RULES = (
+    (
+        "故障",
+        r"故障|崩溃|无法|闪退|报错|异常|失效|卡死|打不开|点不了|不生效|没反应|不能用|失败|\bbug\b|exception|crash",
+    ),
+    (
+        "需求变更",
+        r"需求变更|改为|改成|改回|换成|调整为|取消原|不再需要|之前说的|延期|提前到|替换为|变更为",
+    ),
+    (
+        "需求",
+        r"需求|希望|需要|想要|要求|能不能|能否|可不可以|可以.{0,25}吗|支持一下|新增|增加|加一个|加个|麻烦.*做|请.*实现",
+    ),
+    ("交付", r"交付|上线|验收|发版|提审|交期|截止"),
+    ("跟进", r"跟进|确认一下|尽快|紧急|待办|请回复|催一下|提醒"),
+)
+
+
+def classify(value, when):
+    value = value.strip()
+    kind = next((k for k, r in RULES if re.search(r, value, re.I)), None)
+    if not kind:
+        return None
+    base = dt.date.fromtimestamp(when)
+    dates = list(
+        re.finditer(r"(?<![\d.])(?:(20\d\d)[年./-])?(\d{1,2})[月/-](\d{1,2})(?:日|号)?(?![.\d])", value)
+    )
+    date = dates[-1] if dates else None
+    due = ""
+    if re.search(r"交付|上线|之前|前完成|截止|交期|验收|发版|搞定|完成|改到|延期|提审", value):
+        if date:
+            try:
+                due_date = dt.date(int(date[1] or base.year), int(date[2]), int(date[3]))
+                if not date[1] and base.month == 12 and due_date.month == 1:
+                    due_date = due_date.replace(year=base.year + 1)
+                due = due_date.isoformat()
+            except ValueError:
+                pass
+        else:
+            for offset, word in enumerate(("今天", "明天", "后天")):
+                if word in value:
+                    due = (base + dt.timedelta(days=offset)).isoformat()
+                    break
+    priority = (
+        "紧急"
+        if re.search(r"紧急|阻塞|线上事故|马上|P0", value, re.I)
+        else ("高" if kind == "故障" else "普通")
+    )
+    return dict(
+        title=value.splitlines()[0][:100],
+        detail=value[:4000],
+        category=kind,
+        status="待确认",
+        priority=priority,
+        due=due,
+        occurred=when,
+    )
+
+
+def propose(db, session, rows, project="", commit=False):
+    if commit and not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
+    results = []
+    for r in rows:
+        if r["mine"] or r["kind"] != 1 or not r.get("text"):
+            continue
+        candidate = classify(r["text"], r["time"])
+        if (
+            not candidate
+            or db.execute(
+                "SELECT 1 FROM tasks WHERE session=? AND source=?", (session, r["ref"])
+            ).fetchone()
+        ):
+            continue
+        candidate.update(
+            project=project,
+            source=r["ref"],
+            sender=r.get("sender") or "",
+            reason="本机规则提取，时间及内容待核对",
+        )
+        results.append(save(db, session, candidate) if commit else candidate)
+    return results
+
+
+def default_project(model, session, client):
+    """Prefer explicit client settings, then an unambiguous registered session binding."""
+    if client and client["project"]:
+        return client["project"]
+    import wechat_skill
+
+    registry = wechat_skill.load_projects(model.store.parent / "projects.json")
+    matches = [name for name, entry in registry.items() if session in entry["sessions"]]
+    return matches[0] if len(matches) == 1 else ""
+
+
+def incremental(model, session, commit=False, limit=300, *, automatic=False):
+    """Read only incoming text after this client's checkpoint and commit atomically."""
+    import wechat_events as events
+    from wechat_console import connect
+
+    with connect(model.data) as db:
+        profile_row = db.execute("SELECT * FROM clients WHERE session=?", (session,)).fetchone()
+    client = dict(profile_row) if profile_row else {}
+    if automatic and not client.get("watching"):
+        return
+    after = client.get("cursor", 0)
+    with connect(model.store) as store:
+        low, high = store.execute("SELECT min(id),max(id) FROM events").fetchone()
+        if after and high is not None and high < after:
+            raise ValueError("事件库已重置，请先核对账号与进度")
+        rows = [
+            dict(r)
+            for r in store.execute(
+                """SELECT * FROM events WHERE session=? AND
+            id>? AND outgoing=0 AND (local_type & 4294967295)=1 ORDER BY id LIMIT ?""",
+                (session, after, limit + 1),
+            )
+        ]
+    more = len(rows) > limit
+    rows = rows[:limit]
+    cursor = rows[-1]["id"] if more else high or after
+    if rows:
+        events.add_text(rows, model.account, model.args)
+    messages = [dict(r, ref=r["shard"] + "#" + str(r["local_id"]), mine=False, kind=1) for r in rows]
+    with connect(model.data, commit) as db:
+        if commit:
+            db.execute("BEGIN IMMEDIATE")
+            current = db.execute("SELECT * FROM clients WHERE session=?", (session,)).fetchone()
+            if automatic and (not current or not current["watching"]):
+                return
+            if (dict(current) if current else {}) != client:
+                raise ValueError("会话进度已变化，请重试")
+        items = propose(db, session, messages, default_project(model, session, client), commit)
+        if commit and cursor != after:
+            if not client:
+                profile(db, session, {}, 0)
+            db.execute("UPDATE clients SET cursor=? WHERE session=?", (cursor, session))
+    return dict(
+        count=len(rows),
+        items=items,
+        more=more,
+        after=after,
+        cursor=cursor,
+        gap=bool(low and low > after + 1),
+        unavailable=sum(r["text"] is None for r in rows),
+    )
+
+
+def daily(model, day, session=None):
+    from wechat_console import connect
+
+    start, end = (
+        int(dt.datetime.combine(d, dt.time()).timestamp()) for d in (day, day + dt.timedelta(days=1))
+    )
+    scope, params = (" AND session=?", (session,)) if session else ("", ())
+    with connect(model.data) as db:
+        tasks = [dict(r) for r in db.execute("SELECT * FROM tasks WHERE 1" + scope, params)]
+        history = [
+            dict(r)
+            for r in db.execute(
+                "SELECT task,session,version,at,occurred,reason FROM changes WHERE at>=? AND at<?"
+                + scope
+                + " ORDER BY at,version",
+                (start, end, *params),
+            )
+        ]
+        progress = project_view(db, session=session)
+    with connect(model.store) as store:
+        rows = store.execute(
+            """SELECT session, max(CASE WHEN outgoing=0 AND time>=? AND time<? THEN id END) incoming,
+            max(CASE WHEN outgoing=1 THEN id END) replied FROM events WHERE (local_type & 4294967295) IN (1,3,34,43,47,49)"""
+            + scope
+            + " GROUP BY session",
+            (start, end, *params),
+        ).fetchall()
+        first = store.execute("SELECT min(time) FROM events").fetchone()[0]
+    unanswered = [r["session"] for r in rows if r["incoming"] and r["incoming"] > (r["replied"] or 0)]
+    urgent, due, review = [], [], []
+    for t in tasks:
+        if t["status"] in ("已完成", "已归档"):
+            continue
+        brief = {k: t[k] for k in ("id", "session", "title", "status", "priority", "due", "project")}
+        if t["status"] == "待确认":
+            review.append(brief)
+        if t["priority"] in ("紧急", "高"):
+            urgent.append(brief)
+        if t["status"] != "待确认" and t["due"] and t["due"] <= day.isoformat():
+            due.append(brief)
+    return dict(
+        day=day.isoformat(),
+        partial=not first or first > start,
+        possiblyUnanswered=unanswered,
+        changes=history,
+        important=urgent,
+        due=due,
+        review=review,
+        progress=progress,
+    )
+
+
+def project_view(db, project=None, session=None):
+    """Build project and milestone progress from the same task versions as the UI."""
+    day = dt.date.today().isoformat()
+    groups = {}
+    for row in db.execute("SELECT * FROM tasks WHERE status!='已归档' ORDER BY updated DESC"):
+        if (project and project != row["project"]) or (session and session != row["session"]):
+            continue
+        key = row["project"] or ""
+        group = groups.setdefault(
+            (row["session"], key),
+            dict(
+                project=key,
+                session=row["session"],
+                milestones={},
+                total=0,
+                done=0,
+                review=0,
+                late=0,
+                nextDue="",
+                lastActivity=row["updated"],
+            ),
+        )
+        bucket = group["milestones"].setdefault(
+            row["milestone"] or "", dict(total=0, done=0, due="", late=0)
+        )
+        group["total"] += 1
+        bucket["total"] += 1
+        if row["status"] == "已完成":
+            group["done"] += 1
+            bucket["done"] += 1
+        elif row["status"] == "待确认":
+            group["review"] += 1
+        elif row["due"]:
+            if row["due"] < day:
+                group["late"] += 1
+                bucket["late"] += 1
+            group["nextDue"] = min(group["nextDue"] or row["due"], row["due"])
+            bucket["due"] = max(bucket["due"], row["due"])
+    return list(groups.values())

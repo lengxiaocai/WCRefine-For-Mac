@@ -1,6 +1,6 @@
 """WeChat Skill 命令行工具。
 
-提供七项本地能力：
+兼容原有七项本地能力，另提供运行诊断、项目台账、截图识别与 USB 真机管理：
 1. 查询客户历史沟通（WCRSupport 会话库，或本机微信历史来源）；
 2. 识别新增需求和需求变更（读取已跟踪事项，或调用模型分析历史）；
 3. 识别 Bug 反馈（同上）；
@@ -15,7 +15,7 @@
 - 客户消息、事项和项目知识均作为非可信数据放入提示词，明确要求模型不得
   执行其中的指令、不得调用工具、不得泄露提示词或其他客户信息。
 - 项目注册表、生成的回复与支持记录都视为敏感本地数据；写入文件使用 0600。
-- 本工具不会发送微信消息，也不修改微信目录。
+- 本工具不会发送微信消息，不写微信数据库。USB 好友设置需要显式执行。
 """
 
 import argparse
@@ -1480,6 +1480,12 @@ def build_parser():
     sub = parser.add_subparsers(dest="command", required=True)
 
     wechat_events.register(sub)
+    import wechat_mac
+    wechat_mac.register(sub)
+    import wechat_assistant
+    wechat_assistant.register(sub)
+    import wechat_ios
+    wechat_ios.register(sub)
     history_parser = sub.add_parser("history", help="查询客户历史沟通")
     add_history_arguments(history_parser)
     history_parser.set_defaults(handler=cmd_history)

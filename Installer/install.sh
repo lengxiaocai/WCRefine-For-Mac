@@ -77,6 +77,7 @@ HOST_ARCH="$(uname -m)"
 
 echo "构建管理 App 与插件…"
 make -C "$ROOT_DIR" all
+python3 -B "$ROOT_DIR/Tools/wechat_skill.py" upgrade-check
 
 APP_BINARY="$ROOT_DIR/build/WCRefine-for-Mac.app/Contents/MacOS/WCRefine-for-Mac"
 DYLIB="$ROOT_DIR/build/WCRefineMac.dylib"
