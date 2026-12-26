@@ -372,11 +372,9 @@ class Attachments:
             return {"path":path,"mime":"application/octet-stream"}
         if kind==mode=="voice":
             resolver=media.MediaResolver(self.db,session,keys=load_keys(self.keys_file))
-            record,err=resolver._fetch_voice_data(r["i"])
+            record,err=resolver._fetch_voice_data(r["i"],r["time"])
             if not record:
-                if "密钥" in (err or ""):
-                    return {"error":"本机尚未接通微信语音库，暂时只能在微信播放"}
-                return {"error":"找不到本机语音数据"}
+                return {"error":"当前无法读取原语音，微信已有转写仍可查看"}
             if record.get("create_time") and record["create_time"]!=r["time"]:
                 return {"error":"语音记录时间不匹配"}
             fmt,raw=media._detect_audio_format(record["data"])
@@ -386,6 +384,12 @@ class Attachments:
                     fmt="wav"
                 except images.WechatImageError:
                     return {"error":"本机缺少可用的 SILK 解码器"}
+            if fmt=="amr":
+                try:
+                    raw=wechat_voice.wav_bytes(wechat_voice.pcm16(raw))
+                    fmt="wav"
+                except wechat_voice.VoiceError as exc:
+                    return {"error":str(exc)}
             mime={"wav":"audio/wav","mp3":"audio/mpeg","ogg":"audio/ogg"}.get(fmt)
             if mime:
                 return {"payload":raw,"mime":mime}

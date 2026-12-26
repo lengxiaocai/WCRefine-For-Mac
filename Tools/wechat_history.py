@@ -560,7 +560,9 @@ def _parse_message(row, id_to_username, self_username, split_sender_prefix,
                 parsed.update(voice_text=transcript, voice_source="微信转写")
                 parsed["text"] = "[语音] " + transcript
             if media_resolver is not None:
-                parsed.update(media_resolver.resolve_voice(info, local_id, existing_text=transcript))
+                parsed.update(media_resolver.resolve_voice(
+                    info, local_id, existing_text=transcript, stamp=create_time
+                ))
             else:
                 parsed["kind"] = "voice"
                 for key, value in info.items():

@@ -1440,7 +1440,7 @@ def add_history_arguments(parser):
     )
     parser.add_argument(
         "--transcribe-voice", action="store_true",
-        help="解析语音并尝试用本机 whisper 转写为文字（需安装 openai-whisper；隐含 --resolve-media）",
+        help="优先读取微信已有转写，缺失时使用已安装的 SenseVoice 或 Whisper 离线识别（隐含 --resolve-media）",
     )
     parser.add_argument(
         "--image-dir", type=Path,

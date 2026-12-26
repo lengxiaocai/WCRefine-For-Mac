@@ -242,16 +242,10 @@ class MediaTests(unittest.TestCase):
             self.assertEqual(wav.getnframes(), 240)
         self.assertNotIn("shouldnotleak", json.dumps(voice, ensure_ascii=False))
 
-        fake_whisper = types.ModuleType("whisper")
-
-        class FakeModel:
-            def transcribe(self, path):
-                return {"text": " 虚构语音转写 ", "language": "zh"}
-
-        fake_whisper.load_model = lambda name: FakeModel()
-        with mock.patch.dict(
-            sys.modules, {"pysilk": fake_pysilk, "whisper": fake_whisper}
-        ), mock.patch.object(wechat_media, "_whisper_model", None):
+        with mock.patch.dict(sys.modules, {"pysilk": fake_pysilk}), mock.patch.object(
+            wechat_media.wechat_voice, "recognize",
+            return_value=dict(text="虚构语音转写",language="zh",engine="SenseVoice"),
+        ):
             rows = list(read_wechat_conversation(
                 account, {}, "wxid_target",
                 include_non_text=True, resolve_media=True,

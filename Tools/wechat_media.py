@@ -7,10 +7,8 @@
 import os
 import re
 import hashlib
-import shutil
-import subprocess
 import tempfile
-import wave
+import wechat_voice
 import io
 from pathlib import Path
 
@@ -22,7 +20,6 @@ __all__ = ["MediaResolver", "find_local_file_paths", "resolve_video_paths"]
 _HEX_32_RE = re.compile(r"^[0-9a-fA-F]{32}$")
 _VIDEO_PREFIX_RE = re.compile(r"^([0-9a-fA-F]{32})(.*)$")
 _MEDIA_DB_RE = re.compile(r"media_(\d+)\.db$")
-_whisper_model = None
 _FILE_TEXT_PREVIEW_CHARS = 4000
 
 
@@ -266,7 +263,7 @@ class MediaResolver:
         self._media_dbs = found
         return found
 
-    def _fetch_voice_data(self, local_id):
+    def _fetch_voice_data(self, local_id, stamp=None):
         from wechat_history import WechatHistoryError, _open_db
 
         if local_id is None:
@@ -290,22 +287,16 @@ class MediaResolver:
                         """SELECT VoiceInfo.voice_data, VoiceInfo.create_time
                            FROM VoiceInfo
                            JOIN Name2Id ON Name2Id.rowid = VoiceInfo.chat_name_id
-                           WHERE Name2Id.user_name = ? AND VoiceInfo.local_id = ?""",
-                        (self.target_username, local_id),
+                           WHERE Name2Id.user_name = ? AND VoiceInfo.local_id = ?
+                             AND (? IS NULL OR VoiceInfo.create_time = ?)""",
+                        (self.target_username, local_id, stamp, stamp),
                     ).fetchone()
             except WechatHistoryError as exc:
                 message = str(exc)
-                if "密钥" in message and "media_" in message:
-                    message = (
-                        "缺少语音数据库密钥：请运行 "
-                        "python3 Tools/wechat_capture_keys.py --output private/all_keys.json "
-                        "--wait-for message/media_0.db --timeout 45，"
-                        "并在等待期间在微信中播放一条语音"
-                    )
-                last_error = message
+                last_error = "当前未授权读取原语音库" if "密钥" in message else "本机语音库暂不可用"
                 continue
-            except Exception as exc:
-                last_error = str(exc)
+            except Exception:
+                last_error = "本机语音库暂不可用"
                 continue
             if row and row[0]:
                 return {
@@ -358,71 +349,16 @@ class MediaResolver:
         pcm = out.getvalue()
         if not pcm:
             raise wechat_image.WechatImageError("SILK 语音解码结果为空")
-        buf = io.BytesIO()
-        with wave.open(buf, "wb") as wav:
-            wav.setnchannels(1)
-            wav.setsampwidth(2)
-            wav.setframerate(24000)
-            wav.writeframes(pcm)
-        return buf.getvalue()
+        return wechat_voice.wav_bytes(pcm, 24000)
 
     def _ffmpeg_to_wav(self, raw_path, wav_name):
-        ffmpeg = shutil.which("ffmpeg")
-        if not ffmpeg:
-            raise wechat_image.WechatImageError("未找到 ffmpeg，无法转码该语音格式")
-        if self.output_dir is None:
-            raise wechat_image.WechatImageError("未设置语音输出目录")
-        self.output_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-        os.chmod(self.output_dir, 0o700)
-        fd, tmp_path = tempfile.mkstemp(
-            prefix=wav_name + ".", suffix=".tmp", dir=str(self.output_dir)
-        )
-        os.close(fd)
-        try:
-            result = subprocess.run(
-                [
-                    ffmpeg, "-y", "-loglevel", "error",
-                    "-i", raw_path, "-ar", "24000", "-ac", "1", tmp_path,
-                ],
-                capture_output=True, text=True, timeout=60, check=False,
-            )
-            if result.returncode != 0 or os.path.getsize(tmp_path) <= 0:
-                raise wechat_image.WechatImageError(
-                    "ffmpeg 语音转码失败%s" % (
-                        "：" + (result.stderr or "").strip()[-200:]
-                        if result.stderr else ""
-                    )
-                )
-            output_path = self.output_dir / wav_name
-            os.chmod(tmp_path, 0o600)
-            os.replace(tmp_path, output_path)
-            os.chmod(output_path, 0o600)
-            return str(output_path)
-        except BaseException:
-            try:
-                os.unlink(tmp_path)
-            except OSError:
-                pass
-            raise
+        pcm = wechat_voice.pcm16(Path(raw_path).read_bytes())
+        return self._write_audio(wav_name, wechat_voice.wav_bytes(pcm))
 
     def _transcribe(self, audio_path):
-        global _whisper_model
-        try:
-            import whisper  # type: ignore
-        except ImportError as exc:
-            raise wechat_image.WechatImageError(
-                "语音转写需安装 openai-whisper："
-                "python3 -m pip install --user openai-whisper"
-            ) from exc
-        if _whisper_model is None:
-            _whisper_model = whisper.load_model("base")
-        result = _whisper_model.transcribe(audio_path)
-        return {
-            "text": (result.get("text") or "").strip(),
-            "language": result.get("language", "unknown"),
-        }
+        return wechat_voice.recognize(Path(audio_path).read_bytes())
 
-    def resolve_voice(self, info, local_id=None, *, existing_text=""):
+    def resolve_voice(self, info, local_id=None, *, existing_text="", stamp=None):
         base = {"kind": "voice"}
         if info.get("voiceformat") is not None:
             base["voice_format"] = str(info["voiceformat"])
@@ -431,7 +367,7 @@ class MediaResolver:
             base["voice_duration_seconds"] = round(info["voicelength"] / 1000.0, 1)
         if info.get("length") is not None:
             base["voice_size_bytes"] = info["length"]
-        record, error = self._fetch_voice_data(local_id)
+        record, error = self._fetch_voice_data(local_id, stamp)
         if record is None:
             base["voice_error"] = error or "无法读取语音数据"
             return base
@@ -467,8 +403,7 @@ class MediaResolver:
                 base["voice_path"] = wav_path
                 base["voice_playable"] = True
                 base["voice_decoder"] = "ffmpeg"
-            except (wechat_image.WechatImageError, OSError,
-                    subprocess.SubprocessError) as exc:
+            except (wechat_image.WechatImageError, OSError, wechat_voice.VoiceError) as exc:
                 base["voice_error"] = str(exc)
         elif format_name == "silk":
             try:
@@ -486,6 +421,7 @@ class MediaResolver:
                 result = self._transcribe(base["voice_path"])
                 base["voice_text"] = result["text"]
                 base["voice_language"] = result["language"]
+                base["voice_source"] = result["engine"]
             except Exception as exc:
                 base["voice_transcribe_error"] = str(exc)
         return base

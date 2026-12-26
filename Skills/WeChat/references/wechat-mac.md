@@ -153,15 +153,11 @@ python3 Tools/wechat_skill.py history \
   `voice_size_bytes`（不返回/不打印 `aeskey`）。解析时从 `media_*.db` 的 `VoiceInfo`
   取语音数据：原始数据写到 `voice_raw_path`；能解码时（SILK 用 `pysilk`，AMR/MP3/OGG
   用本机 ffmpeg，WAV 直接输出）同时给 `voice_path` 可播放 WAV 和 `voice_playable: true`；
-  缺少解码依赖时仍返回原始文件路径并在 `voice_error` 说明。加 `--transcribe-voice`
-  会尝试用本机 `openai-whisper` 转写，结果在 `voice_text`/`voice_language`（需先
-  `python3 -m pip install --user silk-python openai-whisper`；首次加载模型可能下载模型文件）。
-
-  首次解析语音前需要捕获 `media_*.db` 密钥：
-
-  ```bash
-  python3 Tools/wechat_capture_keys.py --output private/all_keys.json \
-    --wait-for message/media_0.db --timeout 45
-  # 等待期间在微信中播放一条语音，触发媒体数据库页面解密
-  ```
+  缺少解码依赖时仍返回原始文件路径并在 `voice_error` 说明。优先读取微信已完成的转写。
+  加 `--transcribe-voice` 可在音频可读时补做离线识别，返回 `voice_text` 和
+  `voice_source`，本机模型另返回 `voice_language`。本机识别需要 ffmpeg，优先复用
+  `~/Library/Application Support/Shandianshuo/models/sensevoice-small/` 下的
+  `model.onnx` 和 `tokens.json`，依赖 onnxruntime、numpy 和 kaldi-native-fbank。
+  也可使用 openai-whisper 和已有 `~/.cache/whisper/base.pt`。不自动下载权重。
+  读取原音频需要该账号可访问的媒体库。无原音频时已有文字仍可使用，转写内容需核对。
 - **表情**：`kind: "emoji"`，带 `emoji_md5`、`emoji_size_bytes`。

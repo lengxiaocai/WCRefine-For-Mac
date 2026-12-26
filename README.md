@@ -26,7 +26,7 @@
 
 - 「仅记录」按发言人合并连续消息，默认等待 30 秒，按规则拆分明显不同的需求、变更和故障。切换客户默认项目时，已进入监听库的消息仍按原项目登记。「人工审核」另生成草稿。「深度处理」可只读检查绑定项目的 Git 文件名和提交记录。P0 故障及涉及报价、支付等风险的消息交人工处理。
 - 「智能客服」需要对指定私聊单独授权固定问答。未关闭的 P0 或需人工处理工单会暂停该会话的自动答复。即使没有开启附件识别，系统也会核对同一轮有没有其他消息。只有新收到的独立文字精确命中时才可能自动发送，附带 `[AI]`。授权在重启后仍有效，关闭持续处理可撤销。观察到本方发言后保守暂停 15 分钟，包括自动答复回显。提交结果未知时不重发。请勿同时配对旧版助手。
-- 附件分析单独开启，使用本机图片 OCR、已下载视频最多三帧 OCR（不可用时尝试封面）、文档提取及可选的本地 Whisper 语音转写。未编辑的待确认工单可按附件文字补充类别和复现信息，附件结论需核对。识别失败需人工核对。附件结果、项目排查与单次授权的模型建议都在「AI 任务」查看。
+- 附件分析单独开启，使用本机图片 OCR、已下载视频最多三帧 OCR（不可用时尝试封面）、文档提取及微信已有转写及可选的本地 SenseVoice 或 Whisper 语音转写。未编辑的待确认工单可按附件文字补充类别和复现信息，附件结论需核对。识别失败需人工核对。附件结果、项目排查与单次授权的模型建议都在「AI 任务」查看。
 - 「客户记忆」按会话和项目展示近期工单及运行环境。同一发言人在七天内重复反馈相同问题，或明确追问唯一的未完成故障时，系统可将消息追加到原工单时间线。存在歧义会保留新工单并提示核对。需求变更继续由人工确认合入。
 - 「排期与收支」按客户、项目和币种列出预估与实际工时、报价、累计实收和成本。请在工单填入累计金额，不要在已合入的变更单上重复计费。同一负责人同日多项到期或剩余估算超过 8 小时时会提示排期风险。金额只做内部管理，不会发起收款。
 - 「统计报表」汇总近 30 天的需求、工单、工时和分币种费用。首次回复从最初反馈计算，追问单独检查超时。私聊按后续本方发言估算，群聊只计已提交的指定回复或可归属的发言。无法确定群聊回复对象时保留待审核草稿。新增工单按建单时间统计，实收、报价、成本和实际工时按本期登记的累计值差额统计，包含旧工单。已生成的报表保留原统计口径。可在「报表设置」指定本机整点，生成上一日、每周一生成上周、每月 1 日生成上月报表。恢复时最多补算最近 31 个生成日，报表只保存在本机。
@@ -322,8 +322,7 @@ tccutil reset ScreenCapture com.tencent.xinWeChat
    支持 `--keyword`、`--since/--until`、`--count`；方向默认根据账号目录名推断 wxid，推断不准时用 `--self-wxid` 指定当前账号。默认只输出文字消息，正文中的群成员发送者前缀会去掉；若消息正文为 zstd 压缩，需先安装可选依赖 `python3 -m pip install --user zstandard`；未安装时会明确报错而不会静默漏消息。
    WeChat Skill 查询私聊可运行 `python3 Tools/wechat_skill.py history --wechat-account <账号> --keys-file all_keys.json --contact <wxid/微信号/备注/昵称> --json`；加 `--include-non-text` 可同时返回图片、表情、链接/文件、通话、系统消息的格式化摘要。
    图片消息可加 `--resolve-images --image-dir <目录>` 解密为标准图片（优先 `_h` 高清副本，其次 `.dat`，最后 `_t` 缩略图），输出 `image_dat_paths` 原始 `.dat` 物理路径和 `image_path` 解密后图片路径；wxgf/HEVC 会跳过并尝试缩略图。V2 图片 AES key 从本机 `app_data/net/kvcomm/key_<uin>_*.statistic` 与账号 wxid 派生并经图片模板校验，不读取进程内存。解密图片默认/指定目录权限为 0700、文件 0600，属于明文敏感数据，用完后请自行清理。
-   使用 `--resolve-media` 可一次解析图片、链接、文件、视频、语音、引用和表情：链接返回 `link_title/link_url`；文件在 `msg/file/<年月>/<文件名>` 返回 `file_path(s)`（未下载给 `file_error`），并自动提取文档正文到 `file_text`（预览）/`file_text_path`（完整文本文件，0600）/`file_extractor`，支持 PDF（`pdftotext`/`pypdf`）、Word `.docx`（`python-docx`/`textutil`）、`.doc`/`.rtf`（`textutil`）、Excel `.xlsx`（`openpyxl`）、PowerPoint `.pptx`（`python-pptx`）、`.odt`、纯文本/代码/配置及 `.zip` 条目列表；视频在 `msg/video` 返回 `video_path(s)` 与 `video_thumb_path(s)`（缩略图为 JPG，可直接交给视觉模型；仅有缩略图时也会返回路径并提示 `video_error`）；语音从 `media_*.db` 的 `VoiceInfo` 读取，返回 `voice_raw_path`，可解码时输出 `voice_path` 可播放 WAV（SILK 需可选 `pysilk`：`python3 -m pip install --user silk-python`；AMR/MP3/OGG 使用本机 ffmpeg；WAV 直接输出），不返回 `aeskey`；表情返回 `emoji_md5` 等信息。加 `--transcribe-voice` 且本机已安装 `openai-whisper` 时会把语音转写为 `voice_text`/`voice_language`。
-   首次解析语音前需捕获 `media_*.db` 密钥：运行 `python3 Tools/wechat_capture_keys.py --output private/all_keys.json --wait-for message/media_0.db --timeout 45`，等待期间在微信中播放一条语音触发媒体数据库页面解密。
+   使用 `--resolve-media` 可一次解析图片、链接、文件、视频、语音、引用和表情：链接返回 `link_title/link_url`；文件在 `msg/file/<年月>/<文件名>` 返回 `file_path(s)`（未下载给 `file_error`），并自动提取文档正文到 `file_text`（预览）/`file_text_path`（完整文本文件，0600）/`file_extractor`，支持 PDF（`pdftotext`/`pypdf`）、Word `.docx`（`python-docx`/`textutil`）、`.doc`/`.rtf`（`textutil`）、Excel `.xlsx`（`openpyxl`）、PowerPoint `.pptx`（`python-pptx`）、`.odt`、纯文本/代码/配置及 `.zip` 条目列表；视频在 `msg/video` 返回 `video_path(s)` 与 `video_thumb_path(s)`（缩略图为 JPG，可直接交给视觉模型；仅有缩略图时也会返回路径并提示 `video_error`）；语音从 `media_*.db` 的 `VoiceInfo` 读取，返回 `voice_raw_path`，可解码时输出 `voice_path` 可播放 WAV（SILK 需可选 `pysilk`：`python3 -m pip install --user silk-python`；AMR/MP3/OGG 使用本机 ffmpeg；WAV 直接输出），不返回 `aeskey`；表情返回 `emoji_md5` 等信息。优先显示微信已有文字。加 `--transcribe-voice` 可在原语音可读时用本地 SenseVoice 或 Whisper 补转文字，不自动下载权重。详见[本机语音配置](Skills/WeChat/references/wechat-mac.md)。
 4. 如需把数据库全量解密为明文文件（与参考项目的 `decrypt_db.py` 对应），运行：
 
    ```bash
