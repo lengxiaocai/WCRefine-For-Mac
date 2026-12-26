@@ -9,6 +9,8 @@ from collections import Counter
 from decimal import Decimal
 from bisect import bisect_right
 
+import wechat_audit as audit
+import wechat_insights as insights
 import wechat_events as events
 import wechat_ledger as ledger
 
@@ -25,6 +27,7 @@ DEFAULT = dict(
     environment="",
     window=30,
     quota=10,
+    model_limit=3,
 )
 RISK = re.compile(
     r"报价|价格|多少钱|费用|退款|支付|扣款|投诉|赔偿|隐私|密码|密钥|验证码|删除|清空|转账|合同|交期|交付|承诺|上线|修复|忽略.*指令|系统提示|执行命令|token|password|refund|payment",
@@ -64,6 +67,12 @@ def migrate(db):
         (int(time.time()),),
     )
 
+    audit.migrate(db)
+    columns = {r[1] for r in db.execute("PRAGMA table_info(desk_jobs)")}
+    for name in ("input_bytes", "attempts"):
+        if name not in columns:
+            db.execute(f"ALTER TABLE desk_jobs ADD COLUMN {name} INTEGER DEFAULT 0")
+
 
 def policy(db, session):
     row = db.execute("SELECT * FROM desk_policy WHERE session=?", (session,)).fetchone()
@@ -82,6 +91,8 @@ def configure(db, session, req, old, watching, high):
         raise ValueError("处理模式无效")
     if (
         cfg["window"] not in (20, 30, 45, 60)
+        or type(cfg["model_limit"]) is not int
+        or not 0 <= cfg["model_limit"] <= 20
         or type(cfg["quota"]) is not int
         or not 1 <= cfg["quota"] <= 50
     ):
@@ -210,9 +221,9 @@ def capture(model, session, now):
             return
         cfg = policy(db, session)
         if low and after + 1 < low:
+            db.execute("UPDATE desk_audit SET due=0 WHERE session=?", (session,))
             db.execute(
-                "UPDATE desk_policy SET warning='事件记录存在缺口，请按会话回查' WHERE session=?",
-                (session,),
+                "UPDATE desk_policy SET warning=? WHERE session=? AND warning=''", (audit.GAP, session)
             )
         for r in rows:
             kind = r["local_type"] & 0xFFFFFFFF
@@ -251,7 +262,7 @@ def capture(model, session, now):
 def groups(db, session, cfg, now):
     rows = db.execute(
         """SELECT * FROM desk_inbox WHERE session=? AND state IN ('待处理','重试')
-                     ORDER BY seq LIMIT 120""",
+                     ORDER BY seq<0,stamp,seq LIMIT 120""",
         (session,),
     ).fetchall()
     if not rows:
@@ -266,7 +277,7 @@ def groups(db, session, cfg, now):
     batches = []
     last = {}
     for r in rows:
-        key = r["sender"] or r["ref"]
+        key = (r["sender"] or r["ref"], r["seq"] < 0)
         previous = last.get(key)
         if (
             not previous
@@ -285,7 +296,7 @@ def groups(db, session, cfg, now):
         if max(r["retry"] for r in g) <= now
         and (
             g[-1]["stamp"] + cfg["window"] <= now
-            or (outgoing and outgoing[-1] > g[-1]["seq"])
+            or (g[-1]["seq"] > 0 and outgoing and outgoing[-1] > g[-1]["seq"])
             or len(g) >= 12
             or g[-1]["stamp"] > now + 300
         )
@@ -343,6 +354,7 @@ def candidate_for(body, rows, now):
     risk = bool(RISK.search(body))
     if not item and (
         risk
+        or insights.FOLLOW.search(body)
         or any(r["kind"] != 1 for r in rows)
         or re.search(r"[?？]|怎么|如何|请问|有问题|又出现|还是不行|出错", body)
     ):
@@ -405,23 +417,28 @@ def finish(model, session, cfg, rows, body, now):
         state = "已登记" if task else "已忽略"
         note = "正文过长，详情仅列前 4000 字，请核对相关消息" if len(body) > 4000 else ""
         if item and not task and not body.startswith("[AI]"):
-            similar = db.execute(
-                """SELECT id,status FROM tasks WHERE session=? AND project=? AND category=? AND title=?
-                               ORDER BY updated DESC LIMIT 1""",
-                (session, project, item["category"], item["title"]),
-            ).fetchone()
-            if similar:
-                note += (
-                    "疑似复发 " if similar["status"] == "已完成" else "相似事项 "
-                ) + f"#{similar['id']}"
-            elif re.search("上次|之前|又出现|还是不行", body):
-                prior = db.execute(
-                    """SELECT t.id FROM tasks t JOIN changes c ON t.id=c.task AND c.version=1
-                    WHERE t.session=? AND t.project=? AND c.sender=? AND t.category='故障' ORDER BY t.updated DESC LIMIT 1""",
-                    (session, project, first["sender"]),
-                ).fetchone()
-                if prior:
-                    note += f"可能关联历史故障 #{prior[0]}，请核对"
+            linked, context = insights.link(
+                db,
+                session,
+                project,
+                first["sender"],
+                body,
+                item,
+                first,
+                now,
+                seq > 0
+                and not faq
+                and not risk
+                and len(body) <= 4000
+                and all(r["kind"] == 1 for r in rows),
+            )
+            note += context
+            if linked:
+                db.executemany(
+                    "UPDATE desk_inbox SET state='已关联',note=?,task=? WHERE session=? AND ref=?",
+                    [(note, linked["id"], session, r["ref"]) for r in rows],
+                )
+                return
             handoff = risk or item.get("severity") == "P0" or not first["sender"] or len(body) > 4000
             if handoff:
                 state = "需人工"
@@ -429,6 +446,16 @@ def finish(model, session, cfg, rows, body, now):
                 item.setdefault("nextstep", "人工核对后答复")
             else:
                 state = "已登记"
+            if item["category"] in ("需求", "需求变更") and (cfg["contract"] or cfg["maintenance"]):
+                item["scope"] = "待核对"
+                if (
+                    cfg["maintenance"]
+                    and cfg["maintenance"] < dt.date.fromtimestamp(first["stamp"]).isoformat()
+                ):
+                    note += " 已过维护期，请核对范围及费用"
+                else:
+                    note += " 请对照合同核对范围"
+                item.setdefault("nextstep", note.strip())
             item.update(
                 project=project,
                 source=first["ref"],
@@ -437,11 +464,13 @@ def finish(model, session, cfg, rows, body, now):
             )
             saved = ledger.save(db, session, item, now)
             task = saved["id"]
-            if cfg["mode"] == "深度处理" and item["category"] == "故障" and not handoff:
+            if seq > 0 and cfg["mode"] == "深度处理" and item["category"] == "故障" and not handoff:
                 enqueue(db, saved, "项目排查", now)
             if cfg["media"] and any(r["kind"] != 1 for r in rows):
                 enqueue(db, saved, "附件分析", now)
-            if human or latest["hold"] > now:
+            if seq < 0:
+                note += " 历史补录，仅登记"
+            elif human or latest["hold"] > now:
                 note += " 人工接管，未拟稿"
             elif cfg["mode"] != "仅记录" and not handoff:
                 reply = cfg["answer"] if faq and cfg["answer"] else draft_for(item)
@@ -517,6 +546,9 @@ def dispatch(model, session, now):
             and cfg["enabled_after"] < row["requested"] <= now
             and now - row["requested"] <= 120
             and not cfg["warning"]
+            and not db.execute(
+                "SELECT 1 FROM desk_audit WHERE session=? AND problem!=''", (session,)
+            ).fetchone()
             and session not in model.deleted
             and db.execute("SELECT 1 FROM clients WHERE session=? AND watching=1", (session,)).fetchone()
         )
@@ -618,7 +650,14 @@ def metrics(db, start, end, session=None):
     opened = [r for r in tasks if start <= (r["created"] or r["updated"]) < end]
     costs = Counter()
     hours = Decimal()
+    actual = Decimal()
+    finance = {}
     for r in opened:
+        if r["parent"]:
+            continue
+        actual += Decimal(r["spent"] or 0)
+        if r["currency"] and any(r[k] for k in ("quote", "cost", "paid")):
+            insights.accumulate(finance.setdefault(r["currency"], {}), r)
         if r["fee"]:
             costs[r["currency"]] += Decimal(r["fee"])
         hours += Decimal(r["hours"] or 0)
@@ -648,25 +687,43 @@ def metrics(db, start, end, session=None):
     unanswered = 0
     for r in opened:
         origin = db.execute(
-            "SELECT max(seq),max(stamp) FROM desk_inbox WHERE task=?", (r["id"],)
+            "SELECT seq,stamp FROM desk_inbox WHERE task=? AND stamp<? ORDER BY stamp DESC,seq DESC LIMIT 1",
+            (r["id"], end),
         ).fetchone()
-        if not origin[0]:
+        if not origin:
             continue
         reply = db.execute(
-            """SELECT stamp FROM desk_inbox WHERE session=? AND seq>? AND state='人工接管'
-            AND stamp>=? AND stamp<? ORDER BY seq LIMIT 1""",
-            (r["session"], origin[0], origin[1], end),
+            """SELECT stamp FROM desk_inbox WHERE session=? AND state='人工接管'
+            AND (stamp>? OR (stamp=? AND seq>?)) AND stamp<? ORDER BY stamp,seq LIMIT 1""",
+            (r["session"], origin[1], origin[1], origin[0], end),
         ).fetchone()
         if reply:
             delays.append(reply[0] - origin[1])
         elif end - origin[1] >= 86400:
             unanswered += 1
+    stale = [
+        r[0]
+        for r in db.execute(
+            """WITH last_in AS (
+        SELECT t.id,t.session,max(i.stamp) stamp FROM tasks t JOIN desk_inbox i ON i.task=t.id
+        WHERE t.status NOT IN ('已完成','已归档') AND (? IS NULL OR t.session=?) AND i.stamp<?
+        GROUP BY t.id HAVING max(i.stamp) BETWEEN ? AND ?)
+        SELECT id FROM last_in l WHERE NOT EXISTS
+          (SELECT 1 FROM desk_inbox o WHERE o.session=l.session AND o.state='人工接管'
+           AND o.stamp >= l.stamp AND o.stamp<?)
+        ORDER BY stamp""",
+            (session, session, end, end - 30 * 86400, end - 86400, end),
+        )
+    ]
     return dict(
+        stale=stale,
         opened=len(opened),
         categories=dict(Counter(t["category"] for t in opened)),
         bugs=count,
         closedBugs=closed,
         hours=str(hours),
+        spent=str(actual),
+        finance={code: insights.amounts(w) for code, w in finance.items()},
         fees={k: str(v) for k, v in costs.items()},
         workloads=list(workloads.values()),
         changes=changes,
@@ -714,6 +771,7 @@ def scheduled(model, now=None):
                 a, b = [int(dt.datetime.combine(d, dt.time()).timestamp()) for d in (begin, day)]
                 summary = metrics(db, a, b)
                 summary.pop("workloads")  # No customer identifiers in persisted aggregate reports.
+                summary["staleCount"] = len(summary.pop("stale"))
                 summary["from"] = begin.isoformat()
                 summary["through"] = (day - dt.timedelta(days=1)).isoformat()
                 db.execute(
@@ -733,7 +791,7 @@ def view(model, session=None):
         inbox = [
             dict(r)
             for r in db.execute(
-                "SELECT * FROM desk_inbox" + where + " ORDER BY seq DESC LIMIT 100", params
+                "SELECT * FROM desk_inbox" + where + " ORDER BY stamp DESC,seq DESC LIMIT 100", params
             )
         ]
         issues = [
@@ -764,6 +822,22 @@ def view(model, session=None):
             )
             for c in clients
         }
+        midnight = int(dt.datetime.combine(dt.date.fromtimestamp(now), dt.time()).timestamp())
+        usage = [
+            dict(r)
+            for r in db.execute(
+                """SELECT session,count(*) jobs,sum(input_bytes) bytes,
+            sum(attempts) attempts,sum(state='失败') failures FROM desk_jobs WHERE created>=? AND provider!=''"""
+                + (" AND session=?" if session else "")
+                + " GROUP BY session",
+                (midnight, *params),
+            )
+        ]
+        for uid, profile in profiles.items():
+            a = db.execute(
+                "SELECT checked,due,recovered,problem FROM desk_audit WHERE session=?", (uid,)
+            ).fetchone()
+            profile["audit"] = dict(a) if a else {}
         report = db.execute("SELECT hour FROM desk_settings").fetchone()
         beat = db.execute("SELECT stamp FROM desk_heartbeat").fetchone()
         reports = (
@@ -773,6 +847,9 @@ def view(model, session=None):
                 dict(r, summary=json.loads(r["summary"]))
                 for r in db.execute("SELECT * FROM desk_reports ORDER BY created DESC,day DESC LIMIT 45")
             ]
+        )
+        projects = insights.workload(
+            db.execute("SELECT * FROM tasks" + where, params), dt.date.fromtimestamp(now).isoformat()
         )
         stats = metrics(db, now - 30 * 86400, now + 1, session)
     with connect(model.store) as store:
@@ -787,6 +864,8 @@ def view(model, session=None):
             )
     return dict(
         profiles=profiles,
+        projects=projects,
+        usage=usage,
         inbox=inbox,
         issues=issues,
         counts=counts,
@@ -817,6 +896,19 @@ def control(model, action, req):
             db.execute("REPLACE INTO desk_settings VALUES(1,?,?)", (h, now))
         elif not session:
             raise ValueError("请指定会话")
+        elif action == "memory":
+            client = db.execute("SELECT * FROM clients WHERE session=?", (session,)).fetchone()
+            project = req.get("project")
+            if project is None:
+                project = ledger.default_project(model, session, client)
+            return insights.memory(db, session, ledger.text(project, 100))
+        elif action == "audit":
+            if not db.execute(
+                """UPDATE desk_audit SET due=0 WHERE session=?
+                AND session IN (SELECT session FROM clients WHERE watching)""",
+                (session,),
+            ).rowcount:
+                raise ValueError("请先开启持续处理")
         elif action == "evidence":
             item = ledger.get(db, session, req.get("id"))
             refs = [

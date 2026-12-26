@@ -27,7 +27,7 @@ preference `WCRConsoleDisabled` to true and restart WeChat to disable the listen
 Client profiles, project tasks and revision snapshots are stored in plaintext
 in the account-bound WCRSupport/console.sqlite file (mode 0600). Entries can
 include message text, references, sender identifiers and timestamps. Historical
-extraction runs on request. Automatic extraction is off by default and processes
+extraction outside the enabled monitoring window runs on request. Automatic extraction is off by default and processes
 new incoming text for individually enabled conversations. Local rules create
 pending items for review. Merging a change requires explicit confirmation.
 When the console confirms a requested chat deletion, automatic extraction
@@ -44,11 +44,16 @@ Continuous processing is opt-in per conversation and runs while the local
 listener is active, including when the browser is closed. The queue stores
 message references, speaker identifiers, timestamps and processing status.
 The account-bound console database also retains customer profiles, contract
-notes, estimates, task history, drafts, approved FAQ text, submission status,
+notes, estimates, actual hours, quotes, receipts, costs, task history, drafts, approved FAQ text, submission status,
 analysis results and optional local aggregate reports in plaintext. Stopping
 processing does not erase records. Reports omit customer IDs. With separate
-permission the desk reads local images, video covers, documents and voice
-messages for local extraction. Speech recognition requires existing weights.
+permission the desk reads local images, up to three frames of downloaded
+videos or their covers, documents and voice messages for local extraction.
+Recognized text can supplement unedited pending tickets. Speech recognition
+requires existing weights. The desk tracks per-chat local message IDs and
+rechecks new records after a gap and daily. Recovered messages cannot trigger
+a reply. The listener can request generic macOS alerts about connection
+issues and pending review without client names or message bodies.
 
 Only a separately authorized exact private FAQ match can trigger a desk reply
 through WeChat. This authorization survives restarts until disabled. Deep mode
@@ -58,7 +63,7 @@ selected Codex or Claude provider chain. Approved repair also includes source
 excerpts from up to three matching files. Obtain permission for each provider
 and project before use. Provider tools can retain input under their own terms.
 Repair leaves a branch and worktree under WCRSupport/review for inspection.
-Tests run with network and filesystem restrictions via macOS sandbox-exec.
+The approved test runs before and after patching with network and filesystem restrictions via macOS sandbox-exec.
 This is limited isolation. Use only trusted project test commands and review
 all proposed changes. No automatic merge, push or deployment is performed.
 

@@ -309,6 +309,7 @@ class DeskTests(unittest.TestCase):
         with mock.patch.object(skill, "orchestrate", return_value=(proposal, "codex", [])):
             result = self.cli(*cmd, "--approve-patch", "--test", sys.executable, "-B", "export.py")
         self.assertEqual(result["state"], "待审核", result)
+        self.assertIn("基线退出码 1 · 修改后测试退出码 0", result["result"])
         self.assertEqual((root / "export.py").read_text(), "assert False\n")
         self.assertEqual(
             (self.env.root / "review" / str(result["id"]) / "export.py").read_text(), "assert True\n"
@@ -333,9 +334,19 @@ class DeskTests(unittest.TestCase):
             page.locator(".desk-card").filter(has_text="P1").wait_for()
             page.get_by_text("更新进展", exact=True).click()
             page.fill("#editor [name=steps]", "点击导出")
+            page.get_by_text("合同范围、工时与费用", exact=True).click()
+            page.fill("#editor [name=quote]", "900")
+            page.fill("#editor [name=paid]", "123.45")
+            page.fill("#editor [name=currency]", "CNY")
             page.locator("#editor [type=submit]").click()
             page.locator("#modal").wait_for(state="hidden")
+            page.get_by_text("排期与收支", exact=True).click()
+            page.locator(".desk-cash").filter(has_text="776.55").wait_for()
+            page.get_by_text("客户记忆", exact=True).click()
+            page.locator("#mediaView").filter(has_text="导出闪退").wait_for()
+            page.locator("#mediaView [data-do=closeMedia]").click()
             page.get_by_text("运行监控", exact=True).click()
+            page.get_by_text("核对漏单", exact=True).click()
             page.get_by_text("接管一小时", exact=True).click()
             page.get_by_text("结束接管", exact=True).wait_for()
             page.get_by_text("报表设置", exact=True).click()

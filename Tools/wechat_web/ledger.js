@@ -4,7 +4,7 @@ const kinds = ["跟进", "需求", "需求变更", "故障", "交付", "回访",
 const labels = {title:"标题",category:"类别",status:"状态",due:"截止日期",detail:"跟进记录",
   project:"项目",assignee:"负责人",priority:"优先级",milestone:"里程碑",acceptance:"验收标准",
   followup:"下次跟进",nextstep:"下一步",blocker:"阻塞原因",severity:"故障等级",scope:"范围",
-  hours:"预估工时",fee:"预估费用",currency:"币种",environment:"环境",steps:"复现步骤",expected:"预期结果",actual:"实际结果"};
+  hours:"预估工时",fee:"预估费用",spent:"实际工时",paid:"累计实收",quote:"报价",cost:"实际成本",currency:"币种",environment:"环境",steps:"复现步骤",expected:"预期结果",actual:"实际结果"};
 const ledgerFilters = {project:"", session:"", category:"", late:false};
 const client = id => Object.hasOwn(data.clients, id) ? data.clients[id] : {};
 const customer = id => find(id) ? title(find(id)) : id;
@@ -85,7 +85,7 @@ function task(t = {}, message, change) {
     (!message && !change ? '<label>实际提出或变更时间（可选）<input type="datetime-local" name="when"></label>' : ""),
     change?"确认合入":"保存事项",
     v=>{
-      if (v.fee && !/^[A-Z]{3}$/.test(v.currency)) throw Error("请输入三位大写币种代码，如 CNY");
+      if ((v.fee||v.quote||v.paid||v.cost) && !/^[A-Z]{3}$/.test(v.currency)) throw Error("请输入三位大写币种代码，如 CNY");
       if(change && !Object.keys(labels).some(k=>v[k]?.trim()!==t[k]))
         throw Error("请先填写变更后的需求内容、交期或状态");
       if (v.when && !Number.isFinite(Date.parse(v.when))) throw Error("请核对变更时间");

@@ -1,5 +1,5 @@
 "use strict";
-const deskTabs=["工作台","需求中心","Bug 中心","项目看板","AI 任务","统计报表","运行监控"];
+const deskTabs=["工作台","需求中心","Bug 中心","项目看板","排期与收支","AI 任务","统计报表","运行监控"];
 let deskTab="工作台", deskRevision=0, deskData=null;
 const deskButton=(label,op,value="",session="")=>btn("deskAction",esc(label),"",
   'data-op="'+op+'" data-value="'+esc(value)+'" data-session="'+esc(session)+'"');
@@ -16,7 +16,8 @@ function profileFields(c,id) {
     '<div class="row"><label>处理模式<select name="mode">'+options(modes,c.mode||"仅记录")+'</select></label>'+
     '<label>合并窗口（秒）<select name="window">'+options(["20","30","45","60"],String(c.window||30))+'</select></label></div>'+
     deskNote("仅记录会创建待确认事项。人工审核会另拟草稿。深度处理还会只读检查已绑定项目的 Git 记录。后三种模式请勿同时配对旧版自动回复。")+
-    check("media","本机分析图片、视频封面、语音及文件，保存提取结果",c.media)+
+    check("media","本机分析图片、视频抽帧、语音及文件，保存提取结果",c.media)+
+    '<label>每日模型任务上限（0 为禁用，调用仍需单独授权）<input type="number" min="0" max="20" required name="model_limit" value="'+(c.model_limit??3)+'"></label>'+
     '<div class="faq-fields">'+field("精确匹配的问题","question",c.question,200)+field("核准的固定答复","answer",c.answer,800,3)+
     '<label>每天最多提交<input type="number" min="1" max="50" name="quota" value="'+(c.quota||10)+'"></label>'+
     check("authorizeFaq","授权该私聊自动发送上述固定答复，服务重启后继续有效",false)+
@@ -26,20 +27,22 @@ function saveProfile(c,id,v) {
   if(v.watching && v.mode==="智能客服" && (!v.authorizeFaq || !v.question.trim() || !v.answer.trim()))
     throw Error("自动发送需要完整的固定问答和单独授权");
   return api("client",{...v,session:id,policyVersion:c.revision||0,window:+v.window,quota:+v.quota,
-    media:!!v.media,watching:!!v.watching,authorizeFaq:!!v.authorizeFaq});
+    model_limit:+v.model_limit,media:!!v.media,watching:!!v.watching,authorizeFaq:!!v.authorizeFaq});
 }
 function extraTicketFields(t) {
   return '<details class="follow-plan"><summary>合同范围、工时与费用</summary>'+
     '<label>范围判断<select name="scope">'+options(["","合同内","原功能故障","需求调整","新增待报价","验收后修改","客户返工","待核对"],t.scope)+'</select></label>'+
     '<div class="row">'+field("预估工时","hours",t.hours,10)+field("预估费用","fee",t.fee,14)+field("币种","currency",t.currency,3)+'</div>'+
-    '<small>仅供内部估算，未向客户报价。</small></details>'+
+    '<div class="row">'+field("实际工时","spent",t.spent,10)+field("实际成本","cost",t.cost,14)+'</div>'+
+    '<div class="row">'+field("已报价金额","quote",t.quote,14)+field("累计实收","paid",t.paid,14)+'</div>'+
+    '<small>各金额使用同一币种，只做内部登记，不会向客户发消息或收款。</small></details>'+
     '<details class="follow-plan"'+(t.category==="故障"?" open":"")+'><summary>Bug 等级与复现信息</summary>'+
     '<label>等级<select name="severity">'+options(["","P0","P1","P2","P3"],t.severity)+'</select></label>'+
     field("设备与版本","environment",t.environment,300)+field("复现步骤","steps",t.steps,1000,2)+
     field("预期结果","expected",t.expected,500,2)+field("实际结果","actual",t.actual,500,2)+'</details>';
 }
 function estimateLabel(t) {
-  const items=[t.severity,t.scope,t.hours?t.hours+" 小时":"",t.fee?"预估 "+t.currency+" "+t.fee:""].filter(Boolean);
+  const items=[t.severity,t.scope,t.spent?"实际 "+t.spent+" 小时":"",t.hours?t.hours+" 小时":"",t.fee?"预估 "+t.currency+" "+t.fee:""].filter(Boolean);
   return items.length?'<small class="desk-meta">'+esc(items.join(" · "))+'</small>':"";
 }
 async function deskEvidence(t) {
@@ -84,34 +87,73 @@ function deskTicket(t) {
   const name=customer(t.session)+" · "+(t.project||"未分配项目");
   return deskCard("#"+t.id+" "+t.title,'<small>'+esc(name)+" · "+esc(t.status)+" · "+esc(t.assignee||"未指派")+
     (t.due?" · "+esc(t.due):"")+'</small>'+estimateLabel(t)+
+    (deskData.stats.stale.includes(t.id)?'<p class="danger">已超过 24 小时未见后续回复</p>':"")+
     (t.blocker?'<p class="danger">阻塞 · '+esc(t.blocker)+'</p>':"")+
     (t.nextstep?'<p>'+esc(t.nextstep)+'</p>':""),
     (find(t.session)&&!t.parent?deskButton("更新进展","ticket",t.id):"")+deskButton("时间线","trail",t.id)+
-    (t.source?deskButton("相关消息","proof",t.id):""),
+    (t.source?deskButton("相关消息","proof",t.id):"")+deskButton("客户记忆","memory",t.project,t.session),
     t.severity==="P0" || overdue(t)?"attention":"");
+}
+async function openMemory(session,project) {
+  const m=await api("memory",{session,project});
+  const c=deskData.profiles[session]||{};
+  const body=panel(customer(session)+" · "+(project||"未分配项目")+" · 客户记忆");
+  const lines=["共 "+m.total+" 项 · "+m.open+" 项未完成"];
+  if ((c.project||"")===project) {
+    for(const [key,label] of [["preference","偏好"],["notes","背景"],["contract","合同"],["release","版本"],["environment","环境"],["maintenance","维护截止"]])
+      if(c[key])lines.push(label+" · "+c[key]);
+  }
+  if(m.environments.length)lines.push("工单中出现的环境 · "+m.environments.join(" / "));
+  body.innerHTML=lines.map(line=>"<p>"+esc(line)+"</p>").join("")+"<small>最近 30 项记录，待确认内容需要核对</small>";
+  for(const r of m.history) {
+    const row=document.createElement("article"),go=document.createElement("button");
+    row.textContent="#"+r.id+" "+r.title+" · "+r.status+" · "+deskTime(r.updated)+" · "+r.evidence+" 条消息 ";
+    go.textContent="时间线";
+    go.onclick=()=>{mediaView.close();timeline({...r,session});};
+    row.append(go);
+    body.append(row);
+  }
+}
+function projectSummary(p) {
+  const risk=[["critical","紧急故障"],["late","逾期"],["blocked","阻塞"],["overrun","超工时"],["unpriced","待报价"]]
+    .filter(([key])=>p[key]).map(([key,label])=>label+" "+p[key]).join(" · ");
+  const money=Object.entries(p.money).map(([code,w])=>'<section class="desk-cash"><b>'+esc(code)+'</b>'+
+    [["estimate","预估"],["quote","报价"],["paid","已收"],["balance","报价减已收"],["cost","成本"],["net","实收减成本"]]
+    .map(([key,label])=>"<span><small>"+label+"</small><br>"+esc(w[key])+"</span>").join("")+"</section>").join("");
+  const deadlines=p.deadlines.slice(0,10).map(r=>'<div class="desk-due"><time class="'+(r.date<today()?"danger":"")+'">'+esc(r.date)+
+    "</time><span>"+esc(r.owner||"未指派")+" · "+esc(r.title)+"</span>"+deskButton("#"+r.id,"trail",r.id)+"</div>").join("");
+  const warnings=p.conflicts.slice(0,6).map(c=>'<p class="danger">'+esc(c.date+" · "+c.owner+" 同日到期 "+c.count+" 项 · 剩余估算 "+c.hours+" 小时")+"</p>").join("");
+  return deskCard(customer(p.session)+" · "+(p.project||"未分配项目"),
+    "<p>未完成 "+p.open+" 项 · 待确认 "+p.pending+" 项 · 实际 "+esc(p.spent)+" / 预估 "+esc(p.hours)+" 小时</p>"+
+    (risk?'<p class="danger">'+risk+'</p>':"")+money+warnings+deadlines,
+    deskButton("客户记忆","memory",p.project,p.session)+(find(p.session)?deskButton("客户档案","profile","",p.session):""),risk?"attention":"");
 }
 function statsView(s) {
   const fees=Object.entries(s.fees).map(([k,v])=>k+" "+v).join(" / ")||"暂无";
   return '<p>'+esc(Object.entries(s.categories).map(([k,n])=>k+" "+n).join(" · ")||"没有新增记录")+
     '</p><p>故障完成 '+s.closedBugs+" / "+s.bugs+' · 平均首次更新 '+(s.firstUpdateMinutes==null?"暂无":s.firstUpdateMinutes+" 分钟")+
     '</p><p>预估工时 '+esc(s.hours)+' · 预估费用 '+esc(fees)+'</p>'+
+    '<p>实际工时 '+esc(s.spent??"暂无")+'</p>'+
+    Object.entries(s.finance||{}).map(([code,w])=>"<p>"+esc(code+" · 报价 "+w.quote+" · 已收 "+w.paid+" · 成本 "+w.cost)+"</p>").join("")+
+    (s.staleCount==null?"":"<p>期末超 24 小时未见回复的未完成工单 "+s.staleCount+" 项</p>")+
     '<p>估算首次回复 '+(s.firstReplyMinutes==null?"暂无":s.firstReplyMinutes+" 分钟")+" · 超 24 小时未见回复 "+(s.unanswered||0)+
     '</p><small>按工单最后一条来源后的首次发言估算，群聊可能不相关。</small>';
 }
 function paintDesk() {
   if(!deskData || page!=="desk")return;
   const s=deskData, profiles=Object.values(s.profiles);
+  const stale=new Set(s.stats.stale);
   const active=data.tasks.filter(todo);
-  const alerts=active.filter(t=>t.blocker||t.severity==="P0"||overdue(t)||t.status==="待确认"||
+  const alerts=active.filter(t=>stale.has(t.id)||t.blocker||t.severity==="P0"||overdue(t)||t.status==="待确认"||
      t.priority==="紧急"||t.followup&&t.followup<=today());
-  const urgent=t=>t.severity==="P0"?0:overdue(t)?1:t.blocker?2:t.priority==="紧急"?3:4;
+  const urgent=t=>t.severity==="P0"?0:stale.has(t.id)?1:overdue(t)?2:t.blocker?3:t.priority==="紧急"?4:5;
   const stats=[["处理中的客户",profiles.filter(c=>c.watching).length],["待确认",active.filter(t=>t.status==="待确认").length],
     ["未解决 Bug",active.filter(t=>t.category==="故障").length],["重试 / 待复核",(s.counts["重试"]||0)+(s.counts["待复核"]||0)]];
   const warnings=[];
   if(!data.state.pid||s.monitor.error||!s.heartbeat||s.now-s.heartbeat>90)warnings.push("监听或客服处理异常，请检查运行监控");
   if(!data.state.nativeActions.includes("send"))warnings.push("微信发送接口未连接");
   if(s.replies.some(r=>r.state==="提交结果未知"||r.state==="转人工"))warnings.push("存在需核对的自动答复，请查看运行监控");
-  if(profiles.some(c=>c.warning))warnings.push("有客户的消息记录需要复核");
+  if(profiles.some(c=>c.watching&&(c.warning||c.audit?.problem)))warnings.push("有客户的消息记录需要复核");
   if(data.state.warning)warnings.push(data.state.warning);
   for(const b of document.querySelectorAll(".desk-tabs button")) b.classList.toggle("active",b.dataset.value===deskTab);
   const rows=[["metrics",'<div class="desk-metrics">'+stats.map(([k,n])=>'<section><small>'+k+'</small><b>'+n+'</b></section>').join("")+'</div>']];
@@ -122,7 +164,8 @@ function paintDesk() {
     if(!profiles.some(c=>c.watching)) add("start",deskCard("选择需要持续处理的客户",'<p>从客户档案选择会话，开启持续处理。默认只在本机记录，新事项等待确认。</p>',btn("directory","选择客户","users")));
     for(const c of profiles) if(c.maintenance && c.maintenance<=stamp(s.now+30*86400).slice(0,10))
       add("m"+c.session,deskCard(customer(c.session)+" · 维护到期 "+c.maintenance,"",deskButton("查看档案","profile","",c.session)));
-    for(const t of alerts.sort((a,b)=>urgent(a)-urgent(b))) add(t.id,deskTicket(t));
+    if(stale.size)add("stale",deskNote("近 30 天内超过 24 小时未观察到后续发言的未完成工单 "+stale.size+" 项，请核对是否需要回复。"));
+    for(const t of alerts.sort((a,b)=>urgent(a)-urgent(b)||a.updated-b.updated)) add(t.id,deskTicket(t));
   } else if(deskTab==="需求中心"||deskTab==="Bug 中心") {
     const items=data.tasks.filter(t=>deskTab==="需求中心"?["需求","需求变更"].includes(t.category):t.category==="故障");
     for(const t of items.sort((a,b)=>Number(todo(b))-Number(todo(a))||urgent(a)-urgent(b))) add(t.id,deskTicket(t));
@@ -131,13 +174,19 @@ function paintDesk() {
       const items=data.tasks.filter(t=>t.status===state);
       add(state,'<section class="desk-column"><h3>'+state+' · '+items.length+'</h3>'+items.map(deskTicket).join("")+'</section>');
     }
+  } else if(deskTab==="排期与收支") {
+    add("hint",deskNote("按客户、项目和币种汇总累计金额。排期列出最近 10 个截止日，提示同一负责人同日多项到期或剩余估算超过 8 小时的情况。"));
+    s.projects.forEach((p,i)=>add("p"+i,projectSummary(p)));
+    if(!s.projects.length)add("none",deskNote("在工单里填写交期、负责人、实际工时和金额后，可在此查看汇总。"));
   } else if(deskTab==="运行监控") {
     add("health",deskCard("本机监听 · "+(data.state.pid?"运行中":"已停止"),'<p>后台检查 '+deskTime(s.heartbeat)+" · 最近扫描 "+deskTime(s.monitor.checked)+'</p><small>'+
       esc(Object.entries(s.counts).map(([k,n])=>k+" "+n).join(" · ")||"暂无消息记录")+'</small>'));
     for(const c of profiles) add("c"+c.session,deskCard(customer(c.session)+" · "+(c.watching?c.mode:"未启用"),
       '<p>待入队 '+c.backlog+" · 上次入队 "+deskTime(c.checked)+(c.hold>s.now?" · 人工接管至 "+deskTime(c.hold):"")+
-      '</p><p class="danger">'+esc(c.warning)+'</p>',deskButton("档案","profile","",c.session)+
+      (c.watching?"</p><p>历史核对 "+(c.audit?.due===0?"排队中":deskTime(c.audit?.checked))+" · 累计补录 "+(c.audit?.recovered||0)+" 条":"")+
+      '</p><p class="danger">'+esc([c.warning,c.audit?.problem].filter(Boolean).join(" · "))+'</p>',deskButton("档案","profile","",c.session)+
       (c.watching?deskButton(c.hold>s.now?"结束接管":"接管一小时","hold",c.hold>s.now?0:60,c.session):"")+
+      (c.watching?deskButton("核对漏单","audit","",c.session):"")+deskButton("客户记忆","memory",c.project,c.session)+
       (c.warning?deskButton("已核对","ack","",c.session):"")));
     for(const r of s.replies) add("o"+r.seq,deskCard("固定答复 · "+r.state,'<small>'+esc(customer(r.session))+' · #'+r.task+" · "+deskTime(r.created)+" · 提交不代表送达</small>"));
     const seen=new Set();
@@ -148,6 +197,8 @@ function paintDesk() {
         (r.state==="待复核"?deskButton("重新读取","retrycase",r.seq,r.session):"")+(r.task?deskButton("工单 #"+r.task,"trail",r.task):"")));
     }
   } else if(deskTab==="AI 任务") {
+    add("usage",deskNote("今日已登记 "+s.usage.reduce((n,u)=>n+u.jobs,0)+" 个模型任务。默认每日 3 个，按授权任务计数。输入字节数不代表实际扣费。"));
+    for(const u of s.usage)add("usage"+u.session,deskCard(customer(u.session),"<p>今日 "+u.jobs+" / "+(s.profiles[u.session]?.model_limit??3)+" 个 · 失败 "+u.failures+" 个 · 单次提示词累计 "+u.bytes+" 字节</p>"));
     for(const r of s.jobs) add(r.id,deskCard("#"+r.task+" · "+r.kind+" · "+r.state,'<small>'+esc(customer(r.session))+
       " · V"+r.version+" · "+deskTime(r.updated)+" · "+esc(r.provider||"本机")+'</small><p>'+esc(r.result)+'</p>',
       deskButton("时间线","trail",r.task)+(!r.provider&&["失败","需复核"].includes(r.state)?deskButton("重试","retryjob",r.id,r.session):"")));
@@ -168,6 +219,7 @@ async function deskAction(b) {
   if(!deskData) return toast("正在读取客服数据，请稍后重试");
   const item=data.tasks.find(t=>t.id===+value);
   if(op==="tab"){deskTab=value; $("#deskBody").scrollTop=0; return paintDesk();}
+  if(op==="memory")return openMemory(session,value);
   if(op==="ticket")return task(item);
   if(op==="trail")return timeline(item);
   if(op==="proof")return deskEvidence(item);
@@ -180,6 +232,7 @@ async function deskAction(b) {
     return;
   }
   await api(op==="hold"?"takeover":op,{session,id:+value,seq:+value,minutes:+value});
+  if(op==="audit")toast("已安排核对，只补录，不发送");
   await reload();
   await refreshDesk();
 }

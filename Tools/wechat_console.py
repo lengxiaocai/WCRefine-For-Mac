@@ -20,6 +20,7 @@ import wechat_native
 import wechat_ledger as ledger
 import wechat_desk as desk
 import wechat_jobs
+import wechat_audit
 import wechat_cards as cards
 import wechat_history as history
 import wechat_image as images
@@ -644,7 +645,7 @@ class Console:
         return errors
 
     def handle(self, action, request):
-        if action in ("desk","takeover","schedule","retrycase","retryjob","ack","evidence"):
+        if action in ("desk","takeover","schedule","retrycase","retryjob","ack","evidence","audit","memory"):
             return desk.control(self,action,request)
         if action == "journal":
             with connect(self.data) as db:
@@ -760,9 +761,15 @@ class Console:
             elif action == "applychange":
                 return {"ok":True,"task":ledger.apply_change(db,session,request)}
             elif action == "client":
+                db.execute("BEGIN IMMEDIATE")
+                active = db.execute("SELECT 1 FROM clients WHERE session=? AND watching", (session,)).fetchone()
                 with connect(self.store) as store:
-                    high=store.execute("SELECT coalesce(max(id),0) FROM events").fetchone()[0]
-                ledger.profile(db,session,request,high)
+                    store.execute("BEGIN")
+                    high = store.execute("SELECT coalesce(max(id),0) FROM events").fetchone()[0]
+                    marks = wechat_audit.positions(store, session)
+                ledger.profile(db, session, request, high)
+                if request.get("watching") and not active:
+                    wechat_audit.start(db, session, marks)
             elif action == "draft":
                 if not db.execute("UPDATE drafts SET answer=?,status=? WHERE id=? AND session=?",
                                   (clean(request,"answer",1000,True),enum(request.get("status"),DRAFT_STATES),
@@ -925,6 +932,13 @@ def start_installed(args):
             except Exception:
                 server.console.warning = "拟稿或需求提取失败，将自动重试"
                 time.sleep(10)
+    def audits():
+        while True:
+            try:
+                wechat_audit.run_due(server.console)
+            except Exception:
+                server.console.warning = "历史核对异常，将自动重试"
+            time.sleep(10)
     def jobs():
         recover = True
         while True:
@@ -938,5 +952,6 @@ def start_installed(args):
             except Exception:
                 server.console.warning="后台任务异常，请核对客服中心"
             time.sleep(10)
+    threading.Thread(target=audits,daemon=True).start()
     threading.Thread(target=jobs,daemon=True).start()
     threading.Thread(target=rules,daemon=True).start()

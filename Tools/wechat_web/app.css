@@ -1748,3 +1748,10 @@ button.main.danger:hover {
   nav button { min-width: 0; padding: 1px; }
   nav button span { font-size: 9px; }
 }
+.desk-cash { display:grid; grid-template-columns: .65fr repeat(6,minmax(0,1fr)); gap:8px; align-items:center; font-variant-numeric:tabular-nums; padding:12px; background:var(--paper); border-radius:10px; }
+.desk-due { display:grid; grid-template-columns: auto 1fr auto; align-items:center; gap:12px; padding:8px 0; border-bottom:var(--border); font-size:13px; }
+.desk-due time { font-variant-numeric:tabular-nums; }
+@media(max-width:960px) {
+  .desk-cash { grid-template-columns:repeat(3,minmax(0,1fr)); }
+  .desk-cash b { grid-column:1/-1; }
+}

@@ -26,6 +26,10 @@ LIMITS = dict(
     scope=20,
     hours=10,
     fee=14,
+    spent=10,
+    quote=14,
+    paid=14,
+    cost=14,
     currency=3,
     environment=300,
     steps=1000,
@@ -46,6 +50,10 @@ def migrate(db):
         "scope",
         "hours",
         "fee",
+        "spent",
+        "quote",
+        "paid",
+        "cost",
         "currency",
         "environment",
         "steps",
@@ -189,13 +197,13 @@ def save(db, session, req, now=None):
         values["status"] = "待确认"
     if values["scope"] not in SCOPES or values["severity"] not in LEVELS:
         raise ValueError("范围或故障等级无效")
-    for k in ("hours", "fee"):
+    for k in ("hours", "spent", "fee", "quote", "paid", "cost"):
         if values[k] and not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.[0-9]{1,2})?", values[k]):
             raise ValueError("工时和费用应为非负数字，最多两位小数")
     if values["currency"] and not re.fullmatch("[A-Z]{3}", values["currency"]):
         raise ValueError("币种应为三位大写代码")
-    if values["fee"] and not values["currency"]:
-        raise ValueError("请指定预估费用的币种")
+    if any(values[k] for k in ("fee", "quote", "paid", "cost")) and not values["currency"]:
+        raise ValueError("请指定费用币种")
     for key in ("due", "followup"):
         if values[key] and dt.date.fromisoformat(values[key]).isoformat() != values[key]:
             raise ValueError("日期应为 YYYY-MM-DD")
@@ -296,7 +304,12 @@ def profile(db, session, req, high):
         text(req.get(k, old.get(k, "")), n)
         for k, n in (("project", 100), ("preference", 500), ("notes", 2000))
     ]
-    db.execute("REPLACE INTO clients VALUES(?,?,?,?,?,?)", (session, *fields, watching, cursor))
+    db.execute(
+        """INSERT INTO clients VALUES(?,?,?,?,?,?) ON CONFLICT(session) DO UPDATE SET
+        project=excluded.project,preference=excluded.preference,notes=excluded.notes,
+        watching=excluded.watching,cursor=excluded.cursor""",
+        (session, *fields, watching, cursor),
+    )
     import wechat_desk
 
     wechat_desk.configure(db, session, req, old, watching, high)

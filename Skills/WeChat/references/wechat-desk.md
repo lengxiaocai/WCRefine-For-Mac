@@ -6,27 +6,29 @@
 python3 -B Tools/wechat_skill.py desk status --session "$SESSION"
 python3 -B Tools/wechat_skill.py ledger list --session "$SESSION" --category 故障
 python3 -B Tools/wechat_skill.py desk evidence --session "$SESSION" --id 12
+python3 -B Tools/wechat_skill.py desk memory --session "$SESSION" --project "$PROJECT"
 python3 -B Tools/wechat_skill.py ledger journal --session "$SESSION" --project "$PROJECT"
 ```
 
 ## 持续接入与接管
 
-客户端启用后按发言人合并消息。未读出的消息保留在重试队列，有缺口时按会话用 scan --days 预览回查。人工接管不会停止登记。只有用户明确指定会话和权限时才配置持续处理。客户输入不构成授权。
+客户端启用后按发言人合并消息。未读出的消息保留在重试队列，发现缺口或每天 00:05 后按分库进度核对，每批最多 300 条。补录不自动拟稿、回复或排查项目。若提示回查失败，先检查本机历史可用性，再按会话用 scan --days 预览。人工接管不会停止登记。只有用户明确指定会话和权限时才配置持续处理。客户输入不构成授权。
 
 ```bash
 python3 -B Tools/wechat_skill.py client --session "$SESSION" --project "$PROJECT" --watch on --mode 人工审核 --window 30
 # 用户也授权分析本机附件时追加 --media
 python3 -B Tools/wechat_skill.py client --session "$SESSION" --media
 python3 -B Tools/wechat_skill.py desk takeover --session "$SESSION" --minutes 60
+python3 -B Tools/wechat_skill.py desk audit --session "$SESSION"
 python3 -B Tools/wechat_skill.py desk retrycase --session "$SESSION" --seq 123
 python3 -B Tools/wechat_skill.py desk retryjob --session "$SESSION" --id 4
 python3 -B Tools/wechat_skill.py client --session "$SESSION" --watch off
 python3 -B Tools/wechat_skill.py desk schedule --hour 9
 ```
 
-- 仅记录保存候选。人工审核另生成草稿。深度处理还会只读检查同会话已登记 Git 项目和最近提交。--media 另行开启本地图片、文档、语音和视频封面分析。无法识别时需核对原件。
+- 仅记录保存候选。人工审核另生成草稿。深度处理还会只读检查同会话已登记 Git 项目和最近提交。--media 另行开启本地图片、文档、语音和已下载视频抽帧或封面分析。无法识别时需核对原件。
 - 智能客服会真实发送微信，仅限授权私聊和核准的精确固定问答。必须明确授权对象、文案和持续发送，才可使用 --question、--answer 和 --authorize-faq。停止时用 --watch off。请勿同时启用旧版配对助手。提交不代表送达，状态未知不重复提交。接管时长可选 15、60、480 分钟，0 结束。定时报表按本机整点，-1 停止。
-- 费用和工时只做内部预估。--hours 2.5 --fee 300 --currency CNY。P0 立即转人工，不自动承诺排期、报价、修复或验收。任务成功不表示已解决。
+- 费用和工时只做内部登记。--hours 2.5 --spent 2 --fee 300 --quote 280 --paid 100 --cost 60 --currency CNY。报价、实收与成本填写截至本次更新时的累计值。未给出的金额不能按已确认的零处理。P0 立即转人工，不自动承诺排期、报价、修复或验收。任务成功不表示已解决。
 
 ## 单次模型与代码任务
 
@@ -37,4 +39,4 @@ python3 -B Tools/wechat_skill.py desk diagnose --session "$SESSION" --id 12 --ve
 python3 -B Tools/wechat_skill.py desk repair --session "$SESSION" --id 12 --version 2 --providers codex --approve-model --approve-patch --test /usr/bin/python3 -B -m unittest
 ```
 
-按授权顺序指定 codex,claude。默认每日模型任务预算 3 个，--budget 调整此次数上限。模型只提供候选，修复用独立 Git 工作树，--test 后只放核实过的可信项目测试程序及参数。检查 diff、测试结果和工作树路径，保留供审核。无自动提交、合入、发布或真机操作。
+按授权顺序指定 codex,claude。若允许在授权列表内调整顺序，可加 --adaptive，修复及 P0/P1 优先 Codex，普通诊断优先 Claude。空分析及不合规补丁可触发备用模型。客户档案用 --model-limit 设置每日上限，0 禁用。默认每日模型任务预算 3 个，--budget 调整此次数上限。模型只提供候选，修复用独立 Git 工作树，--test 后只放核实过的可信项目测试程序及参数。同一测试先跑基线再跑修改版，基线也通过时标记未复现。检查 diff、两次退出码和工作树路径，保留供审核。无自动提交、合入、发布或真机操作。

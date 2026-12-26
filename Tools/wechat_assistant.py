@@ -120,6 +120,7 @@ def execute(args, model):
                 args.operation == "repair",
                 args.test,
                 args.budget,
+                args.adaptive,
             )
         return desk.control(
             model,
@@ -270,7 +271,7 @@ def run(args):
             json.dump(result, file, ensure_ascii=False, indent=2)
         result = {"count": len(result)}
     print(json.dumps(result, ensure_ascii=False, indent=2))
-    return int(isinstance(result, dict) and result.get("state") in ("失败", "测试失败"))
+    return int(isinstance(result, dict) and result.get("state") in ("失败", "测试失败", "未复现"))
 
 
 def register(sub):
@@ -299,6 +300,7 @@ def register(sub):
     p.add_argument("--media", action=argparse.BooleanOptionalAction, default=None)
     p.add_argument("--window", type=int, choices=(20, 30, 45, 60))
     p.add_argument("--quota", type=int)
+    p.add_argument("--model-limit", type=int)
     p.add_argument("--authorize-faq", action="store_true")
     p.add_argument("--watch", choices=("on", "off"))
     p = parser("desk", "客服中心、处理进度、人工接管及授权项目排查")
@@ -314,14 +316,18 @@ def register(sub):
             "diagnose",
             "repair",
             "ack",
+            "audit",
+            "memory",
         ),
     )
     for k in ("id", "version", "minutes", "seq", "hour"):
         p.add_argument("--" + k, type=int)
+    p.add_argument("--project")
     p.add_argument("--providers", default="codex")
     p.add_argument("--approve-model", action="store_true")
     p.add_argument("--approve-patch", action="store_true")
     p.add_argument("--budget", type=int, default=3)
+    p.add_argument("--adaptive", action="store_true")
     p.add_argument("--test", nargs=argparse.REMAINDER)
     p = parser("ledger", "管理项目台账，查询、关联变更、导出版本记录")
     p.add_argument(
