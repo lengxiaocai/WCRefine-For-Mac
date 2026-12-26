@@ -530,7 +530,7 @@ function records() {
   const body = items.filter(
     (t) =>
       (!t.status || stage === "全部" || t.status === stage) &&
-      [title(find(t.session)), t.session, t.category, t.title, t.project, t.milestone, t.priority, t.assignee, t.acceptance, t.detail, t.content, t.answer, t.sender]
+      [title(find(t.session)), t.session, t.category, t.title, t.project, t.milestone, t.priority, t.assignee, t.acceptance, t.detail, t.nextstep, t.blocker, t.content, t.answer, t.sender]
         .join(" ")
         .toLowerCase()
         .includes(filter.toLowerCase()),
@@ -560,7 +560,7 @@ function records() {
             ? '<span class="badge ' +
               (late ? "late" : "") +
               '">' +
-              (late ? "已逾期 · " : "截止 ") +
+              (late ? "已逾期 · " : t.status === "待确认" ? "待核对交期 " : "截止 ") +
               esc(t.due) +
               "</span>"
             : "") +
@@ -672,7 +672,11 @@ async function reload(force = false) {
             $(".bottom")?.insertAdjacentHTML("afterbegin", btn("jump", "查看新消息", "", "id=jump"));
         } else if (box) await loadChat(true);
       }
-    } else records();
+    } else {
+      const tools = $(".ledger-tools");
+      if (page === "ledger" && tools && !tools.contains(document.activeElement)) tools.outerHTML = ledgerBar();
+      records();
+    }
   } catch (e) {
     $("#status").textContent = "连接失败";
     $("#status").className = "error";
@@ -1146,9 +1150,11 @@ async function act(b) {
       break;
     case "timeline": return timeline(record());
     case "client": return clientForm(sid);
+    case "directory": return clientDirectory();
     case "extract": return extract();
     case "mergeChange": return mergeChange(record());
     case "daily": return daily();
+    case "agenda": return showAgenda();
     case "portfolio": return portfolio();
     case "edit":
       task(data.tasks.find((t) => t.id === +id));

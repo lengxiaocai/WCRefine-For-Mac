@@ -2,14 +2,16 @@
 const taskStates = ["待确认", "待处理", "进行中", "待验收", "已完成", "已归档"];
 const kinds = ["跟进", "需求", "需求变更", "故障", "交付", "回访", "其他"];
 const labels = {title:"标题",category:"类别",status:"状态",due:"截止日期",detail:"跟进记录",
-  project:"项目",assignee:"负责人",priority:"优先级",milestone:"里程碑",acceptance:"验收标准"};
+  project:"项目",assignee:"负责人",priority:"优先级",milestone:"里程碑",acceptance:"验收标准",
+  followup:"下次跟进",nextstep:"下一步",blocker:"阻塞原因"};
 const ledgerFilters = {project:"", session:"", category:"", late:false};
 const client = id => Object.hasOwn(data.clients, id) ? data.clients[id] : {};
 const customer = id => find(id) ? title(find(id)) : id;
 const overdue = t => todo(t) && t.status !== "待确认" && t.due && t.due < today();
 const moment = t => new Date(t * 1000).toLocaleString("sv-SE");
 function ledgerHeader() {
-  return '<div class="actions">' + btn("portfolio","项目总览","ledger") + btn("daily","今日简报","reports") +
+  return '<div class="actions">' + btn("directory","客户档案","users") + btn("portfolio","项目总览","ledger") +
+    btn("agenda","跟进日程","list") + btn("daily","今日简报","reports") +
     btn("extract","提取需求","spark") + btn("add","新增事项","add",'class="main"') + "</div>";
 }
 function ledgerBar() {
@@ -17,18 +19,21 @@ function ledgerBar() {
     '<select data-ledger="'+ k +'" aria-label="'+ label +'"><option value="">全部'+label+'</option>' +
     values.map(v => '<option value="'+esc(v)+'"'+ selected(v,ledgerFilters[k]) +'>'+
       esc(k === "session" ? customer(v)+" · "+v : v)+'</option>').join("") + '</select>';
-  const unique = k => [...new Set([...data.tasks.map(t=>t[k]),ledgerFilters[k]].filter(Boolean))].sort();
+  const unique = k => [...new Set([...data.tasks,...Object.values(data.clients)].map(t=>t[k])
+    .concat(ledgerFilters[k]).filter(Boolean))].sort();
   return '<div class="ledger-tools">' + pick("project","项目", unique("project")) +
     pick("session","客户", unique("session")) + pick("category","类别",kinds) +
     check("overdue","仅逾期", ledgerFilters.late) + '<span id="progress"></span></div>';
 }
 function ledgerRows(items) {
   const scoped = items.filter(t => ["project","session","category"].every(k=> !ledgerFilters[k] || t[k]===ledgerFilters[k]));
-  const active = scoped.filter(t => t.status!=="已归档");
+  const active = scoped.filter(t => !["已归档","待确认"].includes(t.status));
   const done = active.filter(t=>t.status==="已完成").length;
   const late = active.filter(overdue).length;
   $("#progress").innerHTML = '<progress aria-label="完成进度" max="'+(active.length||1)+'" value="'+done+'"></progress>'+
-    ' 已完成 '+done+' / '+active.length+' · 待确认 '+active.filter(t=>t.status==="待确认").length+
+    ' 已完成 '+done+' / '+active.length+' · 待确认 '+scoped.filter(t=>t.status==="待确认").length+
+    ' · 待跟进 '+scoped.filter(t=>todo(t) && t.followup && t.followup<=today()).length+
+    ' · 阻塞 '+scoped.filter(t=>todo(t) && t.blocker).length+
     ' · <b class="'+(late?"danger":"")+'">逾期 '+late+'</b>';
   return ledgerFilters.late ? scoped.filter(overdue) : scoped;
 }
@@ -38,7 +43,10 @@ function ledgerMeta(t) {
     ' · <b class="'+(["紧急","高"].includes(t.priority)?"danger":"")+'">'+esc(t.priority)+'</b>'+
     (t.requested ? " · 提出于 "+moment(t.requested) : t.created ? " · 登记于 "+moment(t.created) : "")+
     (t.parent ? " · 已合入 #"+t.parent : "")+"</div>"+
-    (t.acceptance ? "<p>验收标准 · "+esc(t.acceptance)+"</p>" : "");
+    (t.acceptance ? "<p>验收标准 · "+esc(t.acceptance)+"</p>" : "")+
+    (todo(t) && t.blocker ? '<p><strong class="danger">阻塞</strong> · '+esc(t.blocker)+'</p>' : "")+
+    (todo(t) && (t.nextstep || t.followup) ? '<p><strong class="'+(t.followup && t.followup<=today()?"danger":"")+'">'+
+      (t.followup ? esc(t.followup)+" 跟进" : "下一步")+'</strong>'+(t.nextstep ? ' · '+esc(t.nextstep) : '')+'</p>' : "");
 }
 function ledgerActions(t, attr) {
   return btn("timeline","时间线 · "+t.version,"",attr) +
@@ -62,12 +70,18 @@ function task(t = {}, message, change) {
     '<label>截止日期<input type="date" name="due" value="'+esc(t.due)+'"></label></div>'+
     field("需求描述 / 跟进记录","detail",t.detail ?? message?.text ?? "",4000,4)+
     field("验收标准","acceptance",t.acceptance,1000,2)+
+    '<details class="follow-plan"'+(t.followup || t.nextstep || t.blocker ? ' open' : '')+'>'+
+    '<summary>跟进计划与阻塞原因</summary>'+
+    '<label>下次跟进日期<input type="date" name="followup" value="'+esc(t.followup)+'"></label>'+
+    field("下一步","nextstep",t.nextstep,500,2)+field("阻塞原因（解决后清空）","blocker",t.blocker,500,2)+
+    '<small>完成或归档后停止提醒。重新打开时请核对原计划。</small></details>'+
     (t.id ? field("变更原因 / 本次进展","reason",change?.title,1000,2) : "")+
     (!message && !change ? '<label>实际提出或变更时间（可选）<input type="datetime-local" name="when"></label>' : ""),
     change?"确认合入":"保存事项",
     v=>{
       if(change && !Object.keys(labels).some(k=>v[k]?.trim()!==t[k]))
         throw Error("请先填写变更后的需求内容、交期或状态");
+      if (v.when && !Number.isFinite(Date.parse(v.when))) throw Error("请核对变更时间");
       return api(change?"applychange":"task",{...v,session:v.session || id,id:t.id,version:t.version,
       source:message?.ref || "",sender:message?.sender || "", occurred:message?.time || (v.when?Date.parse(v.when)/1000:null),
       change:change?.id,changeVersion:change?.version});
@@ -93,24 +107,53 @@ function mergeChange(c) {
 async function timeline(t) {
   const {events}=await api("timeline",{session:t.session,id:t.id});
   const box=panel("#"+t.id+" · "+t.title);
-  for(const e of events.reverse()){
+  for(const e of events.reverse()) box.append(revisionRow(e));
+}
+function revisionRow(e) {
     const row=document.createElement("article");
     row.className="revision";
-    row.innerHTML='<b>V'+e.version+' · '+esc(e.reason)+'</b><br><small>'+
+    row.innerHTML='<b>V'+e.version+' · '+esc(e.reason)+'</b>'+
+      (e.shiftDays ? '<span class="shift">'+(e.shiftDays>0?"延期 ":"提前 ")+Math.abs(e.shiftDays)+' 天</span>' : "")+
+      '<br><small>'+
       (e.occurred ? '发生于 '+moment(e.occurred)+' · ' : '')+'记录于 '+moment(e.at)+
       (e.sender ? " · "+esc(e.sender) : "")+"</small>"+
       Object.entries(e.diff).map(([k,[a,b]])=>'<p><strong>'+esc(labels[k])+'</strong> '+
         (a!=null ? '<del>'+esc(a || "未填写")+'</del> → ' : "")+esc(b || "未填写")+"</p>").join("");
-    if(e.source && find(t.session)){
+    if(e.source && find(e.session)){
       const button=document.createElement("button");
       button.textContent="查看本次原消息";
-      button.onclick=()=>{mediaView.close();openChat(t.session,e.source);};
+      button.onclick=()=>{mediaView.close();openChat(e.session,e.source);};
       row.append(button);
     }
-    box.append(row);
+    return row;
+}
+function clientDirectory() {
+  const box = panel("客户档案");
+  box.innerHTML = '<input class="client-search" type="search" aria-label="搜索客户" placeholder="搜索会话名、微信 ID 或默认项目">'+
+    '<p class="directory-count"></p><div class="directory-list"></div>';
+  const input = box.querySelector("input"), list = box.querySelector(".directory-list");
+  const all = data.sessions.slice().sort((a,b)=>Number(!!client(b.id).session)-Number(!!client(a.id).session));
+  function render() {
+    const word=input.value.trim().toLowerCase();
+    const matches=all.filter(s=>[title(s),s.name,s.id,client(s.id).project].join(" ").toLowerCase().includes(word));
+    list.replaceChildren();
+    box.querySelector(".directory-count").textContent = "匹配 "+matches.length+" 个会话 · 已建档优先"+
+      (matches.length>60 ? " · 仅显示前 60 个，请搜索缩小范围" : "");
+    for (const s of matches.slice(0,60)) {
+      const c=client(s.id), row=document.createElement("button");
+      row.innerHTML='<span><b>'+esc(title(s))+'</b><small>'+esc(s.id)+'</small></span><span>'+
+        (c.session ? esc(c.project || "未分配项目") : "建立档案")+
+        (c.session ? '<small>'+(c.watching?"自动提取中":"手动提取")+'</small>' : "")+'</span>';
+      row.onclick=()=>{ mediaView.close(); clientForm(s.id); };
+      list.append(row);
+    }
   }
+  input.oninput=render;
+  render();
+  input.focus();
 }
 function clientForm(id) {
+  if(!find(id)) return toast("请先选择有效会话");
   const c=client(id);
   modal("客户档案",sessionSelect(id,true)+field("默认项目","project",c.project,100)+
     field("沟通偏好","preference",c.preference,500,2)+field("客户背景","notes",c.notes,2000,3)+
@@ -137,8 +180,10 @@ async function daily() {
   const box=panel(r.day+" · 今日简报");
   const named=t=>"#"+t.id+" "+customer(t.session)+" · "+t.title;
   const sections=[
-    ["项目进度",r.progress.map(v=>customer(v.session)+" · "+(v.project||"未分配项目")+" · 未完成 "+(v.total-v.done)+" · 已完成 "+v.done+" · 逾期 "+v.late)],
+    ["项目进度",r.progress.filter(v=>v.total || v.review).map(v=>customer(v.session)+" · "+(v.project||"未分配项目")+" · 未完成 "+(v.total-v.done)+" · 已完成 "+v.done+" · 待确认 "+v.review+" · 逾期 "+v.late)],
     ["到期及逾期",r.due.map(named)],["高优先级",r.important.map(named)],
+    ["今日及逾期跟进",r.followups.map(t=>t.date+" · "+named(t)+(t.nextstep?" · "+t.nextstep:""))],
+    ["阻塞事项",r.blocked.map(t=>named(t)+" · "+t.blocker)],
     ["今日记录",r.changes.map(t=>stamp(t.at)+" · #"+t.task+" "+t.reason)],
     ["可能未回复",r.possiblyUnanswered.map(customer)],["待确认",r.review.map(named)]];
   box.textContent=sections.map(([label,items])=>label+" ("+items.length+")\n"+(items.join("\n")||"暂无")).join("\n\n")+
@@ -152,11 +197,12 @@ async function portfolio() {
     const row=document.createElement("article");
     row.innerHTML='<h3>'+esc(p.project || "未分配项目")+'</h3><small>'+
       esc(customer(p.session)+" · "+p.session)+'</small><div class="project-progress">'+
-      '<progress aria-label="项目完成度" value="'+p.done+'" max="'+p.total+'"></progress> '+
-      p.done+" / "+p.total+" 已完成 · "+p.review+" 待确认 · "+p.late+" 逾期</div>"+
+      (p.total ? '<progress aria-label="项目完成度" value="'+p.done+'" max="'+p.total+'"></progress> '+
+      p.done+" / "+p.total+" 已完成" : "暂无已确认的在册事项")+
+      " · "+p.review+" 待确认 · "+p.late+" 逾期 · "+p.blocked+" 阻塞 · "+p.archived+" 归档</div>"+
       Object.entries(p.milestones).map(([name,m])=>'<p>'+esc(name || "未指定里程碑")+
         " · "+m.done+"/"+m.total+(m.due ? " · 最晚交期 "+esc(m.due) : "")+"</p>").join("")+
-      '<small>最近更新 '+moment(p.lastActivity)+(p.nextDue ? " · 最近交期 "+esc(p.nextDue) : "")+"</small>";
+      '<small>最近更新 '+moment(p.lastActivity)+(p.nextDue ? " · 最近交期 "+esc(p.nextDue) : "")+"</small><br>";
     if(p.project) {
       const button=document.createElement("button");
       button.textContent="查看事项";
@@ -167,6 +213,114 @@ async function portfolio() {
       };
       row.append(button);
     }
+    const journal=document.createElement("button");
+    journal.textContent="项目时间线";
+    journal.onclick=()=>projectJournal(p).catch(err=>{journal.textContent=err.message;});
+    row.append(journal);
     box.append(row);
+  }
+}
+
+async function projectJournal(p) {
+  const report = await api("journal", {session:p.session, project:p.project});
+  if (!mediaView.open) return;
+  const box = panel((p.project || "未分配项目")+" · 项目时间线");
+  box.innerHTML = '<p>'+esc(customer(p.session))+' · '+esc(p.session)+'</p>'+
+    '<small>按各版本当时所属项目汇总。缺少发生时间时按登记时间排列。</small>'+
+    '<div class="journal-controls">'+
+    '<select aria-label="时间线范围"><option>全部记录</option><option>交期变动</option><option>状态流转</option></select>'+
+    '<button type="button" class="order">最新在前</button>'+
+    '<button type="button" class="download">导出全部记录 JSON</button></div>'+
+    '<small>导出含原消息引用和明文变更内容，请妥善保管。</small><div class="journal-events"></div>';
+  const select = box.querySelector("select"), order = box.querySelector(".order");
+  const list = box.querySelector(".journal-events");
+  let newest = true;
+  function render() {
+    list.replaceChildren();
+    const events = report.events.filter(e => {
+      if (select.selectedIndex === 1) return e.version>1 && e.diff.due && e.diff.due[0]!=null;
+      if (select.selectedIndex === 2) return e.version>1 && e.diff.status && e.diff.status[0]!=null;
+      return true;
+    });
+    if (!events.length) list.textContent="当前范围暂无记录";
+    let date = "";
+    for (const e of newest ? events.reverse() : events) {
+      const day = moment(e.occurred || e.at).slice(0,10);
+      if (date !== day) {
+        const heading = document.createElement("h3");
+        heading.textContent = date = day;
+        list.append(heading);
+      }
+      const details = document.createElement("details");
+      const summary = document.createElement("summary");
+      summary.textContent = stamp(e.occurred || e.at).slice(11)+" · #"+e.task+" "+e.title+
+        " · "+e.status+" · "+e.reason+(e.shiftDays ? " · "+(e.shiftDays>0?"延期":"提前")+Math.abs(e.shiftDays)+" 天" : "");
+      details.append(summary);
+      details.ontoggle = () => {
+        if (details.open && !details.querySelector("article")) details.append(revisionRow(e));
+      };
+      list.append(details);
+    }
+  }
+  select.onchange = render;
+  order.onclick = () => {
+    newest = !newest;
+    order.textContent = newest ? "最新在前" : "最早在前";
+    render();
+  };
+  box.querySelector(".download").onclick = () => {
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:"application/json"}));
+    link.download = "项目时间线-"+today()+".json";
+    link.click();
+    setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+  };
+  render();
+}
+
+async function showAgenda() {
+  const {session, project} = ledgerFilters;
+  const plan = await api("agenda", {session, project});
+  const box = panel("跟进日程 · "+plan.day+" 至 "+plan.end);
+  box.innerHTML = '<p>'+esc(session ? customer(session)+" · "+session : "全部客户")+" / "+esc(project || "全部项目")+
+    '</p><small>含此前未完成的跟进和交付。待确认的交期不计入日程。</small>';
+  const groups = [
+    ["阻塞事项",plan.blocked],
+    ["已逾期",plan.schedule.filter(e=>e.late)],
+    ["今天",plan.schedule.filter(e=>e.date===plan.day)],
+    ["接下来 6 天",plan.schedule.filter(e=>e.date>plan.day)]
+  ];
+  for (const [label, entries] of groups) {
+    if (!entries.length) continue;
+    const heading = document.createElement("h3");
+    heading.className = "agenda-heading";
+    heading.textContent = label+" · "+entries.length;
+    box.append(heading);
+    for (const t of entries) {
+      const row = document.createElement("article");
+      row.className = "agenda-item";
+      const action = t.kind==="due" ? "交付截止" : t.kind==="followup" ? "跟进" : "阻塞";
+      row.innerHTML = '<strong class="'+(t.late || !t.kind ? "danger" : "")+'">'+
+        esc(t.date || "")+" "+action+'</strong> · #'+t.id+" "+esc(t.title)+
+        '<br><small>'+esc([customer(t.session),t.project,t.milestone,t.assignee || "未指派",t.status].filter(Boolean).join(" · "))+'</small>'+
+        (t.blocker ? '<p>阻塞原因 · '+esc(t.blocker)+'</p>' : "")+
+        (t.nextstep ? '<p>下一步 · '+esc(t.nextstep)+'</p>' : "");
+      const item=data.tasks.find(r=>r.id===t.id && r.session===t.session);
+      if (item && item.version===t.version && find(t.session)) {
+        const edit=document.createElement("button");
+        edit.textContent="更新进展";
+        edit.onclick=()=>{
+          mediaView.close();
+          task(item);
+          $("#editor details").open=true;
+          $("#editor [name=reason]").focus();
+        };
+        row.append(edit);
+      }
+      box.append(row);
+    }
+  }
+  if (!groups.some(([,entries])=>entries.length)) {
+    box.insertAdjacentHTML("beforeend",'<p class="note">暂无待跟进、到期或阻塞事项。编辑事项时可设置下次跟进日期。</p>');
   }
 }

@@ -1704,3 +1704,19 @@ button.main.danger:hover {
 }
 .project-progress { margin: 8px 0; }
 .project-progress progress { width: min(160px, 40%); accent-color: #28765b; }
+.follow-plan, .journal-events details { border: var(--border); border-radius: 10px; padding: 10px 12px; }
+.follow-plan summary, .journal-events summary { cursor: pointer; color: #225f4b; font-weight: 500; }
+.follow-plan label { margin: 10px 0; }
+.shift { margin-left: 8px; padding: 3px 7px; background: #fff1db; color: #83451a; font-size: 12px; border-radius: 6px; }
+.journal-controls { display: flex; align-items: baseline; gap: 4px; flex-wrap: wrap; margin: 6px 0; }
+.journal-events h3, .agenda-heading { color: #3f6657; margin: 16px 0 6px; font-size: 14px; }
+.journal-events details { margin-bottom: 6px; }
+.journal-events details[open] summary { margin-bottom: 10px; }
+.journal-events .revision { margin: 0; }
+.agenda-item > button { font-size: 12px; padding: 5px 10px; }
+.client-search { width: 100%; }
+.directory-count { font-size: 12px; color: var(--muted); margin: 8px 0; }
+.directory-list button { display: flex; justify-content: space-between; width: 100%; text-align: left; }
+.directory-list span { min-width: 0; overflow-wrap: anywhere; }
+.directory-list span:last-child { text-align: right; color: #225f4b; }
+.directory-list small { display: block; }

@@ -616,6 +616,14 @@ class Console:
                 ledger.incremental(self, client["session"], True, automatic=True)
 
     def handle(self, action, request):
+        if action == "journal":
+            with connect(self.data) as db:
+                return ledger.journal(db, clean(request,"session",256,True),
+                                      ledger.text(request.get("project"),100))
+        if action == "agenda":
+            with connect(self.data) as db:
+                return ledger.agenda(db.execute("SELECT * FROM tasks"), dt.date.today(),
+                                     clean(request,"session",256) or None, clean(request,"project",100) or None)
         if action == "portfolio":
             with connect(self.data) as db:
                 return {"projects":ledger.project_view(db)}

@@ -19,6 +19,9 @@ LIMITS = dict(
     priority=8,
     milestone=100,
     acceptance=1000,
+    followup=10,
+    nextstep=500,
+    blocker=500,
 )
 DEFAULTS = dict(category="跟进", status="待处理", priority="普通")
 
@@ -33,6 +36,9 @@ def migrate(db):
         priority="TEXT DEFAULT '普通'",
         milestone="TEXT DEFAULT ''",
         acceptance="TEXT DEFAULT ''",
+        followup="TEXT DEFAULT ''",
+        nextstep="TEXT DEFAULT ''",
+        blocker="TEXT DEFAULT ''",
         version="INTEGER DEFAULT 1",
         created="INTEGER",
         requested="INTEGER",
@@ -49,6 +55,7 @@ def migrate(db):
                   preference TEXT, notes TEXT, watching INTEGER, cursor INTEGER)""")
     db.execute("CREATE INDEX IF NOT EXISTS task_source ON tasks(session,source)")
     db.execute("CREATE INDEX IF NOT EXISTS change_date ON changes(at)")
+    db.execute("CREATE INDEX IF NOT EXISTS client_changes ON changes(session,task,version)")
     for row in db.execute(
         "SELECT * FROM tasks WHERE NOT EXISTS(SELECT 1 FROM changes WHERE task=tasks.id)"
     ):
@@ -90,18 +97,48 @@ def get(db, session, key):
 
 def timeline(db, session, key):
     get(db, session, key)
-    result, prev = [], {}
-    for row in db.execute(
-        "SELECT * FROM changes WHERE task=? AND session=? ORDER BY version", (key, session)
-    ):
+    return list(
+        revisions(
+            db.execute(
+                "SELECT * FROM changes WHERE task=? AND session=? ORDER BY version", (key, session)
+            )
+        )
+    )
+
+
+def revisions(rows, project=None):
+    """Diff in version order, before sorting backdated events by their occurrence."""
+    prev, last = {}, None
+    for row in rows:
         entry = dict(row)
         current = json.loads(entry.pop("snapshot"))
-        entry["diff"] = {
-            k: [prev.get(k), v] for k, v in current.items() if v != prev.get(k) and (prev or v)
-        }
-        result.append(entry)
+        if last != entry["task"]:
+            prev, last = {}, entry["task"]
+        if project is not None and current.get("project", "") != project:
+            prev = {}
+            continue
+        entry.update(title=current["title"], category=current["category"], status=current["status"])
+        entry["diff"] = {k: [prev.get(k), v] for k, v in current.items() if v != prev.get(k, "")}
+        if "due" in entry["diff"] and prev.get("due") and current["due"]:
+            try:
+                entry["shiftDays"] = (
+                    dt.date.fromisoformat(current["due"]) - dt.date.fromisoformat(prev["due"])
+                ).days
+            except ValueError:
+                pass  # Keep older free-form dates visible.
+        yield entry
         prev = current
-    return result
+
+
+def journal(db, session, project):
+    if not session or project is None:
+        raise ValueError("请指定客户会话和项目，未分配项目用空字符串")
+    rows = db.execute("SELECT * FROM changes WHERE session=? ORDER BY task,version", (session,))
+    entries = sorted(
+        revisions(rows, project),
+        key=lambda e: (e["occurred"] or e["at"], e["at"], e["task"], e["version"]),
+    )
+    return dict(session=session, project=project, events=entries)
 
 
 def save(db, session, req, now=None):
@@ -123,8 +160,9 @@ def save(db, session, req, now=None):
         raise ValueError("事项标题、类别、优先级或状态无效")
     if not old and values["category"] == "需求变更" and "status" not in req:
         values["status"] = "待确认"
-    if values["due"]:
-        dt.date.fromisoformat(values["due"])
+    for key in ("due", "followup"):
+        if values[key] and dt.date.fromisoformat(values[key]).isoformat() != values[key]:
+            raise ValueError("日期应为 YYYY-MM-DD")
     reason = text(req.get("reason", ""), 1000)
     source = text(req.get("changeSource" if old else "source", ""), 100)
     sender = text(req.get("sender", ""), 256)
@@ -373,6 +411,46 @@ def incremental(model, session, commit=False, limit=300, *, automatic=False):
     )
 
 
+def agenda(tasks, day, session=None, project=None):
+    """Confirmed commitments and explicit follow-ups through the next six calendar days."""
+    today = day.isoformat()
+    end = (day + dt.timedelta(days=6)).isoformat()
+    schedule, blocked = [], []
+    for t in tasks:
+        if (session and session != t["session"]) or (project is not None and project != t["project"]):
+            continue
+        if t["status"] in ("已完成", "已归档"):
+            continue
+        brief = {
+            k: t[k]
+            for k in (
+                "id",
+                "version",
+                "session",
+                "project",
+                "milestone",
+                "title",
+                "status",
+                "assignee",
+                "priority",
+                "nextstep",
+                "blocker",
+                "due",
+                "followup",
+            )
+        }
+        if t["blocker"]:
+            blocked.append(brief)
+        for key in ("followup", "due"):
+            if key == "due" and t["status"] == "待确认":
+                continue
+            when = t[key]
+            if when and when <= end:
+                schedule.append(dict(brief, kind=key, date=when, late=when < today))
+    schedule.sort(key=lambda e: (e["date"], e["id"], e["kind"]))
+    return dict(day=today, end=end, schedule=schedule, blocked=blocked)
+
+
 def daily(model, day, session=None):
     from wechat_console import connect
 
@@ -381,6 +459,7 @@ def daily(model, day, session=None):
     )
     scope, params = (" AND session=?", (session,)) if session else ("", ())
     with connect(model.data) as db:
+        db.execute("BEGIN")
         tasks = [dict(r) for r in db.execute("SELECT * FROM tasks WHERE 1" + scope, params)]
         history = [
             dict(r)
@@ -413,6 +492,7 @@ def daily(model, day, session=None):
             urgent.append(brief)
         if t["status"] != "待确认" and t["due"] and t["due"] <= day.isoformat():
             due.append(brief)
+    plan = agenda(tasks, day)
     return dict(
         day=day.isoformat(),
         partial=not first or first > start,
@@ -422,6 +502,8 @@ def daily(model, day, session=None):
         due=due,
         review=review,
         progress=progress,
+        followups=[e for e in plan["schedule"] if e["kind"] == "followup" and e["date"] <= plan["day"]],
+        blocked=plan["blocked"],
     )
 
 
@@ -429,8 +511,10 @@ def project_view(db, project=None, session=None):
     """Build project and milestone progress from the same task versions as the UI."""
     day = dt.date.today().isoformat()
     groups = {}
-    for row in db.execute("SELECT * FROM tasks WHERE status!='已归档' ORDER BY updated DESC"):
-        if (project and project != row["project"]) or (session and session != row["session"]):
+    for row in db.execute("SELECT * FROM tasks ORDER BY updated DESC"):
+        if (project is not None and project != row["project"]) or (
+            session and session != row["session"]
+        ):
             continue
         key = row["project"] or ""
         group = groups.setdefault(
@@ -442,11 +526,21 @@ def project_view(db, project=None, session=None):
                 total=0,
                 done=0,
                 review=0,
+                archived=0,
+                blocked=0,
                 late=0,
                 nextDue="",
                 lastActivity=row["updated"],
             ),
         )
+        if row["status"] == "已归档":
+            group["archived"] += 1
+            continue
+        if row["blocker"] and row["status"] != "已完成":
+            group["blocked"] += 1
+        if row["status"] == "待确认":
+            group["review"] += 1
+            continue
         bucket = group["milestones"].setdefault(
             row["milestone"] or "", dict(total=0, done=0, due="", late=0)
         )
@@ -455,8 +549,6 @@ def project_view(db, project=None, session=None):
         if row["status"] == "已完成":
             group["done"] += 1
             bucket["done"] += 1
-        elif row["status"] == "待确认":
-            group["review"] += 1
         elif row["due"]:
             if row["due"] < day:
                 group["late"] += 1

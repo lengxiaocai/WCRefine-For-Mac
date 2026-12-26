@@ -11,9 +11,11 @@ python3 -B Tools/wechat_skill.py scan --session "$SESSION" --days 7 --limit 1000
 python3 -B Tools/wechat_skill.py client --session "$SESSION" --watch on
 python3 -B Tools/wechat_skill.py ledger list --session "$SESSION" --status 待确认
 python3 -B Tools/wechat_skill.py ledger progress --project "$PROJECT" --session "$SESSION"
+python3 -B Tools/wechat_skill.py ledger journal --session "$SESSION" --project "$PROJECT"
+python3 -B Tools/wechat_skill.py ledger agenda --session "$SESSION" --project "$PROJECT"
 python3 -B Tools/wechat_skill.py ledger history --session "$SESSION" --id 12
 python3 -B Tools/wechat_skill.py ledger add --session "$SESSION" --project "$PROJECT" --title "支持发票导出" --category 需求 --milestone "1.2" --priority 高 --assignee "研发" --acceptance "可下载 PDF" --when "2026-12-25T10:00"
-python3 -B Tools/wechat_skill.py ledger edit --session "$SESSION" --id 12 --version 1 --status 进行中 --reason "客户确认范围"
+python3 -B Tools/wechat_skill.py ledger edit --session "$SESSION" --id 12 --version 1 --status 进行中 --reason "客户确认范围" --followup 2027-01-04 --nextstep "核对导出样例" --blocker "等待样例文件"
 python3 -B Tools/wechat_skill.py ledger merge --session "$SESSION" --id 12 --version 2 --change 18 --change-version 1 --detail "改为批量导出 PDF" --due 2027-01-15 --reason "客户确认变更"
 python3 -B Tools/wechat_skill.py ledger export --session "$SESSION" --output "$OUTPUT"
 python3 -B Tools/wechat_skill.py daily --session "$SESSION"
@@ -25,7 +27,9 @@ python3 -B Tools/wechat_skill.py screen --session "$SESSION" --ref "message_0.db
 - 时间线区分原消息时间、登记时间和截止日期。不要补造未知时间。确认原需求和变更的版本号后再合入，同会话同项目才可操作。合入记录新版本并归档变更单。已完成事项重新开发时明确指定新状态。逾期、优先级和未回复都是辅助信号。日期、归属和交期需结合原消息核实。
 - 日报按本机日期按需生成。--date YYYY-MM-DD 筛选当日登记和收到的消息，进度和是否已回复反映当前状态。不会自动发给客户。导出含明文和历次版本，仅保存到用户指定的新文件。
 - screen 读取单图，省略 --ref 时取最近一张。--download 只请求该图一次。按清晰度说明识别局限。用本机 Tesseract 识别中英文，--record 登记待确认事项。遇到纯视觉问题，可在用户授权范围内按 Mac 模块读取原图，核对页面、操作和错误提示。无日志和复现证据时不要声称已定位。
-- 网页从会话详情打开客户档案。事项台账支持项目总览、提取需求、今日简报、时间线和合入需求。自动候选只做提示，需明确修改内容再保存。
+- 单项 history 按版本号显示。项目 journal 必须指定会话和项目，未分配项目传 --project ""。按各版本保存时的项目归属查询，按发生时间排列，缺失时按登记时间排列。shiftDays 为新交期减旧交期的天数。区分客户提出改期与正式合入，勿重复计算。进度分母排除待确认和已归档。
+- agenda 包含过期、今天起七个自然日的交期和跟进日期，以及仍有阻塞原因的事项。待确认的推测交期不进入日程。--followup 是下次联系或检查日期，--due 是交期。更新时使用当前版本号，解决后用 --blocker "" 清除阻塞，用 --followup "" 清除跟进日期。完成或归档后不再提醒。日程只在本机查看，不自动联系客户。
+- 网页在「事项台账 → 客户档案」搜索会话即可建档。使用「项目总览 → 项目时间线」查看状态、交期变动和导出明文 JSON。时间线的导出包含该项目全部记录，即使只筛选了交期变动。
 
 ## 2. 识别新增需求和需求变更
 

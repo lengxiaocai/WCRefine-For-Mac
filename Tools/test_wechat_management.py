@@ -30,6 +30,7 @@ class DeviceTests(unittest.TestCase):
         self.assertEqual(mac.route("好友免打扰", 1, True), "clarify")
         self.assertEqual(mac.route("客户需求变更台账", None, False), "wechat-assistant")
         self.assertEqual(mac.route("看变更时间线和项目进度", 1, True), "wechat-assistant")
+        self.assertEqual(mac.route("查一下跟进日程", 0, True), "wechat-assistant")
 
     def test_roster_and_verify(self):
         args = SimpleNamespace(owner="wxid_me", contact=["user1", "user1"], roster=None, expect=2)
@@ -198,6 +199,122 @@ class LedgerTests(unittest.TestCase):
             self.command("ledger", "add", "--session", B, "--title", "另一个")["task"]["project"], ""
         )
 
+    def test_project_journal_follows_revision_scope_and_time(self):
+        self.add(session=B, title="别的客户")
+        self.add(title="另一项目", project="私有", occurred=200)
+        self.add(title="先提出", occurred=100, source="a#7")
+        self.command(
+            "ledger",
+            "edit",
+            "--session",
+            A,
+            "--id",
+            "2",
+            "--version",
+            "1",
+            "--project",
+            "云盘",
+            "--title",
+            "新范围",
+            "--when",
+            "2020-01-01T10:00",
+        )
+        self.command(
+            "ledger",
+            "edit",
+            "--session",
+            A,
+            "--id",
+            "3",
+            "--version",
+            "1",
+            "--due",
+            "2026-12-06",
+            "--reason",
+            "客户延期",
+            "--when",
+            "2021-01-10T10:00",
+        )
+        self.command(
+            "ledger",
+            "edit",
+            "--session",
+            A,
+            "--id",
+            "3",
+            "--version",
+            "2",
+            "--due",
+            "2026-12-03",
+            "--reason",
+            "重新排期",
+            "--when",
+            "2021-01-09T10:00",
+        )
+        report = self.command("ledger", "journal", "--session", A, "--project", "云盘")
+        self.assertEqual(report, self.model.handle("journal", dict(session=A, project="云盘")))
+        events = report["events"]
+        self.assertEqual([e["title"] for e in events], ["先提出", "新范围", "先提出", "先提出"])
+        self.assertEqual(events[0]["source"], "a#7")
+        self.assertEqual(events[1]["diff"]["title"], [None, "新范围"])
+        self.assertEqual([e.get("shiftDays") for e in events], [None, None, -3, 5])
+        self.assertEqual(events[2]["diff"]["due"], ["2026-12-06", "2026-12-03"])
+        with self.assertRaises(ValueError):
+            self.command("ledger", "journal", "--project", "云盘")
+        with self.assertRaises(ValueError):
+            self.model.handle("journal", dict(session=A))
+
+    def test_agenda_date_boundaries_and_review(self):
+        now = dt.date.today()
+        date = lambda n: (now + dt.timedelta(days=n)).isoformat()
+        main = self.add(followup=date(-2), due=date(6), nextstep="核对", blocker="等待测试账号")
+        self.add(session=B, followup=date(0), due=date(-5))
+        self.add(project="别的项目", followup=date(1), due=date(1))
+        self.add(followup=date(0), due=date(-9), status="待确认")
+        self.add(followup=date(7), due=date(8))
+        self.add(followup=date(0), due=date(0), status="已完成", blocker="旧阻塞")
+        self.add(followup=date(0), due=date(0), status="已归档")
+        scope = ("--session", A, "--project", "云盘")
+        plan = self.command("ledger", "agenda", *scope)
+        self.assertEqual(plan, self.model.handle("agenda", dict(session=A, project="云盘")))
+        self.assertEqual(
+            [(e["kind"], e["date"], e["late"]) for e in plan["schedule"]],
+            [("followup", date(-2), True), ("followup", date(0), False), ("due", date(6), False)],
+        )
+        self.assertEqual([r["blocker"] for r in plan["blocked"]], ["等待测试账号"])
+        progress = self.command("ledger", "progress", *scope)[0]
+        self.assertEqual(
+            [progress[k] for k in ("total", "done", "review", "blocked", "late", "archived")],
+            [3, 1, 1, 1, 0, 1],
+        )
+        self.assertEqual(progress["milestones"]["1.0"]["total"], 3)
+        daily = self.command("daily", "--session", A)
+        self.assertEqual(len(daily["followups"]), 2)
+        self.assertEqual(len(daily["blocked"]), 1)
+        with self.assertRaises(ValueError):
+            self.add(followup="2026-02-29")
+        self.command(
+            "ledger",
+            "edit",
+            "--session",
+            A,
+            "--id",
+            str(main["id"]),
+            "--version",
+            "1",
+            "--followup",
+            date(2),
+            "--blocker",
+            "",
+            "--nextstep",
+            "开始验收",
+        )
+        revised = self.command("ledger", "agenda", *scope)
+        self.assertEqual(revised["blocked"], [])
+        self.assertEqual(revised["schedule"][1]["nextstep"], "开始验收")
+        trail = self.model.handle("timeline", main)["events"]
+        self.assertEqual(trail[-1]["diff"]["blocker"], ["等待测试账号", ""])
+
     def test_incremental_and_opt_in(self):
         self.env.insert(A, 2, "希望增加导出")
         self.env.scan()
@@ -264,7 +381,7 @@ class LedgerTests(unittest.TestCase):
 
     @unittest.skipUnless(web.sync_playwright and web.CHROME.exists(), "requires local browser")
     def test_browser(self):
-        self.add()
+        self.add(blocker="客户未确认", followup=dt.date.today().isoformat())
         self.add(category="需求变更", title="改成 PDF", status="待确认", occurred=int(time.time()) - 60)
         errors = []
         with web.sync_playwright() as driver:
@@ -274,6 +391,15 @@ class LedgerTests(unittest.TestCase):
             page.on("pageerror", lambda e: errors.append(e.message))
             page.goto((self.env.root / "微信会话管理.html").as_uri())
             page.locator('nav [data-id="ledger"]').click()
+            page.locator("[data-do=directory]").click()
+            page.fill(".client-search", B)
+            page.locator(".directory-list button").click()
+            self.assertEqual(page.input_value("#editor [name=session]"), B)
+            self.assertFalse(page.is_checked("#editor [name=watching]"))
+            page.fill("#editor [name=project]", "客户乙")
+            page.locator("#editor [type=submit]").click()
+            page.locator('.ledger-tools option[value="客户乙"]').wait_for(state="attached")
+            self.assertEqual(self.command("client", "--session", B)["profile"]["project"], "客户乙")
             page.locator("[data-do=mergeChange]").click()
             page.locator(".media-body button").click()
             page.fill("#editor [name=detail]", "改用 PDF")
@@ -285,7 +411,26 @@ class LedgerTests(unittest.TestCase):
             page.keyboard.press("Escape")
             page.locator("[data-do=portfolio]").click()
             page.locator(".project-progress").wait_for()
-            page.locator(".media-body button").click()
+            page.get_by_text("项目时间线", exact=True).click()
+            page.locator(".journal-controls select").select_option(label="交期变动")
+            self.assertEqual(page.locator(".journal-events summary").count(), 1)
+            page.locator(".journal-events summary").click()
+            page.locator(".revision .shift").filter(has_text="延期 90 天").wait_for()
+            with page.expect_download() as download:
+                page.locator(".journal-controls .download").click()
+            report = json.loads(download.value.path().read_text())
+            self.assertEqual(len(report["events"]), 4)
+            self.assertEqual(report["session"], A)
+            page.keyboard.press("Escape")
+            page.locator("[data-do=agenda]").click()
+            page.locator(".agenda-item button").first.click()
+            page.fill("#editor [name=blocker]", "")
+            page.fill("#editor [name=nextstep]", "发起验收")
+            page.fill("#editor [name=reason]", "客户已确认")
+            page.locator("#editor [type=submit]").click()
+            page.locator("#records .record").filter(has_text="发起验收").wait_for()
+            page.locator("[data-do=portfolio]").click()
+            page.get_by_role("button", name="查看事项").click()
             page.locator("[data-do=daily]").click()
             page.locator(".media-body").filter(has_text="项目进度").wait_for()
             page.keyboard.press("Escape")

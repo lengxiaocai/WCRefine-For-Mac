@@ -102,6 +102,13 @@ def projects_for(model, session, text):
 
 def execute(args, model):
     session = args.session
+    if args.command == "ledger" and args.operation in ("agenda", "journal"):
+        with console.connect(model.data) as db:
+            if args.operation == "journal":
+                return ledger.journal(db, session, args.project)
+            return ledger.agenda(
+                db.execute("SELECT * FROM tasks"), dt.date.today(), session, args.project
+            )
     if args.command == "ledger" and args.operation == "progress":
         with console.connect(model.data) as db:
             return ledger.project_view(db, args.project, session)
@@ -109,12 +116,13 @@ def execute(args, model):
         return ledger.daily(model, args.date, session)
     if args.command == "ledger" and args.operation in ("list", "export"):
         with console.connect(model.data) as db:
+            db.execute("BEGIN")
             rows = [dict(r) for r in db.execute("SELECT * FROM tasks ORDER BY updated DESC,id DESC")]
             rows = [
                 t
                 for t in rows
                 if all(
-                    not getattr(args, k) or getattr(args, k) == t[k]
+                    getattr(args, k) is None or getattr(args, k) == t[k]
                     for k in (
                         "session",
                         "project",
@@ -253,7 +261,8 @@ def register(sub):
     p.add_argument("--watch", choices=("on", "off"))
     p = parser("ledger", "管理项目台账，查询、关联变更、导出版本记录")
     p.add_argument(
-        "operation", choices=("list", "progress", "history", "add", "edit", "merge", "export")
+        "operation",
+        choices=("list", "progress", "agenda", "journal", "history", "add", "edit", "merge", "export"),
     )
     for k in ("id", "version", "change", "change-version"):
         p.add_argument("--" + k, type=int)
