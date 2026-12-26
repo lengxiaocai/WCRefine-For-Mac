@@ -173,6 +173,12 @@ def blocked(db, session):
             (session,),
         ).fetchone()
         or db.execute(
+            """SELECT 1 FROM desk_jobs j JOIN tasks t ON j.task=t.id
+               WHERE j.session=? AND j.kind='附件分析' AND j.state IN ('排队中','运行中','需复核','失败')
+               AND t.status NOT IN ('已完成','已归档') LIMIT 1""",
+            (session,),
+        ).fetchone()
+        or db.execute(
             """SELECT 1 FROM desk_inbox WHERE session=?
         AND state IN ('待处理','重试','待复核') LIMIT 1""",
             (session,),

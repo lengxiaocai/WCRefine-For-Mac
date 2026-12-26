@@ -1,6 +1,11 @@
 """Synthetic voice fixtures only."""
 
 import unittest
+from unittest import mock
+
+import test_wechat_desk as base
+import wechat_console as console
+import wechat_jobs as jobs
 
 import test_wechat_console as fixture
 import wechat_history as history
@@ -56,7 +61,6 @@ class VoiceTests(unittest.TestCase):
         self.assertFalse(env.model.messages(fixture.ROOM, 1, "希望增加打印功能", 80)["rows"])
 
     def test_offline_worker_bounds_and_empty_result(self):
-        from unittest import mock
 
         with mock.patch.object(voice.subprocess, "run") as call:
             with self.assertRaises(voice.VoiceError):
@@ -104,7 +108,6 @@ def voice_fixture(test):
 class VoiceConsoleTests(unittest.TestCase):
     def test_scoped_import_and_cached_asr(self):
         import base64
-        from unittest import mock
 
         env = voice_fixture(self)
         model = env.model
@@ -137,7 +140,6 @@ class VoiceConsoleTests(unittest.TestCase):
 
     def test_web_voice_fallback_and_copy(self):
         import test_wechat_web as web
-        from unittest import mock
 
         if not web.sync_playwright or not web.CHROME.is_file():
             self.skipTest("requires installed Chrome")
@@ -172,3 +174,76 @@ class VoiceConsoleTests(unittest.TestCase):
             ).wait_for()
             self.assertEqual(errors, [])
             browser.close()
+
+
+class VoiceDeskTests(unittest.TestCase):
+    setUp = base.DeskTests.setUp
+    watch = base.DeskTests.watch
+    add = base.DeskTests.add
+    run_at = base.DeskTests.run_at
+    status = base.DeskTests.status
+    items = base.DeskTests.items
+    cli = base.DeskTests.cli
+
+    def queue_voice(self):
+        self.watch(
+            base.B,
+            mode="智能客服",
+            question="如何打印？",
+            answer="选择打印",
+            authorizeFaq=True,
+            media=True,
+        )
+        self.add("<msg><voicemsg/></msg>", base.B, kind=34)
+        self.run_at()
+        self.assertEqual(self.status()["jobs"][0]["state"], "排队中")
+
+    def test_pending_voice_blocks_faq_and_risk_survives_manual_edit(self):
+        self.queue_voice()
+        self.add("如何打印？", base.B, offset=80)
+        self.run_at(120)
+        self.model.submit_chat.assert_not_called()
+        self.model.handle("task", dict(session=base.B, id=1, version=1, detail="人工意见"))
+        with mock.patch.object(
+            jobs.voice_notes, "analyze", return_value=dict(text="支付失败", engine="SenseVoice")
+        ):
+            jobs.run_one(self.model)
+        self.assertEqual(next(t for t in self.items() if t["id"] == 1)["detail"], "人工意见")
+        self.assertEqual(next(r for r in self.status()["inbox"] if r["task"] == 1)["state"], "需人工")
+        self.assertEqual(self.model.overview()["drafts"][0]["status"], "已忽略")
+        self.assertTrue(self.model.messages(base.B, 1, "支付失败", 80)["rows"])
+
+    def test_delayed_asr_splits_and_preserves_original_ref(self):
+        self.queue_voice()
+        jobs.run_one(self.model)
+        self.assertEqual(self.status()["jobs"][0]["state"], "需复核")
+        self.assertFalse(jobs.run_one(self.model))
+        with console.connect(self.model.data, True) as db:
+            db.execute("UPDATE desk_jobs SET updated=updated-31")
+        with mock.patch.object(
+            jobs.voice_notes,
+            "analyze",
+            return_value=dict(text="希望增加打印按钮。另一个问题，导出闪退", engine="SenseVoice"),
+        ):
+            self.assertTrue(jobs.run_one(self.model))
+        items = self.items()
+        self.assertCountEqual([t["category"] for t in items], ["故障", "需求"])
+        for t in items:
+            refs = self.model.handle("evidence", dict(session=base.B, id=t["id"]))["refs"]
+            self.assertEqual([r["ref"] for r in refs], ["message_0.db#2"])
+        self.assertIn("打印按钮", next(t for t in items if t["category"] == "需求")["detail"])
+        self.assertFalse(jobs.run_one(self.model))
+        self.model.submit_chat.assert_not_called()
+
+    def test_revoked_analysis_does_not_cache_transcript(self):
+        self.queue_voice()
+
+        def revoke(*args):
+            self.model.handle("client", dict(session=base.B, watching=False, media=False))
+            return dict(text="账号异常", engine="SenseVoice")
+
+        with mock.patch.object(jobs.voice_notes, "analyze", side_effect=revoke):
+            jobs.run_one(self.model)
+        self.assertEqual(self.status()["jobs"][0]["state"], "已取消")
+        self.assertFalse(self.model.messages(base.B, 1, "账号异常", 80)["rows"])
+        self.assertNotIn("账号异常", str(self.items()))

@@ -8,11 +8,13 @@ from pathlib import Path
 import re
 import sqlite3
 import subprocess
-import tempfile
 import time
 
 import wechat_desk as desk
+import wechat_intake as intake
 import wechat_ledger as ledger
+import wechat_voice as voice
+import wechat_voice_notes as voice_notes
 
 
 def project(model, item):
@@ -192,20 +194,64 @@ def video_text(model, session, ref, duration, ocr):
     return ""
 
 
-def enrich(db, session, job, output, now):
-    """Only supplement unedited intake tickets. No model calls or sends from OCR."""
+def enrich(db, session, job, output, now, transcripts=(), incomplete=False):
+    """Never overwrite human edits. Escalate risky content even if the ticket changed."""
     item = ledger.get(db, session, job["task"])
-    if item["version"] != job["version"] or item["status"] != "待确认" or item["parent"]:
-        return "工单已调整，附件结果仅供核对。\n" + output
     content = "\n".join(
         line.partition(" · ")[2] if line.startswith("message_") else line for line in output.splitlines()
     )
+    spoken = "\n".join(result["text"] for _, result in transcripts)
+    evidence = content + "\n" + spoken
+    risk = desk.RISK.search(evidence) or desk.bug_fields(evidence)["severity"] == "P0"
+    if risk:
+        db.execute(
+            """UPDATE desk_inbox SET state='需人工',note='附件含敏感事项或紧急故障，请核对原件'
+            WHERE session=? AND ref IN (SELECT ref FROM desk_sources WHERE task=?)""",
+            (session, item["id"]),
+        )
+    if risk or incomplete:
+        db.execute(
+            """UPDATE drafts SET status='已忽略' WHERE session=? AND status='待审核'
+            AND source IN (SELECT ref FROM desk_sources WHERE task=?)""",
+            (session, item["id"]),
+        )
+    if item["version"] != job["version"] or item["status"] != "待确认" or item["parent"]:
+        return "工单已调整，附件结果仅供核对。\n" + output
+    if incomplete:
+        return output
+
+    updates = {}
+    if spoken:
+        if item["detail"] == "[语音 · 待核对]" and len(transcripts) == 1:
+            key = transcripts[0][0]
+            row = dict(ref=key[1], kind=34, _body=spoken, _transcribed=True)
+            parts = intake.cases([row], spoken)
+            for _, fragment in parts[1:]:
+                candidate = ledger.classify(fragment, key[2])
+                if candidate:
+                    if key[2] > now + 300:
+                        candidate.pop("occurred", None)
+                    candidate.update(
+                        project=item["project"],
+                        source=key[1],
+                        sender=key[3],
+                        reason="同条语音拆分，待核对原音",
+                    )
+                    extra = ledger.save(db, session, candidate, now)
+                    db.execute("INSERT INTO desk_shared VALUES(?,?,?)", (extra["id"], session, key[1]))
+            spoken = parts[0][1]
+            content = spoken
+        updates["detail"] = (
+            item["detail"].replace("[语音 · 待核对]", "").strip() + "\n[语音转写 · 待核对]\n" + spoken
+        ).strip()[:4000]
+
     text = item["detail"] + "\n" + content
-    possible = ledger.classify(text, now)
-    if not possible and not desk.RISK.search(content):
+    possible = ledger.classify(text, item["requested"] or now)
+    if not possible and not risk and not updates:
         return output
     possible = possible or dict(category="跟进")
-    updates = {}
+    if spoken and possible.get("due") and not item["due"]:
+        updates["due"] = possible["due"]
     if item["category"] == "跟进" and possible["category"] in ("故障", "需求", "需求变更"):
         updates.update(category=possible["category"], priority=possible["priority"])
         if item["title"].startswith("["):
@@ -224,14 +270,8 @@ def enrich(db, session, job, output, now):
             updates["priority"] = {"P0": "紧急", "P1": "高", "P2": "普通", "P3": "低"}[
                 fields["severity"]
             ]
-    if desk.RISK.search(content) or possible.get("severity") == "P0":
+    if risk:
         updates["priority"] = "紧急"
-        db.execute("UPDATE desk_inbox SET state='需人工' WHERE task=?", (item["id"],))
-        db.execute(
-            """UPDATE drafts SET status='已忽略' WHERE session=? AND status='待审核'
-            AND source IN (SELECT ref FROM desk_inbox WHERE task=?)""",
-            (session, item["id"]),
-        )
     if updates:
         ledger.save(
             db,
@@ -247,7 +287,7 @@ def enrich(db, session, job, output, now):
     return "结合原消息识别为 " + possible["category"] + "，请核对原件。\n" + output
 
 
-def media(model, item, refs):
+def media(model, item, refs, transcripts):
     import wechat_assistant as assistant
 
     msgs = {m["ref"]: m for m in model.messages(item["session"], 0, "", 5000)["rows"]}
@@ -255,7 +295,7 @@ def media(model, item, refs):
     for row in refs:
         ref = row["ref"]
         msg = msgs.get(ref)
-        if not msg or msg["time"] != row["stamp"]:
+        if not msg or msg["time"] != row["stamp"] or msg["kind"] != row["kind"] or msg["mine"]:
             result.append(ref + " · 原消息不可用")
             continue
         kind = msg["kind"]
@@ -267,18 +307,16 @@ def media(model, item, refs):
                     model, item["session"], ref, msg.get("card", {}).get("duration"), assistant.ocr
                 )
             elif kind == 34:
-                weights = Path.home() / ".cache/whisper/base.pt"
-                if not weights.is_file():
-                    raise ValueError("本机未配置语音模型")
-                import whisper
-
-                voice = model.attachments.resolve(item["session"], ref, "voice")
-                with tempfile.NamedTemporaryFile() as f:
-                    f.write(voice["payload"])
-                    f.flush()
-                    content = whisper.load_model(str(weights), device="cpu").transcribe(
-                        f.name, fp16=False
-                    )["text"]
+                key = voice_notes.identity(model, item["session"], ref, msg["time"])
+                if key[3] != row["original_sender"]:
+                    raise voice.VoiceError("语音发送人不匹配")
+                content = msg.get("card", {}).get("detail")
+                if content:
+                    result_text = dict(text=content, engine="已转写")
+                else:
+                    result_text = voice_notes.analyze(model, key)
+                    content = result_text["text"]
+                transcripts.append((key, result_text))
             elif kind == 49:
                 content = (
                     model.attachments.resolve(item["session"], ref, "document").get("text")
@@ -287,8 +325,15 @@ def media(model, item, refs):
             else:
                 continue
             result.append(
-                ref + " · " + (content.replace("\0", "").strip()[:1200] or "未读到内容，需人工核对")
+                ref
+                + " · "
+                + (
+                    content.replace("\0", "").strip()[: 4000 if kind == 34 else 1200]
+                    or "未读到内容，需人工核对"
+                )
             )
+        except voice.VoiceError as exc:
+            result.append(ref + " · " + str(exc) + "，需人工核对")
         except Exception:
             result.append(ref + " · 本地解析不可用，需人工核对")
     if not result:
@@ -304,6 +349,17 @@ def run_one(model):
     with connect(model.data, True) as db:
         db.execute("BEGIN IMMEDIATE")
         row = db.execute("SELECT * FROM desk_jobs WHERE state='排队中' ORDER BY id LIMIT 1").fetchone()
+        if not row:
+            # WeChat sometimes commits the transcript after the original voice event.
+            row = db.execute(
+                """SELECT j.* FROM desk_jobs j JOIN tasks t ON j.task=t.id
+                WHERE j.kind='附件分析' AND j.state='需复核' AND j.attempts BETWEEN 1 AND 2
+                AND j.updated + CASE j.attempts WHEN 1 THEN 30 ELSE 120 END <= ?
+                AND t.status='待确认' AND EXISTS (
+                    SELECT 1 FROM desk_inbox i WHERE i.task=j.task AND i.kind=34)
+                ORDER BY j.updated LIMIT 1""",
+                (now,),
+            ).fetchone()
         if not row:
             return False
         session = row["session"]
@@ -321,11 +377,21 @@ def run_one(model):
             db.execute("UPDATE desk_jobs SET state='已取消',updated=? WHERE id=?", (now, row["id"]))
             return True
         refs = db.execute(
-            "SELECT * FROM desk_sources WHERE task=? AND kind!=1 ORDER BY seq", (item["id"],)
+            """SELECT s.*, i.sender AS original_sender FROM desk_sources s JOIN desk_inbox i USING(session,ref)
+            WHERE s.task=? AND s.kind!=1 ORDER BY s.seq""",
+            (item["id"],),
         ).fetchall()
-        db.execute("UPDATE desk_jobs SET state='运行中',updated=? WHERE id=?", (now, row["id"]))
+        db.execute(
+            """UPDATE desk_jobs SET state='运行中',updated=?,attempts=attempts+1 WHERE id=?""",
+            (now, row["id"]),
+        )
+    transcripts = []
     try:
-        output = media(model, item, refs) if row["kind"] == "附件分析" else inspect_project(model, item)
+        output = (
+            media(model, item, refs, transcripts)
+            if row["kind"] == "附件分析"
+            else inspect_project(model, item)
+        )
         state = "需复核" if "需人工核对" in output or "原消息不可用" in output else "待审核"
     except Exception as exc:
         state = "失败"
@@ -338,10 +404,13 @@ def run_one(model):
             (row["id"], session, row["task"], row["created"], row["kind"]),
         ).fetchone():
             return True
-        if desk.policy(db, session)["revision"] != cfg["revision"]:
+        if session in model.deleted or desk.policy(db, session)["revision"] != cfg["revision"]:
             state, output = "已取消", "处理期间权限已变化"
         elif row["kind"] == "附件分析" and state != "失败":
-            output = enrich(db, session, row, output, int(time.time()))
+            for key, result in transcripts:
+                if result["engine"] != "已转写":
+                    voice_notes.save_text(db, key, result)
+            output = enrich(db, session, row, output, int(time.time()), transcripts, state == "需复核")
         db.execute(
             "UPDATE desk_jobs SET state=?,result=?,updated=? WHERE id=? AND state='运行中'",
             (state, output, int(time.time()), row["id"]),

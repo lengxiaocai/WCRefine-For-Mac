@@ -886,7 +886,9 @@ function summary() {
       const result = await api("messages", { session: v.session, days: +v.days, limit: 5000 });
       if (!$("#modal").open || !$("#editor select[name=days]")) return false;
       const rows = result.rows;
-      const text = rows.filter((r) => [1, 49].includes(r.kind) && r.text.trim().length >= 3);
+      const text = rows.filter((r) => [1, 49].includes(r.kind) || (r.kind === 34 && r.card?.detail))
+        .map((r) => r.kind === 34 ? { ...r, text: "[语音转写 · 待核对] " + r.card.detail } : r)
+        .filter((r) => r.text.trim().length >= 3);
       const extract = (re) =>
         [
           ...new Set(
