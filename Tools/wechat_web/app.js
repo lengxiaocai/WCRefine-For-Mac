@@ -722,7 +722,10 @@ async function reload(force = false) {
       force = true;
     }
     if (!before) {
+      const draft = !paused() && readOpenReply();
+      if (draft) sid = draft.session;
       show("chat");
+      if (draft) composeReply(null, draft);
       return;
     }
     drawNav();
@@ -1037,11 +1040,11 @@ function confirmDelete(id) {
   $("#editor .actions [data-do=close]").focus();
   watchAvatars($("#editor"));
 }
-async function sendReply(s, text, replyRef = "") {
+async function sendReply(s, text, replyRef = "", replyScope = data.state.replyScope) {
   if (!text) throw Error("请输入回复内容");
   if (new TextEncoder().encode(text).length > 4000) throw Error("回复过长，请缩短内容或取消引用");
   try {
-    const result = await api("send", { session: s.id, name: s.name, text, replyRef });
+    const result = await api("send", { session: s.id, name: s.name, text, replyRef, replyScope });
     if (result.submitted) return;
   } catch (error) {
     if (error.unknown !== undefined) throw error;
@@ -1054,7 +1057,35 @@ function replyText() {
   if (!body) throw Error("请输入回复内容");
   return (f.elements.includeQuote?.checked ? f.dataset.quote + "\n" : "") + body;
 }
-function composeReply(message) {
+// Keep the open composer in this tab's session storage until submission or dismissal.
+const replyKey = "openReply";
+function storeOpenReply(draft) {
+  try {
+    if (draft) sessionStorage.setItem(replyKey, JSON.stringify(draft));
+    else sessionStorage.removeItem(replyKey);
+  } catch {
+    toast("浏览器无法暂存回复，请先复制内容");
+  }
+}
+function readOpenReply() {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(replyKey));
+    if (!saved) return null;
+    const age = Date.now() - saved.at;
+    if (
+      data.state.replyScope && saved.scope === data.state.replyScope && find(saved.session) &&
+      age >= 0 && age < 86400000 &&
+      typeof saved.answer === "string" && saved.answer.trim() && saved.answer.length <= 4000 &&
+      typeof saved.quote === "string" && typeof saved.ref === "string" &&
+      typeof saved.pending === "boolean" && typeof saved.include === "boolean"
+    ) return saved;
+  } catch {
+    // A damaged browser entry must not prevent loading the inbox.
+  }
+  storeOpenReply(null);
+  return null;
+}
+function composeReply(message, saved = null) {
   const session = sid,
     s = find(session);
   if (!s) return toast("请先选择会话");
@@ -1064,7 +1095,16 @@ function composeReply(message) {
         .slice(0, 140)
     : "";
   const direct = canUse(s, "send");
-  const quote = message ? "「" + message.who + "：" + excerpt + "」" : "";
+  const quote = saved?.quote ?? (message ? "「" + message.who + "：" + excerpt + "」" : "");
+  const ref = saved?.ref ?? message?.ref ?? "";
+  const scope = data.state.replyScope;
+  let pending = saved?.pending ?? false;
+  function remember() {
+    if (!input.isConnected || !$("#modal").open) return;
+    const answer = input.value;
+    const include = !!$("#editor [name=includeQuote]")?.checked;
+    storeOpenReply(answer.trim() ? { scope, session, answer, quote, ref, include, pending, at: Date.now() } : null);
+  }
   modal(
     "回复消息",
     '<div class="replyTarget">' +
@@ -1074,30 +1114,62 @@ function composeReply(message) {
       '</b><small class="cut">' +
       esc((s.name !== title(s) ? s.name + " · " : "") + session) +
       "</small></div></div>" +
-      (message
+      (quote
         ? "<blockquote>" +
           withFaces(quote) +
           "</blockquote>" +
-          check("includeQuote", "附上这段原文（纯文字）", true)
+          check("includeQuote", "附上这段原文（纯文字）", saved?.include ?? true)
         : "") +
-      field("回复内容", "answer", "", 4000, 5, true) +
+      field("回复内容", "answer", saved?.answer ?? "", 4000, 5, true) +
       (direct
         ? '<div class="note">发送后将直接提交给微信，含引用最多 4000 个 UTF-8 字节。</div>'
         : '<div class="note">当前会话未连接发送接口。可复制后在微信粘贴发送。</div>'),
     direct ? "发送" : "复制回复",
     async () => {
       const text = replyText();
-      const input = $("#editor textarea");
-      if (direct) await sendReply(s, text, message?.ref);
-      else await navigator.clipboard.writeText(text);
-      if (input.isConnected) $("#modal").close();
+      if (direct) {
+        // A reload while the request is in flight must not enable a duplicate send.
+        pending = true;
+        remember();
+        input.readOnly = true;
+        if (includeQuote) includeQuote.disabled = true;
+        try {
+          await sendReply(s, text, ref, scope);
+        } catch (error) {
+          pending = !!error.unknown;
+          input.readOnly = pending;
+          if (includeQuote) includeQuote.disabled = pending;
+          remember();
+          throw error;
+        }
+      } else await navigator.clipboard.writeText(text);
+      if (input.isConnected) {
+        storeOpenReply(null);
+        $("#modal").close();
+      }
       toast(direct ? "已提交微信，请在微信核对发送结果" : "回复已复制，尚未发送");
       return false;
     },
     direct ? btn("copyReply", "复制回复", "copy") : "",
   );
+  const input = $("#editor textarea");
+  const includeQuote = $("#editor [name=includeQuote]");
+  input.addEventListener("input", remember);
+  includeQuote?.addEventListener("change", remember);
+  $("#modal").addEventListener("close", () => storeOpenReply(null), { once: true });
+  if (saved) {
+    $("#failure").hidden = false;
+    $("#failure").textContent = pending
+      ? "已恢复上次未确认发送的回复，请先核对微信聊天记录，避免重复发送"
+      : "已恢复此标签页的未发回复，请核对收件人和内容";
+    if (direct && pending) {
+      input.readOnly = true;
+      if (includeQuote) includeQuote.disabled = true;
+      $("#editor [type=submit]").disabled = true;
+    }
+  }
   $("#editor").dataset.quote = quote;
-  $("#editor textarea").focus();
+  input.focus();
   watchAvatars($("#editor"));
 }
 async function act(b) {

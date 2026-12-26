@@ -418,6 +418,45 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual(page.locator(".person").count(),1)
             browser.close()
 
+    def test_reload_preserves_only_open_reply_for_same_account_and_recipient(self):
+        env = fixture.ConsoleTests()
+        self.addCleanup(env.doCleanups)
+        env.setUp()
+        env.model.bridge.probe = mock.Mock(return_value=(None, ["send"]))
+        env.model.bridge.submit = mock.Mock()
+        with sync_playwright() as driver:
+            browser = driver.chromium.launch(executable_path=str(CHROME), headless=True)
+            page = browser.new_page()
+            page.set_default_timeout(5000)
+            page.goto((env.root / "微信会话管理.html").as_uri())
+            page.locator('#people [data-id="123@chatroom"]').click()
+            page.locator(".line [data-do=compose]").first.click()
+            page.locator("#editor textarea").fill("<草稿>\n未提交")
+            page.locator("[name=includeQuote]").uncheck()
+            quote = page.inner_text("#editor blockquote")
+            page.reload()
+            page.locator("#failure").filter(has_text="已恢复").wait_for()
+            self.assertIn(fixture.ROOM, page.inner_text("#editor .replyTarget"))
+            self.assertEqual(page.input_value("#editor textarea"), "<草稿>\n未提交")
+            self.assertEqual(page.inner_text("#editor blockquote"), quote)
+            self.assertFalse(page.is_checked("[name=includeQuote]"))
+            self.assertTrue(page.is_enabled("#editor [type=submit]"))
+            with page.expect_response("**/api/overview"):
+                page.keyboard.press("Escape")
+            self.assertIsNone(page.evaluate("sessionStorage.getItem('openReply')"))
+            page.locator(".toolbar [data-do=compose]").click()
+            page.locator("#editor textarea").fill("账号切换")
+            old_scope = env.model.reply_scope
+            env.model.reply_scope = "new-account"
+            self.assertIn("账号已变化", env.model.submit_chat("send", dict(
+                name="产品交流小组", text="账号切换", replyScope=old_scope), fixture.ROOM)["error"])
+            page.reload()
+            page.locator(".person").first.wait_for()
+            self.assertFalse(page.is_visible("#modal"))
+            self.assertIsNone(page.evaluate("sessionStorage.getItem('openReply')"))
+            env.model.bridge.submit.assert_not_called()
+            browser.close()
+
     def test_unknown_send_retains_reply_without_automatic_retry(self):
         env = fixture.ConsoleTests()
         self.addCleanup(env.doCleanups)
@@ -437,6 +476,11 @@ class WorkspaceTests(unittest.TestCase):
             self.assertTrue(page.locator("#editor [type=submit]").is_disabled())
             self.assertTrue(page.locator("[data-do=copyReply]").is_enabled())
             self.assertEqual(page.input_value("#editor textarea"), "待核对的回复")
+            page.reload()
+            page.locator("#failure").filter(has_text="未确认发送").wait_for()
+            self.assertEqual(page.input_value("#editor textarea"), "待核对的回复")
+            self.assertTrue(page.is_disabled("#editor [type=submit]"))
+            self.assertTrue(page.is_enabled("[data-do=copyReply]"))
             page.evaluate("document.querySelector('#editor').requestSubmit()")
             env.model.submit_chat.assert_called_once()
             browser.close()
@@ -473,6 +517,7 @@ class WorkspaceTests(unittest.TestCase):
             page.locator("#editor textarea").fill("回复内容")
             page.locator("#editor [type=submit]").click()
             page.locator("#modal").wait_for(state="hidden")
+            self.assertIsNone(page.evaluate("sessionStorage.getItem('openReply')"))
             args = bridge.submit.call_args.args
             self.assertEqual(args[:2], ("send", fixture.ROOM))
             self.assertTrue(args[2].endswith("」\n回复内容"))

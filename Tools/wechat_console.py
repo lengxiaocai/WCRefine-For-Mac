@@ -2,6 +2,7 @@
 import contextlib
 from collections import OrderedDict, namedtuple
 import datetime as dt
+import hashlib
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -93,6 +94,7 @@ class Console:
         self.desk_beat = 0
         with connect(self.store) as s:
             self.account = s.execute("SELECT account FROM monitor").fetchone()[0]
+        self.reply_scope = hashlib.sha256(("console-reply:" + self.account).encode()).hexdigest()
         self.bridge = wechat_native.Bridge(self.root, self.account)
         self.command_lock = threading.Lock()
         with connect(self.data, True) as db:
@@ -313,6 +315,7 @@ class Console:
             changes = {r[0]:r[1:] for r in db.execute("SELECT session,max(id),max(time) FROM events GROUP BY session")}
         state["pid"] = events.running_pid(Path(str(self.store)+".pid"))
         state["warning"] = self.warning
+        state["replyScope"] = self.reply_scope
         _, state["nativeActions"] = self.bridge.probe()
         try:
             with (self.store.parent/"events-login.plist").open("rb") as f:
@@ -601,6 +604,8 @@ class Console:
             return {"error": "会话信息已变化，请刷新后再试"}
         text = ""
         if action == "send":
+            if request.get("replyScope", self.reply_scope) != self.reply_scope:
+                return {"error": "微信账号已变化，请刷新后核对回复对象"}
             text = clean(request, "text", 4000, True)
             if len(text.encode()) > 4000:
                 return {"error": "含引用的回复不能超过 4000 个 UTF-8 字节，请缩短内容"}
