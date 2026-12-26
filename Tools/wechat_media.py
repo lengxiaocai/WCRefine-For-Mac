@@ -422,7 +422,7 @@ class MediaResolver:
             "language": result.get("language", "unknown"),
         }
 
-    def resolve_voice(self, info, local_id=None):
+    def resolve_voice(self, info, local_id=None, *, existing_text=""):
         base = {"kind": "voice"}
         if info.get("voiceformat") is not None:
             base["voice_format"] = str(info["voiceformat"])
@@ -481,7 +481,7 @@ class MediaResolver:
                 base["voice_error"] = str(exc)
         else:
             base["voice_error"] = "无法识别语音数据格式"
-        if base.get("voice_path") and self.transcribe_voice:
+        if base.get("voice_path") and self.transcribe_voice and not existing_text:
             try:
                 result = self._transcribe(base["voice_path"])
                 base["voice_text"] = result["text"]

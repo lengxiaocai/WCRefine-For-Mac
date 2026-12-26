@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 import xml.etree.ElementTree as ET
 
 import wechat_doc
+import wechat_voice
 import wechat_history as history
 import wechat_image as images
 import wechat_media as media
@@ -167,6 +168,9 @@ def describe(kind, subtype, raw, packed, local_id, created, sender):
         v=history._parse_voice_message_info(text)
         c["duration"]=round(v.get("voicelength",0)/1000,1)
         c["action"]="voice"
+        transcript=wechat_voice.native_text(packed)
+        if transcript:
+            c.update(detail=transcript,source="微信转写 · 待核对")
         private=dict(kind="voice",i=local_id,time=created)
     if kind in (43,62):
         info=history._parse_video_message_info(text)

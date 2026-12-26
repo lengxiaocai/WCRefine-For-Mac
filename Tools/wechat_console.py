@@ -429,7 +429,7 @@ class Console:
                 server = "server_id" if "server_id" in columns else "NULL"
                 for i,t,k,s,c,z,attachment,server_id in db.execute(
                     'SELECT local_id,create_time,local_type,real_sender_id,message_content,'
-                    'WCDB_CT_message_content,CASE WHEN (local_type&4294967295) IN (3,43,62) THEN %s END,%s FROM "%s" '
+                    'WCDB_CT_message_content,CASE WHEN (local_type&4294967295) IN (3,34,43,62) THEN %s END,%s FROM "%s" '
                     'WHERE create_time>=? ORDER BY create_time DESC,local_id DESC' % (packed,server,table),
                     (cutoff,)):
                     sender = names.get(s,"")

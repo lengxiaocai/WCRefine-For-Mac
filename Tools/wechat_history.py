@@ -552,9 +552,15 @@ def _parse_message(row, id_to_username, self_username, split_sender_prefix,
                 for key, value in info.items():
                     parsed["video_" + key] = value
         elif base_type == 34:
+            import wechat_voice
+
             info = _parse_voice_message_info(text)
+            transcript = wechat_voice.native_text(packed_info_data)
+            if transcript:
+                parsed.update(voice_text=transcript, voice_source="微信转写")
+                parsed["text"] = "[语音] " + transcript
             if media_resolver is not None:
-                parsed.update(media_resolver.resolve_voice(info, local_id))
+                parsed.update(media_resolver.resolve_voice(info, local_id, existing_text=transcript))
             else:
                 parsed["kind"] = "voice"
                 for key, value in info.items():
