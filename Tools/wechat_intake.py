@@ -41,6 +41,8 @@ def close_project(db, session, marks, old_project):
 
 
 def project_for(db, session, ref, current):
+    if not re.fullmatch(r"message_[0-9]+[.]db#[0-9]{1,18}", ref):
+        return current
     shard, local = ref.rsplit("#", 1)
     row = db.execute(
         """SELECT project FROM desk_routes WHERE session=? AND shard=? AND through_id>=?
@@ -73,7 +75,9 @@ def cases(rows, body):
     for row in rows:
         text = row["_body"]
         # A heading and its description are one request even when separated by punctuation.
-        fragments = BREAK.split(text, maxsplit=15) if row["kind"] == 1 else [text]
+        fragments = (
+            BREAK.split(text, maxsplit=15) if row["kind"] == 1 or row.get("_transcribed") else [text]
+        )
         for i in range(len(fragments) - 2, -1, -1):
             if re.fullmatch(
                 r"(?:另一个|还有一个|另外一个|新增|第二个|第一个)?(?:需求|问题|故障|bug)\s*[:：]?",
@@ -119,6 +123,45 @@ def cases(rows, body):
     # Never normalize punctuation into an exact FAQ match.
     if len(result) == 1:
         return [(rows, body)]
+    return result
+
+
+def matched_tasks(db, session, pieces):
+    """Match each prior ticket once, even if several intents share the same source."""
+    existing = {}
+    for part, _ in pieces:
+        for row in part:
+            ref = row["ref"]
+            if ref not in existing:
+                existing[ref] = db.execute(
+                    "SELECT id,detail,category FROM tasks WHERE session=? AND source=? ORDER BY id",
+                    (session, ref),
+                ).fetchall()
+    result = [None] * len(pieces)
+    used = set()
+    # Reserve exact matches before matching manually edited or older unsplit items.
+    for rank in range(3):
+        for i, (part, text) in enumerate(pieces):
+            if result[i] is not None:
+                continue
+            for row in part:
+                match = next(
+                    (
+                        task
+                        for task in existing[row["ref"]]
+                        if task["id"] not in used
+                        and (
+                            rank == 2
+                            or task["detail"] == text[:4000]
+                            or (rank == 1 and task["category"] == category(text))
+                        )
+                    ),
+                    None,
+                )
+                if match:
+                    result[i] = match["id"]
+                    used.add(match["id"])
+                    break
     return result
 
 

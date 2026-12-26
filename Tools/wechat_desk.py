@@ -145,6 +145,11 @@ def configure(db, session, req, old, watching, high):
         db.execute(
             "UPDATE desk_outbox SET state='转人工' WHERE session=? AND state='待核对'", (session,)
         )
+    if not cfg["media"]:
+        db.execute(
+            "UPDATE desk_inbox SET state='已停用' WHERE session=? AND kind!=1 AND state IN ('待处理','重试','待复核')",
+            (session,),
+        )
     if not watching:
         db.execute(
             "UPDATE desk_inbox SET state='已停用' WHERE session=? AND state IN ('待处理','重试')",
@@ -324,9 +329,21 @@ def read_group(model, rows):
         if any(r["text"] is None for r in texts):
             raise ValueError("正文暂缺")
     bodies = {r["ref"]: r["text"] for r in texts}
+    if any(r["kind"] == 34 for r in rows):
+        voices = {
+            (m["ref"], m["time"], m["sender"]): m["card"]["detail"]
+            for m in model.messages(rows[0]["session"], 0, "", 5000)["rows"]
+            if m["kind"] == 34 and m.get("card", {}).get("detail")
+        }
+        for r in rows:
+            if r["kind"] == 34:
+                text = voices.get((r["ref"], r["stamp"], r["sender"]))
+                if text:
+                    r["_transcribed"] = True
+                    bodies[r["ref"]] = text
     parts = []
     for r in rows:
-        if r["kind"] == 1:
+        if r["ref"] in bodies:
             part = bodies[r["ref"]].strip()
         else:
             part = "[" + MEDIA[r["kind"]] + " · 待核对]"
@@ -402,16 +419,10 @@ def finish(model, session, cfg, rows, body, now):
             return
         current = ledger.default_project(model, session, client)
         project = rows[0]["project"] if rows[0]["project"] is not None else current
-        before = {
-            r["ref"]: db.execute(
-                "SELECT id FROM tasks WHERE session=? AND source=?", (session, r["ref"])
-            ).fetchone()
-            for r in rows
-        }
         pieces = intake.cases(rows, body)
         multiple = len(pieces) > 1
-        for part, text in pieces:
-            existing = next((before[r["ref"]][0] for r in part if before[r["ref"]]), None)
+        previous = intake.matched_tasks(db, session, pieces)
+        for (part, text), existing in zip(pieces, previous):
             human = (
                 not session.endswith("@chatroom")
                 and db.execute(
@@ -462,6 +473,8 @@ def save_case(db, session, cfg, rows, body, now, project, switched, latest, huma
     task = existing
     state = "已登记" if task else "已忽略"
     note = "正文过长，详情仅列前 4000 字，请核对相关消息" if len(body) > 4000 else ""
+    if any(r.get("_transcribed") for r in rows):
+        note += " 语音转写，需核对原音"
     if item and not task and not body.startswith("[AI]"):
         linked, context = insights.link(
             db,
@@ -514,7 +527,11 @@ def save_case(db, session, cfg, rows, body, now, project, switched, latest, huma
             and not handoff
         ):
             enqueue(db, saved, "项目排查", now)
-        if not switched and cfg["media"] and any(r["kind"] != 1 for r in rows):
+        if (
+            not switched
+            and cfg["media"]
+            and any(r["kind"] != 1 and not r.get("_transcribed") for r in rows)
+        ):
             enqueue(db, saved, "附件分析", now)
         if switched:
             note += " 项目已切换，仅登记原项目"

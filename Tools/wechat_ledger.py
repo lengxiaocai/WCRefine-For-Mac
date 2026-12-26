@@ -386,29 +386,34 @@ def classify(value, when):
 
 
 def propose(db, session, rows, project="", commit=False):
+    import wechat_intake as intake
+
     if commit and not db.in_transaction:
         db.execute("BEGIN IMMEDIATE")
     results = []
     for r in rows:
-        if r["mine"] or r["kind"] != 1 or not r.get("text"):
+        voice = r["kind"] == 34
+        body = r.get("card", {}).get("detail") if voice else r.get("text")
+        if r["mine"] or r["kind"] not in (1, 34) or not body:
             continue
-        candidate = classify(r["text"], r["time"])
-        if (
-            not candidate
-            or db.execute(
-                """SELECT 1 FROM tasks WHERE session=? AND source=? UNION ALL
-                   SELECT 1 FROM desk_inbox WHERE session=? AND ref=? AND task IS NOT NULL""",
-                (session, r["ref"], session, r["ref"]),
-            ).fetchone()
-        ):
+        if db.execute(
+            "SELECT 1 FROM desk_inbox WHERE session=? AND ref=? AND task IS NOT NULL",
+            (session, r["ref"]),
+        ).fetchone():
             continue
-        candidate.update(
-            project=project,
-            source=r["ref"],
-            sender=r.get("sender") or "",
-            reason="本机规则提取，时间及内容待核对",
-        )
-        results.append(save(db, session, candidate) if commit else candidate)
+        pieces = intake.cases([dict(r, _body=body, _transcribed=voice)], body)
+        previous = intake.matched_tasks(db, session, pieces)
+        for (_, text), existing in zip(pieces, previous):
+            candidate = classify(text, r["time"])
+            if not candidate or existing:
+                continue
+            candidate.update(
+                project=intake.project_for(db, session, r["ref"], project),
+                source=r["ref"],
+                sender=r.get("sender") or "",
+                reason="语音转写提取，需核对原音" if voice else "本机规则提取，时间及内容待核对",
+            )
+            results.append(save(db, session, candidate) if commit else candidate)
     return results
 
 

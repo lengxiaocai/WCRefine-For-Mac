@@ -233,3 +233,62 @@ class IntakeTests(unittest.TestCase):
             result = desk.metrics(db, self.now - 100, self.now, B)["finance"]
         self.assertEqual(result["USD"]["paid"], "-100.00")
         self.assertEqual(result["CNY"]["paid"], "700.00")
+
+    def test_voice_history_then_live_shares_sources_and_projects(self):
+        from test_wechat_voice import packed_text
+
+        self.watch(B, media=True)
+        self.model.handle("extract", dict(session=B, days=1))
+        table = console.events.table_for(B)
+        self.env.con.execute(f"ALTER TABLE {table} ADD COLUMN packed_info_data BLOB")
+        self.add("<msg><voicemsg/></msg>", B, kind=34)
+        self.env.con.execute(
+            f"UPDATE {table} SET packed_info_data=? WHERE local_type=34",
+            (packed_text("导出闪退；另一个需求，希望增加打印按钮"),),
+        )
+        self.model.handle("client", dict(session=B, project="新项目"))
+        preview = self.cli("scan", "--session", B, "--days", "1")
+        self.assertCountEqual([i["category"] for i in preview["items"]], ["需求", "故障"])
+        self.assertEqual(self.model.handle("extract", dict(session=B, days=1))["count"], 2)
+        self.run_at()
+        items = [t for t in self.items() if t["source"].endswith("#2")]
+        self.assertEqual(len(items), 2)
+        for item in items:
+            self.assertEqual(item["project"], "产品")
+            self.assertEqual(
+                len(self.model.handle("evidence", dict(session=B, id=item["id"]))["refs"]), 1
+            )
+        self.assertFalse(self.model.handle("extract", dict(session=B, days=1))["count"])
+        self.model.submit_chat.assert_not_called()
+
+    def test_two_requirements_from_same_message_preserve_manual_edit(self):
+        self.watch(B)
+        self.model.handle("extract", dict(session=B, days=1))
+        self.add("希望增加导出；另外希望增加打印", B)
+        self.assertEqual(self.model.handle("extract", dict(session=B, days=1))["count"], 2)
+        item = next(t for t in self.items() if "打印" in t["detail"])
+        self.model.handle("task", dict(session=B, id=item["id"], version=1, detail="人工补充说明"))
+        self.assertFalse(self.model.handle("extract", dict(session=B, days=1))["count"])
+        self.run_at()
+        self.assertEqual(len(self.items()), 3)
+        self.assertIn("人工补充说明", [t["detail"] for t in self.items()])
+        self.assertEqual(len(self.model.handle("evidence", dict(session=B, id=item["id"]))["refs"]), 1)
+
+    def test_live_native_voice_classifies_without_audio_or_sending(self):
+        from test_wechat_voice import packed_text
+
+        self.watch(
+            B, mode="智能客服", question="如何打印？", answer="选择打印", authorizeFaq=True, media=True
+        )
+        table = console.events.table_for(B)
+        self.env.con.execute(f"ALTER TABLE {table} ADD COLUMN packed_info_data BLOB")
+        self.add("<msg><voicemsg/></msg>", B, kind=34)
+        self.env.con.execute(
+            f"UPDATE {table} SET packed_info_data=? WHERE local_type=34",
+            (packed_text("希望增加打印按钮。另一个问题，支付失败"),),
+        )
+        self.run_at()
+        self.assertCountEqual([t["category"] for t in self.items()], ["故障", "需求"])
+        self.assertEqual(self.status()["inbox"][0]["state"], "需人工")
+        self.assertFalse(self.status()["jobs"])
+        self.model.submit_chat.assert_not_called()
