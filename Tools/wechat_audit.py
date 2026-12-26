@@ -55,11 +55,23 @@ def check(model, session, now=None, force=False):
         with connect(model.store) as store:
             store.execute("BEGIN")
             high = store.execute("SELECT coalesce(max(id),0) FROM events").fetchone()[0]
-            # Let normal intake account for all retained events first.
+            # A live event for this conversation must never turn into a historical replay.
             if store.execute("SELECT account FROM monitor").fetchone()[0] != model.account:
                 raise ValueError("账号变化")
-            if high != row["cursor"] or store.execute("SELECT error FROM monitor").fetchone()[0]:
+            cursor = row["cursor"]
+            if high < cursor or store.execute("SELECT error FROM monitor").fetchone()[0]:
                 return False
+            if high > cursor:
+                if store.execute(
+                    "SELECT 1 FROM events WHERE session=? AND id>? LIMIT 1", (session, cursor)
+                ).fetchone():
+                    return False
+                # A missing event could belong to this chat. Let capture mark a gap first.
+                retained = store.execute("SELECT count(*) FROM events WHERE id>?", (cursor,)).fetchone()[
+                    0
+                ]
+                if retained != high - cursor:
+                    return False
             marks = positions(store, session)
         if model.account not in history._accounts_candidates(model.root.parent, None):
             raise ValueError("本地账号变化")
@@ -170,16 +182,22 @@ def run_due(model):
 
     now = int(time.time())
     with connect(model.data) as db:
-        pending = [
-            r[0]
-            for r in db.execute(
-                """SELECT session FROM desk_audit JOIN clients USING(session)
+        pending = db.execute(
+            """SELECT session,due,checked,positions FROM desk_audit JOIN clients USING(session)
             WHERE watching AND due<=? ORDER BY due,session LIMIT 10""",
-                (now,),
+            (now,),
+        ).fetchall()
+    for row in pending:
+        if check(model, row["session"], now):
+            continue
+        # Yield this slot on the next pass without advancing the checkpoint or
+        # shortening the five minute delay set by a failed history read.
+        with connect(model.data, True) as db:
+            db.execute(
+                """UPDATE desk_audit SET due=?
+                WHERE session=? AND due=? AND checked=? AND positions=?""",
+                (now + 10, row["session"], row["due"], row["checked"], row["positions"]),
             )
-        ]
-    for uid in pending:
-        check(model, uid, now)
     if now - getattr(model, "last_alert_check", 0) >= 90:
         model.last_alert_check = now
         alert(model, now)

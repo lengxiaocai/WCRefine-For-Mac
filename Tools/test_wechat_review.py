@@ -278,3 +278,56 @@ class ReviewTests(unittest.TestCase):
         self.assertIn("编号不连续", self.status(A)["profiles"][A]["warning"])
         self.assertTrue(audit.check(self.model, A, self.now + 122, force=True))
         self.assertIn("编号不连续", self.status(A)["profiles"][A]["warning"])
+
+    def test_unrelated_events_do_not_starve_audit_or_consume_live_rows(self):
+        self.watch(B)
+        self.add("其他会话收到新消息", A)
+        self.assertTrue(audit.check(self.model, B, self.now + 5))
+        self.add("导出闪退", B, offset=10)
+        self.assertFalse(audit.check(self.model, B, self.now + 12, force=True))
+        self.run_at(55)
+        self.assertTrue(audit.check(self.model, B, self.now + 60, force=True))
+        self.assertEqual(len(self.items()), 1)
+        self.assertGreater(self.status(B)["inbox"][0]["seq"], 0)
+        self.assertEqual(self.status(B)["profiles"][B]["audit"]["recovered"], 0)
+        self.model.submit_chat.assert_not_called()
+
+    def test_blocked_batch_yields_to_other_customers(self):
+        self.watch(B)
+        with console.connect(self.model.data, True) as db:
+            for i in range(10):
+                uid = f"blocked{i}"
+                db.execute("INSERT INTO clients VALUES(?,'','','',1,0)", (uid,))
+                audit.start(db, uid, {})
+                self.model.deleted.add(uid)
+        with (
+            mock.patch.object(audit, "alert"),
+            mock.patch.object(audit.time, "time", return_value=self.now),
+        ):
+            audit.run_due(self.model)
+            with console.connect(self.model.data) as db:
+                self.assertFalse(
+                    db.execute("SELECT checked FROM desk_audit WHERE session=?", (B,)).fetchone()[0]
+                )
+            audit.run_due(self.model)
+            with console.connect(self.model.data) as db:
+                self.assertEqual(
+                    db.execute("SELECT checked FROM desk_audit WHERE session=?", (B,)).fetchone()[0],
+                    self.now,
+                )
+                self.assertEqual(
+                    db.execute("SELECT count(*) FROM desk_audit WHERE checked=0").fetchone()[0], 10
+                )
+
+    def test_audit_error_backoff_not_overwritten_by_fairness_delay(self):
+        self.watch(B)
+        with (
+            mock.patch.object(audit, "positions", return_value={}),
+            mock.patch.object(audit, "alert"),
+            mock.patch.object(audit.time, "time", return_value=self.now),
+        ):
+            audit.run_due(self.model)
+        with console.connect(self.model.data) as db:
+            row = db.execute("SELECT due, problem FROM desk_audit WHERE session=?", (B,)).fetchone()
+            self.assertEqual(row["due"], self.now + 300)
+            self.assertTrue(row["problem"])
