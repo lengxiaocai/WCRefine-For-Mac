@@ -331,7 +331,8 @@ class MediaResolver:
             raise
         return str(output_path)
 
-    def _decode_silk_to_wav_bytes(self, data):
+    @staticmethod
+    def _decode_silk_to_wav_bytes(data):
         try:
             import pysilk  # type: ignore
         except ImportError as exc:

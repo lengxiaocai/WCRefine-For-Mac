@@ -1168,6 +1168,8 @@ async function act(b) {
       day = 0;
       chat();
       break;
+    case "transcribe":
+    case "copyVoice":
     case "media":
     case "document":
     case "items":

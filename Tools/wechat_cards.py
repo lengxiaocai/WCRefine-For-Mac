@@ -171,7 +171,7 @@ def describe(kind, subtype, raw, packed, local_id, created, sender):
         transcript=wechat_voice.native_text(packed)
         if transcript:
             c.update(detail=transcript,source="微信转写 · 待核对")
-        private=dict(kind="voice",i=local_id,time=created)
+        private=dict(kind="voice",i=local_id,time=created,sender=sender,transcript=transcript,duration=c["duration"])
     if kind in (43,62):
         info=history._parse_video_message_info(text)
         c.update(action="video",duration=info.get("playlength",0),size=info.get("length",0))

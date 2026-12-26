@@ -88,7 +88,10 @@ function renderMessage(m, ref) {
     if (c.action === "video")
       cover =
         '<button type="button" class="cover" data-do="media" ' + attrs + "><span>视频封面</span></button>";
-    buttons = btn("media", c.action === "voice" ? "播放语音" : "播放视频", "", attrs);
+    if (c.action === "voice") {
+      buttons = btn("media", c.imported ? "播放导入音频" : "播放语音", "", attrs);
+      buttons += c.detail ? btn("copyVoice", "复制文字", "copy", attrs) : btn("transcribe", "转文字", "", attrs);
+    } else buttons = btn("media", "播放视频", "", attrs);
   } else if (c.action === "file") {
     buttons = btn("document", "预览", "", attrs) + btn("download", "另存为", "", attrs);
   } else if (c.action === "emoji") {
@@ -212,6 +215,44 @@ async function cover(button, session) {
     if (!poster) button.disabled = false;
   }
 }
+function voiceImport(el, session, m) {
+  if (m.card.imported) return;
+  const info = document.createElement("p"), input = document.createElement("input");
+  info.textContent = "可选择对应的本机音频，确认后保存到此会话簿。支持 SILK、WAV、MP3、M4A、AMR、OGG，最多 6 MB。";
+  input.type = "file";
+  input.accept = ".silk,.wav,.mp3,.m4a,.amr,.ogg";
+  input.setAttribute("aria-label", "选择本机语音");
+  const feedback = document.createElement("p");
+  input.onchange = async () => {
+    const file = input.files[0];
+    if (!file) return;
+    if (!file.size || file.size > 6 * 1024 * 1024) {
+      feedback.textContent = "请选择 6 MB 以内的音频文件";
+      return;
+    }
+    if (!confirm("将此音频保存到本机会话簿并关联这条语音？请确认文件与原消息一致。")) return;
+    input.disabled = true;
+    feedback.textContent = "正在本机转换音频…";
+    try {
+      const audio = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result.split(",")[1]);
+        reader.onerror = () => reject(Error("无法读取文件"));
+        reader.readAsDataURL(file);
+      });
+      await api("importvoice", { session, ref: m.ref, time: m.time, audio });
+      if (session === sid && page === "chat") await loadChat(true);
+      if (el.isConnected) {
+        mediaView.close();
+        toast("音频已保存，可在消息上播放或转文字");
+      }
+    } catch (e) {
+      input.disabled = false;
+      feedback.textContent = e.message;
+    }
+  };
+  el.append(info, input, feedback);
+}
 async function cardAction(b) {
   const action = b.dataset.do,
     session = sid,
@@ -222,6 +263,25 @@ async function cardAction(b) {
   }
   if (!m) return;
   const c = m.card;
+  if (action === "copyVoice") {
+    await navigator.clipboard.writeText(c.detail);
+    return toast("转写文字已复制");
+  }
+  if (action === "transcribe") {
+    const el = panel("语音转文字");
+    el.textContent = "正在本机识别，语音不会上传…";
+    try {
+      const result = await api("transcribe", { session, ref: m.ref, time: m.time });
+      if (el.isConnected) el.textContent = result.engine + " 转写 · 请核对原音\n\n" + result.text;
+      if (session === sid && page === "chat") await loadChat(true);
+    } catch (e) {
+      if (el.isConnected) {
+        el.textContent = e.message;
+        voiceImport(el, session, m);
+      }
+    }
+    return;
+  }
   if (action === "coords") {
     await navigator.clipboard.writeText(c.coordinates);
     toast("坐标已复制");
@@ -291,6 +351,7 @@ async function cardAction(b) {
   } catch (e) {
     if (el.isConnected) {
       el.textContent = e.message;
+      if (c.action === "voice") voiceImport(el, session, m);
       const poster = b.querySelector("img");
       if (poster && c.action === "video") el.prepend(poster.cloneNode());
     }

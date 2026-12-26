@@ -86,3 +86,89 @@ class VoiceTests(unittest.TestCase):
             at.remember(fixture.PEER, "ref", dict(kind="voice", i=7, time=stamp))
             result = at.resolve(fixture.PEER, "ref", "voice")
             self.assertEqual("payload" in result, stamp == 100)
+
+
+def voice_fixture(test):
+    env = fixture.ConsoleTests()
+    test.addCleanup(env.doCleanups)
+    env.setUp()
+    table = fixture.events.table_for(fixture.PEER)
+    env.con.execute(
+        f"INSERT INTO {table} VALUES(NULL,2,unixepoch(),34,?,NULL)",
+        ('<msg><voicemsg voicelength="5000"/></msg>',),
+    )
+    env.scan()
+    return env
+
+
+class VoiceConsoleTests(unittest.TestCase):
+    def test_scoped_import_and_cached_asr(self):
+        import base64
+        from unittest import mock
+
+        env = voice_fixture(self)
+        model = env.model
+        msg = model.messages(fixture.PEER, 1, "", 80)["rows"][-1]
+        args = dict(session=fixture.PEER, ref=msg["ref"], time=msg["time"])
+        self.assertIn("error", model.handle("transcribe", args))
+        self.assertIn("error", model.handle("importvoice", dict(args, audio="!!!!")))
+        raw = voice.wav_bytes(b"\0" * 160000)
+        audio = base64.b64encode(raw).decode()
+        with mock.patch.object(voice, "pcm16", return_value=b"\0" * 160000):
+            self.assertIn("error", model.handle("importvoice", dict(args, audio=audio, time=1)))
+            self.assertTrue(model.handle("importvoice", dict(args, audio=audio))["ok"])
+            self.assertIn("error", model.handle("importvoice", dict(args, audio=audio)))
+        self.assertEqual(model.handle("attachment", dict(args, mode="voice"))["payload"], raw)
+        self.assertIn(
+            "error", model.handle("attachment", dict(args, mode="voice", session=fixture.ROOM))
+        )
+        with mock.patch.object(
+            voice, "recognize", return_value=dict(text="希望按钮放大", engine="SenseVoice")
+        ) as run:
+            for _ in range(2):
+                self.assertEqual(model.handle("transcribe", args)["text"], "希望按钮放大")
+            run.assert_called_once_with(raw)
+        card = model.messages(fixture.PEER, 1, "按钮放大", 80)["rows"][0]["card"]
+        self.assertTrue(card["imported"])
+        self.assertIn("SenseVoice", card["source"])
+        table = fixture.events.table_for(fixture.PEER)
+        env.con.execute(f"UPDATE {table} SET real_sender_id=1 WHERE local_type=34")
+        self.assertFalse(model.messages(fixture.PEER, 1, "按钮放大", 80)["rows"])
+
+    def test_web_voice_fallback_and_copy(self):
+        import test_wechat_web as web
+        from unittest import mock
+
+        if not web.sync_playwright or not web.CHROME.is_file():
+            self.skipTest("requires installed Chrome")
+        env = voice_fixture(self)
+        with (
+            web.sync_playwright() as driver,
+            mock.patch.object(voice, "pcm16", return_value=b"\0" * 160000),
+            mock.patch.object(
+                voice, "recognize", return_value=dict(text="希望增加打印", engine="SenseVoice")
+            ),
+        ):
+            browser = driver.chromium.launch(executable_path=str(web.CHROME), headless=True)
+            page = browser.new_page(viewport={"width": 1440, "height": 860})
+            page.set_default_timeout(5000)
+            errors = []
+            page.on("pageerror", lambda e: errors.append(e.message))
+            page.on("dialog", lambda d: d.accept())
+            page.goto((env.root / "微信会话管理.html").as_uri())
+            page.locator('#people [data-id="wxid_peer"]').click()
+            page.locator('[data-do="transcribe"]').click()
+            page.locator('#mediaView input[type="file"]').set_input_files(
+                dict(name="voice.wav", mimeType="audio/wav", buffer=voice.wav_bytes(b"\0" * 160000))
+            )
+            page.get_by_text("播放导入音频", exact=True).click()
+            page.locator("#mediaView audio").wait_for()
+            page.locator('[data-do="closeMedia"]').click()
+            page.locator('[data-do="transcribe"]').click()
+            page.locator("#mediaView").filter(has_text="希望增加打印").wait_for()
+            page.locator('[data-do="closeMedia"]').click()
+            page.locator(".msgcard").filter(has_text="希望增加打印").locator(
+                '[data-do="copyVoice"]'
+            ).wait_for()
+            self.assertEqual(errors, [])
+            browser.close()

@@ -17,6 +17,8 @@ import time
 import wechat_events as events
 import wechat_expressions as expressions
 import wechat_native
+import wechat_voice_notes as voice_notes
+import wechat_voice
 import wechat_ledger as ledger
 import wechat_desk as desk
 import wechat_intake as intake
@@ -115,6 +117,7 @@ class Console:
             if owners and (len(owners) != 1 or owners[0][0] != self.account):
                 raise ValueError("管理库账号不匹配")
             ledger.migrate(db)
+            voice_notes.migrate(db)
             db.execute("INSERT OR IGNORE INTO owner VALUES(?)", (self.account,))
 
     def index(self, force=False):
@@ -270,7 +273,7 @@ class Console:
                 when = deleted.get(uid, 0)
                 if start <= when <= start + 300:
                     completed.append(uid)
-                    for table in ("prefs", "read_marks", "drafts"):
+                    for table in ("prefs", "read_marks", "drafts", "voice_notes"):
                         db.execute("DELETE FROM " + table + " WHERE session=?", (uid,))
                     if row["include_records"]:
                         for table in ("tasks", "reports", "clients","desk_policy","desk_inbox","desk_jobs","desk_outbox"):
@@ -417,6 +420,8 @@ class Console:
         table = events.table_for(session)
         rows = []
         pending = {}
+        with connect(self.data) as cache:
+            voices = voice_notes.notes(cache, session)
         paths = history._message_db_paths(self.root)
         for path in paths:
             with history._open_db(path, self.root, keys) as db:
@@ -441,6 +446,8 @@ class Console:
                         try:
                             raw=history._decompress_content(c,z)
                             card,private=cards.describe(base,sub,raw,attachment,i,t,sender)
+                            if base==34:
+                                voice_notes.apply(card,voices.get((path.name+"#"+str(i),t,sender)))
                             text=cards.searchable(card)
                         except (TypeError,ValueError,OverflowError):
                             text="["+cards.LABEL.get(base,"其他消息")+" · 内容暂不可读]"
@@ -734,6 +741,12 @@ class Console:
             with connect(self.data, True) as db:
                 db.execute("DELETE FROM deletion_requests WHERE session=?", (session,))
             return {"ok":True}
+        if action in ("transcribe","importvoice") or (action=="attachment" and request.get("mode")=="voice"):
+            try:
+                return voice_notes.handle(self,session,clean(request,"ref",100,True),
+                                          "play" if action=="attachment" else action,request)
+            except wechat_voice.VoiceError as exc:
+                return {"error":str(exc)}
         if action == "attachment":
             return self.attachments.resolve(session,clean(request,"ref",100,True),clean(request,"mode",20,True))
         if action == "image":
@@ -846,7 +859,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(403,{"error":"请使用本机的管理台入口重新打开"})
         try:
             length = int(self.headers.get("Content-Length","0"))
-            if not 0 < length <= 100000:
+            if not 0 < length <= (8500000 if self.path=="/api/importvoice" else 100000):
                 raise ValueError()
             data = json.loads(self.rfile.read(length))
             if not isinstance(data,dict):

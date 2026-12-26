@@ -50,7 +50,13 @@ processing does not erase records. Reports omit customer IDs. With separate
 permission the desk reads local images, up to three frames of downloaded
 videos or their covers, documents and voice messages for local extraction.
 Recognized text can supplement unedited pending tickets. Speech recognition
-requires existing weights. The desk tracks per-chat local message IDs and
+uses existing local weights. The console displays existing WeChat transcripts
+and can transcribe accessible voice clips on request. Confirming a manual audio
+import stores a mono WAV file as a blob in the same local console database.
+Local transcripts and imported clips are tied to the chat, sender, message
+reference and timestamp. They are removed upon confirmed console chat deletion.
+Text copied into retained tickets or reports follows project retention settings.
+The desk tracks per-chat local message IDs and
 rechecks new records after a gap and daily. Recovered messages cannot trigger
 a reply. The listener can request generic macOS alerts about connection
 issues and pending review without client names or message bodies.
