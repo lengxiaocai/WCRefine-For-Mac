@@ -16,6 +16,88 @@ CHROME = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
 
 @unittest.skipUnless(sync_playwright and CHROME.is_file(), "Requires installed Playwright and Chrome")
 class WorkspaceTests(unittest.TestCase):
+    def test_live_updates_keep_images_focus_and_message_actions(self):
+        env = fixture.ConsoleTests()
+        self.addCleanup(env.doCleanups)
+        env.setUp()
+        for i in range(80):
+            env.insert(fixture.ROOM, 2, "历史消息 %d" % i)
+        env.picture_fixture()
+        room = fixture.events.table_for(fixture.ROOM)
+
+        def incoming(text):
+            env.con.execute("INSERT INTO %s(real_sender_id,create_time,local_type,message_content) "
+                            "VALUES(2,unixepoch(),1,?)" % room, (text,))
+            env.scan()
+
+        incoming("保留这条消息")
+        env.model.handle("task", dict(session=fixture.ROOM, title="保持记录"))
+        with sync_playwright() as driver:
+            browser = driver.chromium.launch(executable_path=str(CHROME), headless=True)
+            page = browser.new_page(viewport={"width": 1440, "height": 800})
+            page.set_default_timeout(5000)
+            errors = []
+            page.on("pageerror", lambda e: errors.append(e.message))
+            page.goto((env.root / "微信会话管理.html").as_uri())
+            page.locator('#people [data-id="123@chatroom"]').click()
+            page.locator(".photo img").wait_for()
+            page.locator("[data-do=focusSearch]").click()
+            page.fill("#search", "未提交的搜索")
+            page.evaluate("""() => {
+              window.kept = ['.photo img', '.line:last-child', '.person.active .avatar',
+                '.person:not(.active)', '#inspector .avatar', '#types button'].map(s=>document.querySelector(s));
+              window.removed = [];
+              new MutationObserver(records=>{
+                for(const record of records) for(const node of record.removedNodes)
+                  if(node.nodeType===1 && (node.matches('.photo img') || node.querySelector('.photo img')))
+                    window.removed.push(node.nodeName);
+              }).observe(document.querySelector('#messages'), {childList:true,subtree:true});
+            }""")
+            env.insert(fixture.PEER, 2, "其他会话收到消息")
+            env.scan()
+            page.locator('#people .threadRow:first-child [data-id="wxid_peer"]').wait_for()
+            self.assertEqual(page.evaluate("window.kept.map(el=>el?.isConnected)"), [True]*6)
+            for text in ("第一条新消息", "第二条新消息"):
+                incoming(text)
+                page.locator(".line:last-child").filter(has_text=text).wait_for()
+            self.assertEqual(page.evaluate("window.kept.map(el=>el?.isConnected)"), [True]*6)
+            self.assertEqual(page.evaluate("window.removed"), [])
+            self.assertEqual(page.input_value("#search"), "未提交的搜索")
+            self.assertTrue(page.evaluate("document.activeElement.id==='search'"))
+            self.assertEqual(page.locator(".line").count(), 80)
+            page.locator(".line").filter(has_text="保留这条消息").locator('[data-do=compose]').click()
+            self.assertIn("保留这条消息", page.locator("#editor blockquote").inner_text())
+            page.keyboard.press("Escape")
+            page.locator(".line").filter(has_text="保留这条消息").locator('[data-do=from]').click()
+            self.assertEqual(page.input_value('#editor [name=title]'), "保留这条消息")
+            page.keyboard.press("Escape")
+            with page.expect_request("**/api/messages"):
+                page.route("**/api/messages", lambda route: (
+                    page.locator("#messages").evaluate("box=>box.scrollTop=240"), route.continue_()
+                ), times=1)
+                incoming("上翻时的新消息")
+            page.locator("#jump").wait_for()
+            self.assertEqual(page.locator("#messages").evaluate("box=>box.scrollTop"), 240)
+            page.locator("#jump").click()
+            page.locator(".line:last-child").filter(has_text="上翻时的新消息").wait_for()
+            page.locator('nav [data-id=ledger]').click()
+            page.locator(".record").wait_for()
+            page.evaluate("""() => {
+              window.recordNode=document.querySelector('.record');
+              window.selectNode=document.querySelector('.ledger-tools select');
+              window.oldSeq=find(sid).seq;
+            }""")
+            incoming("台账页面收到消息")
+            for _ in range(100):
+                if page.evaluate("find(sid).seq>window.oldSeq && !updating"):
+                    break
+                page.wait_for_timeout(50)
+            else:
+                self.fail("台账未收到新消息更新")
+            self.assertTrue(page.evaluate("window.recordNode.isConnected && window.selectNode.isConnected"))
+            self.assertFalse(errors)
+            browser.close()
+
     def test_automatic_stickers_inline_faces_and_live_badges(self):
         env = fixture.ConsoleTests()
         self.addCleanup(env.doCleanups)

@@ -48,7 +48,7 @@ function richText(text) {
     })
     .join("");
 }
-function renderMessage(m, i) {
+function renderMessage(m, ref) {
   if (m.kind === 3) return btn("preview", "正在加载…", "", 'class="photo" data-ref="' + esc(m.ref) + '"');
   const c = m.card;
   if (!c) return '<div class="bubble">' + richText(m.text) + "</div>";
@@ -73,7 +73,7 @@ function renderMessage(m, i) {
               "media",
               "<span>视频封面</span>",
               "",
-              'class="cover quoted-video" aria-label="查看引用视频" data-id="' + i + '"',
+              'class="cover quoted-video" aria-label="查看引用视频" data-id="' + ref + '"',
             )
           : withFaces(c.quote.text)) +
       "</blockquote></div>"
@@ -81,7 +81,7 @@ function renderMessage(m, i) {
   }
   const link = safeLink(c.url);
   const meta = [c.source, duration(c.duration), bytesLabel(c.size)].filter(Boolean).join(" · ");
-  const attrs = 'data-id="' + i + '"';
+  const attrs = 'data-id="' + ref + '"';
   let cover = "",
     buttons = "";
   if (c.action === "video" || c.action === "voice") {
@@ -154,7 +154,7 @@ function panel(heading) {
   return inner;
 }
 function messageForButton(button) {
-  const m = messages[+button.dataset.id];
+  const m = messages.get(button.dataset.id);
   if (button.classList.contains("quoted-video") && m?.card?.quote?.videoRef) {
     return { ref: m.card.quote.videoRef, card: { label: "引用视频", action: "video" } };
   }

@@ -1,5 +1,53 @@
 "use strict";
 const $ = (s) => document.querySelector(s);
+// Compare generated markup, not live HTML: lazy media replace their own placeholders.
+const rendered = new WeakMap();
+function setMarkup(el, html) {
+  if (rendered.get(el) === html) return false;
+  el.innerHTML = html;
+  rendered.set(el, html);
+  return true;
+}
+
+// Each entry describes one direct child. Remove obsolete rows before moving
+// survivors so a sliding message window doesn't detach every visible image.
+const rowCache = new WeakMap();
+function syncRows(box, entries, update) {
+  const previous = rowCache.get(box);
+  const next = new Map();
+  if (!previous) {
+    box.innerHTML = entries.map(([, html]) => html).join("");
+    let node = box.firstElementChild;
+    for (const [key, html] of entries) {
+      next.set(key, { node, html });
+      node = node.nextElementSibling;
+    }
+  } else {
+    const keys = new Set(entries.map(([key]) => key));
+    for (const [key, row] of previous) if (!keys.has(key)) row.node.remove();
+    let cursor = box.firstElementChild;
+    const template = document.createElement("template");
+    for (const [key, html] of entries) {
+      const old = previous.get(key);
+      let node = old?.node;
+      if (html !== old?.html) {
+        template.innerHTML = html;
+        const fresh = template.content.firstElementChild;
+        if (node && update) update(node, fresh);
+        else {
+          if (node === cursor) cursor = node.nextElementSibling;
+          node?.remove();
+          node = fresh;
+        }
+      }
+      if (node === cursor) cursor = node.nextElementSibling;
+      else if (node.parentNode === box && box.moveBefore) box.moveBefore(node, cursor);
+      else box.insertBefore(node, cursor);
+      next.set(key, { node, html });
+    }
+  }
+  rowCache.set(box, next);
+}
 let launchKey = location.hash.slice(1) || sessionStorage.getItem("key");
 if (location.hash) {
   history.replaceState(null, "", "/");
@@ -49,7 +97,7 @@ let data,
   day = 0,
   query = "",
   limit = 80,
-  messages = [],
+  messages = new Map(),
   version = 0,
   notice,
   updating = false;
@@ -160,6 +208,7 @@ function watchAvatars(root) {
   );
   faceObservers.set(root, obs);
   root.querySelectorAll("[data-avatar]").forEach((el) => {
+    if (el.querySelector("img") && faces.get(el.dataset.avatar)?.expires > Date.now()) return;
     if (faces.get(el.dataset.avatar)?.expires > Date.now()) loadFace(el);
     else obs.observe(el);
   });
@@ -265,21 +314,27 @@ async function thumbnail(button, session) {
     button.title = "重新读取图片";
   }
 }
+const startedMedia = new WeakSet();
 function observeImages(box) {
-  imageObserver?.disconnect();
-  const session = sid;
-  imageObserver = new IntersectionObserver(
-    (entries) => {
-      for (const entry of entries)
-        if (entry.isIntersecting && entry.target.isConnected) {
-          imageObserver.unobserve(entry.target);
-          if (entry.target.classList.contains("photo")) thumbnail(entry.target, session);
-          else cover(entry.target, session);
-        }
-    },
-    { root: box, rootMargin: "240px 0px" },
-  );
-  for (const el of box.querySelectorAll(".photo,.cover,.sticker")) imageObserver.observe(el);
+  if (imageObserver?.root !== box) {
+    imageObserver?.disconnect();
+    const session = sid;
+    imageObserver = new IntersectionObserver(
+      (entries, observer) => {
+        for (const entry of entries)
+          if (entry.isIntersecting && entry.target.isConnected) {
+            observer.unobserve(entry.target);
+            if (startedMedia.has(entry.target)) continue;
+            startedMedia.add(entry.target);
+            if (entry.target.classList.contains("photo")) thumbnail(entry.target, session);
+            else cover(entry.target, session);
+          }
+      },
+      { root: box, rootMargin: "240px 0px" },
+    );
+  }
+  for (const el of box.querySelectorAll(".photo,.cover,.sticker"))
+    if (!startedMedia.has(el)) imageObserver.observe(el);
 }
 const viewer = $("#viewer");
 function releasePreview() {
@@ -423,63 +478,71 @@ async function markRead(snapshot) {
     await reload();
   }
 }
-async function loadChat(keep = false, readOnOpen = false) {
+function deferIncoming(box) {
+  if (!query && !day && !focusRef && limit <= 80 && box.scrollHeight - box.scrollTop - box.clientHeight < 80)
+    return false;
+  if (!$("#jump"))
+    $(".bottom")?.insertAdjacentHTML("afterbegin", btn("jump", "查看新消息", "", "id=jump"));
+  return true;
+}
+async function loadChat(keep = false, readOnOpen = false, incoming = false) {
   const snapshot = find(sid);
-  const requestedSeq = find(sid)?.seq;
+  const requestedSeq = snapshot?.seq;
   const v = ++version,
     box = $("#messages");
-  if (!box) return;
+  if (!box || !snapshot) return;
   try {
     const result = await api("messages", { session: sid, query, days: day, limit });
-    if (v !== version || page !== "chat") return;
+    if (v !== version || page !== "chat" || !box.isConnected) return;
+    // The reader can scroll up while a live request is in flight.
+    if (incoming && deferIncoming(box)) return;
     const prev = box.scrollHeight - box.scrollTop,
       bottom = prev - box.clientHeight < 80;
-    messages = result.rows;
+    messages = new Map(result.rows.map(m => [m.ref, m]));
     let date = "";
-    box.innerHTML =
-      (result.more
-        ? limit < 5000
-          ? btn("more", "加载更早的消息", "", 'class="center"')
-          : '<small class="center">已显示最近 5000 条匹配记录，请缩小查询范围</small>'
-        : "") +
-      (messages
-        .map((m, i) => {
-          const d = stamp(m.time).slice(0, 10);
-          let h = d !== date ? '<div class="date">' + (d === today() ? "今天" : d) + "</div>" : "";
-          date = d;
-          return (
-            h +
-            '<article class="line ' +
-            (m.mine ? "mine " : "") +
-            (focusRef === m.ref ? "hit" : "") +
-            '">' +
-            avatar(m.who, m.sender) +
-            '<div class="body"><div class="who" title="' +
-            esc(m.sender) +
-            '">' +
-            esc(m.who) +
-            "<time>" +
-            stamp(m.time).slice(11) +
-            "</time></div>" +
-            renderMessage(m, i) +
-            "</div>" +
-            '<div class="messageActions">' +
-            btn(
-              "compose",
-              "",
-              "reply",
-              'data-id="' + i + '" class="plus" title="回复这条消息" aria-label="回复这条消息"',
-            ) +
-            btn(
-              "from",
-              "",
-              "add",
-              'data-id="' + i + '" class="plus" title="记入台账" aria-label="记入台账"',
-            ) +
-            "</div></article>"
-          );
-        })
-        .join("") || '<div class="empty">没有匹配的聊天记录</div>');
+    const rows = [];
+    if (result.more) rows.push(["more", limit < 5000
+      ? btn("more", "加载更早的消息", "", 'class="center"')
+      : '<small class="center">已显示最近 5000 条匹配记录，请缩小查询范围</small>']);
+    for (const m of messages.values()) {
+      const d = stamp(m.time).slice(0, 10);
+      if (d !== date) rows.push(["day:" + d, '<div class="date">' + (d === today() ? "今天" : d) + "</div>"]);
+      date = d;
+      const ref = esc(m.ref);
+      rows.push([m.ref,
+        '<article class="line ' +
+        (m.mine ? "mine " : "") +
+        (focusRef === m.ref ? "hit" : "") +
+        '">' +
+        avatar(m.who, m.sender) +
+        '<div class="body"><div class="who" title="' +
+        esc(m.sender) +
+        '">' +
+        esc(m.who) +
+        "<time>" +
+        stamp(m.time).slice(11) +
+        "</time></div>" +
+        renderMessage(m, ref) +
+        "</div>" +
+        '<div class="messageActions">' +
+        btn(
+          "compose",
+          "",
+          "reply",
+          'data-id="' + ref + '" class="plus" title="回复这条消息" aria-label="回复这条消息"',
+        ) +
+        btn(
+          "from",
+          "",
+          "add",
+          'data-id="' + ref + '" class="plus" title="记入台账" aria-label="记入台账"',
+        ) +
+        "</div></article>"
+      ]);
+    }
+    if (!messages.size) rows.push(["empty", '<div class="empty">没有匹配的聊天记录</div>']);
+    $("#jump")?.remove();
+    syncRows(box, rows);
     observeImages(box);
     watchAvatars(box);
     const hit = $(".hit");
@@ -489,9 +552,14 @@ async function loadChat(keep = false, readOnOpen = false) {
       focusRef = "";
     } else box.scrollTop = keep && (!bottom || limit > 80) ? box.scrollHeight - prev : box.scrollHeight;
     marked = requestedSeq;
-    if (readOnOpen && snapshot?.nativeUnread && messages.length) markRead(snapshot);
+    if (readOnOpen && snapshot.nativeUnread && messages.size) markRead(snapshot);
   } catch (e) {
-    box.textContent = e.message;
+    if (v !== version || page !== "chat") return;
+    if (keep && box.querySelector(".line")) toast(e.message);
+    else {
+      rowCache.delete(box);
+      box.textContent = e.message;
+    }
   }
 }
 function workspace() {
@@ -522,7 +590,7 @@ function workspace() {
       : '<div class="tabs">' +
         stages.map((s) => btn("stage", s, "", 'class="' + (stage === s ? "active" : "") + '"')).join("") +
         "</div>") +
-    '</div>' + (isLedger ? ledgerBar() : '') + '<div class="scroll" id="records"></div>';
+    '</div>' + (isLedger ? '<div class="ledger-tools"></div>' : '') + '<div class="scroll" id="records"></div>';
   records();
 }
 function records() {
@@ -536,49 +604,46 @@ function records() {
         .includes(filter.toLowerCase()),
   );
   $("#recordCount").textContent = body.length;
-  $("#records").innerHTML =
-    body
-      .map((t) => {
-        const attr = 'data-id="' + t.id + '"';
-        const late = overdue(t);
-        return (
-          '<article class="record">' +
-          avatar(title(find(t.session)), t.session) +
-          '<div class="grow"><div class="row">' +
-          (t.status ? '<span class="badge">' + esc(t.status) + "</span>" : "") +
-          '<b class="cut">' +
-          esc(title(find(t.session))) +
-          "</b><small>" +
-          stamp(t.updated || t.created) +
-          "</small></div>" +
-          (t.title ? "<h3>" + esc(t.category) + " · " + esc(t.title) + "</h3>" : "") +
-          (page === "ledger" ? ledgerMeta(t) : "") +
-          "<p>" +
-          withFaces(t.content || t.detail || t.answer || "") +
-          "</p>" +
-          (t.due
-            ? '<span class="badge ' +
-              (late ? "late" : "") +
-              '">' +
-              (late ? "已逾期 · " : t.status === "待确认" ? "待核对交期 " : "截止 ") +
-              esc(t.due) +
-              "</span>"
-            : "") +
-          (t.sender ? "<small>发送者 " + esc(t.sender) + "</small>" : "") +
-          '</div><div class="actions">' +
-          (find(t.session)
-            ? btn("goto", t.source ? "查看原消息" : "打开会话", "", attr)
-            : "<small>会话已删除</small>") +
-          (page === "ledger"
-            ? ledgerActions(t, attr)
-            : page === "reply"
-              ? btn("review", "审核", "", attr)
-              : btn("copy", "复制", "copy", attr)) +
-          "</div></article>"
-        );
-      })
-      .join("") ||
-    '<div class="empty">' +
+  const rows = body.map((t) => {
+    const attr = 'data-id="' + t.id + '"';
+    const late = overdue(t);
+    return [t.id,
+      '<article class="record">' +
+      avatar(title(find(t.session)), t.session) +
+      '<div class="grow"><div class="row">' +
+      (t.status ? '<span class="badge">' + esc(t.status) + "</span>" : "") +
+      '<b class="cut">' +
+      esc(title(find(t.session))) +
+      "</b><small>" +
+      stamp(t.updated || t.created) +
+      "</small></div>" +
+      (t.title ? "<h3>" + esc(t.category) + " · " + esc(t.title) + "</h3>" : "") +
+      (page === "ledger" ? ledgerMeta(t) : "") +
+      "<p>" +
+      withFaces(t.content || t.detail || t.answer || "") +
+      "</p>" +
+      (t.due
+        ? '<span class="badge ' +
+          (late ? "late" : "") +
+          '">' +
+          (late ? "已逾期 · " : t.status === "待确认" ? "待核对交期 " : "截止 ") +
+          esc(t.due) +
+          "</span>"
+        : "") +
+      (t.sender ? "<small>发送者 " + esc(t.sender) + "</small>" : "") +
+      '</div><div class="actions">' +
+      (find(t.session)
+        ? btn("goto", t.source ? "查看原消息" : "打开会话", "", attr)
+        : "<small>会话已删除</small>") +
+      (page === "ledger"
+        ? ledgerActions(t, attr)
+        : page === "reply"
+          ? btn("review", "审核", "", attr)
+          : btn("copy", "复制", "copy", attr)) +
+      "</div></article>"
+    ];
+  });
+  if (!rows.length) rows.push(["empty", '<div class="empty">' +
       icon(page, 36) +
       "<h3>暂无" +
       (stage === "全部" || page === "reports" ? "" : stage) +
@@ -590,7 +655,8 @@ function records() {
           : page === "ledger"
             ? "可从聊天记录旁的加号创建事项，也可以直接新增。"
             : "选择会话和时间范围，生成并保存总结。") +
-      "</div>";
+      "</div>"]);
+  syncRows($("#records"), rows);
   watchAvatars($("#records"));
 }
 function show(next, readOnOpen = false) {
@@ -642,7 +708,7 @@ async function reload(force = false) {
     if (!find(sid) && (sid || data.sessions.length)) {
       if (sid) {
         clearImages();
-        messages = [];
+        messages.clear();
         version++;
         query = focusRef = "";
         day = marked = 0;
@@ -664,21 +730,13 @@ async function reload(force = false) {
       if (force) chat();
       else if (find(sid)?.seq !== marked) {
         const box = $("#messages");
-        if (
-          box &&
-          (query || box.scrollHeight - box.scrollTop - box.clientHeight > 90 || limit > 80 || focusRef)
-        ) {
-          if (!$("#jump"))
-            $(".bottom")?.insertAdjacentHTML("afterbegin", btn("jump", "查看新消息", "", "id=jump"));
-        } else if (box) await loadChat(true);
+        if (box && !deferIncoming(box)) await loadChat(true, false, true);
       }
     } else {
-      const tools = $(".ledger-tools");
-      if (page === "ledger" && tools && !tools.contains(document.activeElement)) tools.outerHTML = ledgerBar();
       records();
     }
   } catch (e) {
-    $("#status").textContent = "连接失败";
+    setMarkup($("#status"), "连接失败");
     $("#status").className = "error";
     if (!data) $("#chat").textContent = e.message;
     else if (force) toast(e.message);
@@ -1080,7 +1138,7 @@ async function act(b) {
       updateDeletionBanner();
       return;
     case "compose":
-      return composeReply(id ? messages[+id] : null);
+      return composeReply(id ? messages.get(id) : null);
     case "commands":
       return palette();
     case "details":
@@ -1146,7 +1204,7 @@ async function act(b) {
       task();
       break;
     case "from":
-      task({}, messages[+id]);
+      task({}, messages.get(id));
       break;
     case "timeline": return timeline(record());
     case "client": return clientForm(sid);
@@ -1249,7 +1307,7 @@ async function live() {
       const changed = await api("changes", { cursor: data.cursor });
       if (!paused() && (changed.changed || $("#status").classList.contains("error"))) await reload();
     } catch (e) {
-      $("#status").textContent = "重新连接中";
+      setMarkup($("#status"), "重新连接中");
       $("#status").className = "error";
       await sleepUntilRetry(1200);
       if (!paused() && data) await reload();

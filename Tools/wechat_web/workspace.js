@@ -32,11 +32,12 @@ function drawNav() {
     reply: data.drafts.filter((d) => d.status === "待审核").length,
     reports: data.reports.length,
   };
-  document.title =
+  const caption =
     (counts.chat ? "(" + (counts.chat > 99 ? "99+" : counts.chat) + ") " : "") + "会话簿 · 微信会话管理";
+  if (document.title !== caption) document.title = caption;
   const nav = $("nav"),
     current = nav.querySelector(":focus")?.dataset.id;
-  nav.innerHTML = Object.entries(pages)
+  setMarkup(nav, Object.entries(pages)
     .map(([id, label]) => {
       const count = counts[id];
       const indicator =
@@ -63,16 +64,36 @@ function drawNav() {
           (id === page ? 'aria-current="page" class="active"' : ""),
       );
     })
-    .join("");
+    .join(""));
   if (current) nav.querySelector('[data-id="' + current + '"]')?.focus({ preventScroll: true });
   const status = $("#status");
   status.className = state.error || !state.pid ? "error" : "";
   status.title = state.warning || "最近扫描 " + short(state.checked);
-  status.innerHTML = "<i></i><span>" + (state.error ? "异常" : state.pid ? "监听中" : "已停止") + "</span>";
-  $("#refresh").innerHTML = icon("refresh");
-  $("#commands").innerHTML = icon("command");
-  $("#closePalette").innerHTML = icon("close", 16);
-  $("#magnifier").innerHTML = $("#commandIcon").innerHTML = icon("search", 16);
+  setMarkup(status, "<i></i><span>" + (state.error ? "异常" : state.pid ? "监听中" : "已停止") + "</span>");
+  setMarkup($("#refresh"), icon("refresh"));
+  setMarkup($("#commands"), icon("command"));
+  setMarkup($("#closePalette"), icon("close", 16));
+  setMarkup($("#magnifier"), icon("search", 16));
+  setMarkup($("#commandIcon"), icon("search", 16));
+}
+function updateThread(row, fresh) {
+  const person = row.querySelector(".person");
+  const next = fresh.querySelector(".person");
+  person.className = next.className;
+  person.setAttribute("aria-pressed", next.getAttribute("aria-pressed"));
+  // Keep the decoded avatar and the focused button even when the preview changes.
+  const identity = person.querySelector(".identity");
+  const incoming = next.querySelector(".identity");
+  const avatar = identity.firstElementChild;
+  if (!avatar.querySelector("img")) avatar.textContent = incoming.firstElementChild.textContent;
+  while (avatar.nextSibling) avatar.nextSibling.remove();
+  identity.append(...Array.from(incoming.children).slice(1));
+  while (identity.nextSibling) identity.nextSibling.remove();
+  person.append(...Array.from(next.children).slice(1));
+  const remove = row.querySelector("[data-do=deleteChat]");
+  const replacement = fresh.querySelector("[data-do=deleteChat]");
+  if (remove && !replacement) remove.remove();
+  if (!remove && replacement) row.append(replacement);
 }
 function people() {
   const word = $("#filter").value.trim().toLowerCase();
@@ -91,61 +112,60 @@ function people() {
       [s.name, s.id, s.prefs.label, s.prefs.note].join(" ").toLowerCase().includes(word),
   );
   $("#list").classList.toggle("compact", compact);
-  $("#display").innerHTML = icon(compact ? "list" : "layout", 15) + (compact ? "展开" : "紧凑");
+  setMarkup($("#display"), icon(compact ? "list" : "layout", 15) + (compact ? "展开" : "紧凑"));
   $("#display").title = compact ? "显示最近消息预览" : "隐藏最近消息预览";
   $("#display").setAttribute("aria-pressed", String(compact));
   $("#count").textContent = list.length;
-  $("#types").innerHTML = ["全部", "未读", "群聊", "私聊", "置顶", "拟稿"]
+  setMarkup($("#types"), ["全部", "未读", "群聊", "私聊", "置顶", "拟稿"]
     .map((t) =>
       btn("type", t, "", 'aria-pressed="' + (t === type) + '" class="' + (t === type ? "active" : "") + '"'),
     )
-    .join("");
+    .join(""));
   const box = $("#people");
   const active = box.querySelector(":focus")?.dataset.id;
-  box.innerHTML =
-    list
-      .map((s) => {
-        const n = pending.get(s.id) || 0;
-        const badges = [
-          group(s) ? chip("群聊", "users", "blue") : chip("私聊", "user", "amber"),
-          s.prefs.enabled ? chip("自动拟稿", "spark", "purple") : "",
-          s.prefs.pinned ? chip("已置顶", "pin") : "",
-          n ? chip(n + " 项待办", "ledger", "red") : "",
-        ];
-        const preview = s.preview || s.prefs.note || "暂无消息预览";
-        return (
-          '<div class="threadRow">' +
-          btn(
-            "person",
-            '<span class="identity">' +
-              avatar(title(s), s.id) +
-              '<b class="cut">' +
-              esc(title(s)) +
-              "</b>" +
-              unreadBadge(s.unread) +
-              "<time>" +
-              short(s.time) +
-              "</time></span>" +
-              (compact ? "" : '<span class="snippet cut">' + withFaces(preview) + "</span>") +
-              '<span class="chips">' +
-              badges.join("") +
-              "</span>",
-            "",
-            'data-id="' +
-              esc(s.id) +
-              '" class="person ' +
-              (s.id === sid ? "active" : "") +
-              '" aria-pressed="' +
-              (s.id === sid) +
-              '"',
-          ) +
-          (canUse(s, "deletechat")
-            ? ""
-            : quickButton("deleteChat", "同步微信删除记录", "trash", 'data-session="' + esc(s.id) + '"')) +
-          "</div>"
-        );
-      })
-      .join("") || '<div class="empty">没有匹配的会话</div>';
+  const rows = list.map((s) => {
+    const n = pending.get(s.id) || 0;
+    const badges = [
+      group(s) ? chip("群聊", "users", "blue") : chip("私聊", "user", "amber"),
+      s.prefs.enabled ? chip("自动拟稿", "spark", "purple") : "",
+      s.prefs.pinned ? chip("已置顶", "pin") : "",
+      n ? chip(n + " 项待办", "ledger", "red") : "",
+    ];
+    const preview = s.preview || s.prefs.note || "暂无消息预览";
+    return [s.id,
+      '<div class="threadRow">' +
+      btn(
+        "person",
+        '<span class="identity">' +
+          avatar(title(s), s.id) +
+          '<b class="cut">' +
+          esc(title(s)) +
+          "</b>" +
+          unreadBadge(s.unread) +
+          "<time>" +
+          short(s.time) +
+          "</time></span>" +
+          (compact ? "" : '<span class="snippet cut">' + withFaces(preview) + "</span>") +
+          '<span class="chips">' +
+          badges.join("") +
+          "</span>",
+        "",
+        'data-id="' +
+          esc(s.id) +
+          '" class="person ' +
+          (s.id === sid ? "active" : "") +
+          '" aria-pressed="' +
+          (s.id === sid) +
+          '"',
+      ) +
+      (canUse(s, "deletechat")
+        ? ""
+        : quickButton("deleteChat", "同步微信删除记录", "trash", 'data-session="' + esc(s.id) + '"')) +
+      "</div>"
+    ];
+  });
+  if (!rows.length) rows.push([null, '<div class="empty">没有匹配的会话</div>']);
+  syncRows(box, rows, updateThread);
   if (active)
     Array.from(box.querySelectorAll(".person"))
       .find((b) => b.dataset.id === active)
@@ -231,7 +251,7 @@ function renderInspector() {
   const includeRecords = box.dataset.session === sid && !!box.querySelector("[name=includeRecords]")?.checked;
   const scrollTop = box.dataset.session === sid ? box.querySelector(".scroll")?.scrollTop : 0;
   box.dataset.session = sid;
-  box.innerHTML =
+  const html =
     '<header class="between"><h2>会话详情</h2>' +
     quickButton("details", "关闭详情", "close") +
     '</header><div class="scroll">' +
@@ -247,9 +267,7 @@ function renderInspector() {
     btn("client","客户档案","user") +
     "<dl><dt>会话类型</dt><dd>" +
     chip(group(s) ? "群聊" : "私聊", group(s) ? "users" : "user", "blue") +
-    "</dd><dt>最近消息</dt><dd>" +
-    esc(s.time ? stamp(s.time) : "暂无") +
-    "</dd><dt>自动拟稿</dt><dd>" +
+    '</dd><dt>最近消息</dt><dd data-latest></dd><dt>自动拟稿</dt><dd>' +
     (s.prefs.enabled ? "已开启" : "已关闭") +
     "</dd><dt>置顶会话</dt><dd>" +
     (s.prefs.pinned ? "已置顶" : "未置顶") +
@@ -295,6 +313,11 @@ function renderInspector() {
         btn("deleteNow", "彻底删除聊天", "trash", 'class="dangerLink" data-session="' + esc(s.id) + '"')
       : btn("deleteChat", "同步微信删除记录", "trash", 'class="dangerLink" data-session="' + esc(s.id) + '"')) +
     "</div></div>";
+  const changed = setMarkup(box, html);
+  const latest = box.querySelector("[data-latest]");
+  const time = s.time ? stamp(s.time) : "暂无";
+  if (latest.textContent !== time) latest.textContent = time;
+  if (!changed) return;
   box.querySelector(".scroll").scrollTop = scrollTop || 0;
   watchAvatars(box);
 }

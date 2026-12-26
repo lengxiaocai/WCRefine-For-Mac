@@ -21,20 +21,22 @@ function ledgerBar() {
       esc(k === "session" ? customer(v)+" · "+v : v)+'</option>').join("") + '</select>';
   const unique = k => [...new Set([...data.tasks,...Object.values(data.clients)].map(t=>t[k])
     .concat(ledgerFilters[k]).filter(Boolean))].sort();
-  return '<div class="ledger-tools">' + pick("project","项目", unique("project")) +
+  return pick("project","项目", unique("project")) +
     pick("session","客户", unique("session")) + pick("category","类别",kinds) +
-    check("overdue","仅逾期", ledgerFilters.late) + '<span id="progress"></span></div>';
+    check("overdue","仅逾期", ledgerFilters.late) + '<span id="progress"></span>';
 }
 function ledgerRows(items) {
+  const tools = $(".ledger-tools");
+  if (!tools.contains(document.activeElement)) setMarkup(tools, ledgerBar());
   const scoped = items.filter(t => ["project","session","category"].every(k=> !ledgerFilters[k] || t[k]===ledgerFilters[k]));
   const active = scoped.filter(t => !["已归档","待确认"].includes(t.status));
   const done = active.filter(t=>t.status==="已完成").length;
   const late = active.filter(overdue).length;
-  $("#progress").innerHTML = '<progress aria-label="完成进度" max="'+(active.length||1)+'" value="'+done+'"></progress>'+
+  setMarkup($("#progress"), '<progress aria-label="完成进度" max="'+(active.length||1)+'" value="'+done+'"></progress>'+
     ' 已完成 '+done+' / '+active.length+' · 待确认 '+scoped.filter(t=>t.status==="待确认").length+
     ' · 待跟进 '+scoped.filter(t=>todo(t) && t.followup && t.followup<=today()).length+
     ' · 阻塞 '+scoped.filter(t=>todo(t) && t.blocker).length+
-    ' · <b class="'+(late?"danger":"")+'">逾期 '+late+'</b>';
+    ' · <b class="'+(late?"danger":"")+'">逾期 '+late+'</b>');
   return ledgerFilters.late ? scoped.filter(overdue) : scoped;
 }
 function ledgerMeta(t) {
