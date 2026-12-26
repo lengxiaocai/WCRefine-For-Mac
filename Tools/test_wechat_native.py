@@ -28,6 +28,16 @@ class BridgeTests(unittest.TestCase):
             self.assertIn("error", bridge.submit("send", "wxid_self", "好的"))
             self.assertEqual(call.call_count, 1)
 
+    def test_legacy_refusal_is_action_specific_and_never_retried(self):
+        from unittest import mock
+        bridge = native.Bridge(Path("/export/db_storage"), "wxid_self")
+        with mock.patch.object(bridge, "probe", return_value=((1, b"x"*32), list(native.ACTIONS))), \
+             mock.patch.object(native, "exchange", return_value=0) as call:
+            self.assertTrue(bridge.submit("send", "wxid_peer", "回复")["unknown"])
+            self.assertIn("会话簿已读", bridge.submit("read", "wxid_peer")["error"])
+            self.assertIn("保留", bridge.submit("deletechat", "wxid_peer")["error"])
+            self.assertEqual(call.call_count, 3)
+
     def test_offline_native_protocol(self):
         import os
         import subprocess
@@ -59,6 +69,9 @@ class BridgeTests(unittest.TestCase):
                         native.exchange((endpoint[0], os.urandom(32)), {"action":"send"})
                     self.assertTrue(bridge.submit("read", "123@chatroom")["submitted"])
                     self.assertTrue(bridge.submit("send", "wxid_peer", "「小叶：消息」\n好的")["submitted"])
+                    self.assertTrue(bridge.submit("send", "wxid_peer", "未确认")["unknown"])
+                    self.assertIn("未就绪", bridge.submit("send", "wxid_peer", "未就绪")["error"])
+                    self.assertIn("核对收件人", bridge.submit("send", "wxid_peer", "拒绝")["error"])
                     self.assertTrue(bridge.submit("deletechat", "wxid_peer")["submitted"])
                     for text in (" ", "文"*1334, "a\0b"):
                         self.assertIn("error", bridge.submit("send", "wxid_peer", text))

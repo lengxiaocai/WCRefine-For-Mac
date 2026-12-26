@@ -14,11 +14,13 @@ bool WCRConsoleLoadImage(NSString *session, uint64_t serverID,
     });
     return true;
 }
-BOOL WCRRecallNotifyPrepare(NSError **) { return YES; }
+BOOL WCRConsoleTextReady() { return YES; }
 bool WCRConsoleMarkRead(NSString *session) { return [session isEqual:@"123@chatroom"]; }
 bool WCRConsoleDeleteChat(NSString *session) { return [session isEqual:@"wxid_peer"]; }
-BOOL WCRRecallNotifySendTextToSession(NSString *session, NSString *text) {
-    return [session isEqual:@"wxid_peer"] && [text isEqual:@"「小叶：消息」\n好的"];
+WCRTextResult WCRConsoleSubmitText(NSString *session, NSString *text) {
+    if ([text isEqual:@"未确认"]) return WCRTextUnconfirmed;
+    if ([text isEqual:@"未就绪"]) return WCRTextUnavailable;
+    return [session isEqual:@"wxid_peer"] && [text isEqual:@"「小叶：消息」\n好的"] ? WCRTextSubmitted : WCRTextTarget;
 }
 
 int main(int argc, char **argv) {

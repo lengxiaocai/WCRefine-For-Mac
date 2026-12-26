@@ -418,6 +418,29 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual(page.locator(".person").count(),1)
             browser.close()
 
+    def test_unknown_send_retains_reply_without_automatic_retry(self):
+        env = fixture.ConsoleTests()
+        self.addCleanup(env.doCleanups)
+        env.setUp()
+        env.model.bridge.probe = mock.Mock(return_value=(None, ["send"]))
+        env.model.submit_chat = mock.Mock(return_value={"error":"微信未确认发送","unknown":True})
+        with sync_playwright() as driver:
+            browser = driver.chromium.launch(executable_path=str(CHROME), headless=True)
+            page = browser.new_page(viewport={"width":1440, "height":800})
+            page.set_default_timeout(5000)
+            page.goto((env.root / "微信会话管理.html").as_uri())
+            page.locator('#people [data-id="123@chatroom"]').click()
+            page.locator(".toolbar [data-do=compose]").click()
+            page.locator("#editor textarea").fill("待核对的回复")
+            page.locator("#editor [type=submit]").click()
+            page.locator("#failure").filter(has_text="微信未确认发送").wait_for()
+            self.assertTrue(page.locator("#editor [type=submit]").is_disabled())
+            self.assertTrue(page.locator("[data-do=copyReply]").is_enabled())
+            self.assertEqual(page.input_value("#editor textarea"), "待核对的回复")
+            page.evaluate("document.querySelector('#editor').requestSubmit()")
+            env.model.submit_chat.assert_called_once()
+            browser.close()
+
     def test_default_native_actions_without_extra_dialogs(self):
         env = fixture.ConsoleTests()
         self.addCleanup(env.doCleanups)

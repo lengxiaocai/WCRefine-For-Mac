@@ -1091,12 +1091,7 @@ void StoreWrap(const void *wrap) {
     }
 }
 
-bool Submit(void *message, const std::string &recipient, const char *kind) {
-    if (!RecipientAllowed(recipient)) {
-        Log(kind);
-        os_log_info(NotifyLog(), "%{public}s skipped: recipient rejected", kind);
-        return false;
-    }
+bool ForwardReady(const char *kind) {
     // 微信的 Magicdy 热更新会在启动后改写这个入口。Prepare 时匹配并不代表
     // 异步发送时仍然匹配；继续按旧 ABI 调用会进入空的回调槽并跳到地址 0。
     const uintptr_t slide = gSlide.load(std::memory_order_acquire);
@@ -1130,9 +1125,22 @@ bool Submit(void *message, const std::string &recipient, const char *kind) {
         os_log_info(NotifyLog(), "%{public}s skipped: forward service unavailable", kind);
         return false;
     }
+    return true;
+}
+
+bool Submit(void *message, const std::string &recipient, const char *kind, WCRTextResult *result = nullptr) {
+    if (result) *result = WCRTextTarget;
+    if (!RecipientAllowed(recipient)) {
+        Log(kind);
+        os_log_info(NotifyLog(), "%{public}s skipped: recipient rejected", kind);
+        return false;
+    }
+    if (result) *result = WCRTextUnavailable;
+    if (!ForwardReady(kind)) return false;
     auto add = reinterpret_cast<AddRecipientFn>(gAddRecipient.load(std::memory_order_acquire));
     auto forward = reinterpret_cast<ForwardMessageFn>(gForward.load(std::memory_order_acquire));
     if (!add || !forward || !message) return false;
+    if (result) *result = WCRTextTarget;
     try {
         ForwardTargets targets;
         add(&targets, 2, &recipient);
@@ -1149,6 +1157,7 @@ bool Submit(void *message, const std::string &recipient, const char *kind) {
         callbacks.first = noop;
         callbacks.second = noop;
         callbacks.third = noop;
+        if (result) *result = WCRTextUnconfirmed;
         ForwardSubscription subscription = forward(
             &targets,
             message,
@@ -1630,19 +1639,27 @@ void WCRRecallNotifySendLeaveText(NSString *body, NSString *groupID) {
     });
 }
 
-BOOL WCRRecallNotifySendTextToSession(NSString *session, NSString *body) {
-    if (!session.length || !body.length || !NSThread.isMainThread) return NO;
-    if (WCRConcealsPrivateFriend(session)) return NO;
-    NSError *error = nil;
-    if (!WCRRecallNotifyPrepare(&error)) return NO;
+BOOL WCRConsoleTextReady(void) {
+    return NSThread.isMainThread && WCRRecallNotifyPrepare(nil) && ForwardReady("console");
+}
+
+WCRTextResult WCRConsoleSubmitText(NSString *session, NSString *body) {
+    if (!session.length || !body.length || WCRConcealsPrivateFriend(session)) return WCRTextTarget;
+    if (!NSThread.isMainThread || !WCRRecallNotifyPrepare(nil)) return WCRTextUnavailable;
     const std::string target = UTF8(session);
     std::string text = UTF8(body);
-    if (!RecipientAllowed(target) || text.empty()) return NO;
+    if (!RecipientAllowed(target) || text.empty()) return WCRTextTarget;
     if (text.size() > kMaxNoticeBytes) text.resize(kMaxNoticeBytes);
     auto message = std::make_unique<OwnedMessage>();
-    if (!InitializeEmptyTextShell(message.get())) return NO;
+    if (!InitializeEmptyTextShell(message.get())) return WCRTextPrepareFailed;
     FillNotice(message->bytes, target, text);
-    return Submit(message->bytes, target, "auto reply");
+    WCRTextResult reason = WCRTextPrepareFailed;
+    return Submit(message->bytes, target, "auto reply", &reason) ? WCRTextSubmitted : reason;
+}
+
+BOOL WCRRecallNotifySendTextToSession(NSString *session, NSString *body) {
+    if (!NSThread.isMainThread) return NO;
+    return WCRConsoleSubmitText(session, body) == WCRTextSubmitted;
 }
 
 NSString *WCRRecallNotifyDefaultTemplate(void) {

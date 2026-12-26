@@ -270,7 +270,7 @@ async function api(action, params = {}) {
     data = null;
     throw Error("请按 ⌘ + 空格，搜索「会话簿」并回车，打开已授权的管理台。");
   }
-  if (!r.ok || result.error) throw Error(result.error);
+  if (!r.ok || result.error) throw Object.assign(Error(result.error), { unknown: !!result.unknown });
   if (launchKey) {
     localStorage.setItem("consoleKey", launchKey);
     sessionStorage.removeItem("key");
@@ -819,11 +819,12 @@ function modal(heading, contents, save, callback, extra = "") {
         toast("已保存");
       }
     } catch (err) {
+      if (err.unknown) b.dataset.unknown = "true";
       if (!b.isConnected || !d.open) return toast(err.message);
       $("#failure").hidden = false;
       $("#failure").textContent = err.message;
     } finally {
-      b.disabled = false;
+      b.disabled = !!b.dataset.unknown;
     }
   };
   if (!d.open) d.showModal();
@@ -1037,8 +1038,13 @@ function confirmDelete(id) {
 async function sendReply(s, text, replyRef = "") {
   if (!text) throw Error("请输入回复内容");
   if (new TextEncoder().encode(text).length > 4000) throw Error("回复过长，请缩短内容或取消引用");
-  const result = await api("send", { session: s.id, name: s.name, text, replyRef });
-  if (!result.submitted) throw Error("未收到微信提交结果，请核对微信");
+  try {
+    const result = await api("send", { session: s.id, name: s.name, text, replyRef });
+    if (result.submitted) return;
+  } catch (error) {
+    if (error.unknown !== undefined) throw error;
+  }
+  throw Object.assign(Error("发送结果未知，请先核对微信聊天记录，避免重复发送"), { unknown: true });
 }
 function replyText() {
   const f = $("#editor"),
@@ -1113,7 +1119,8 @@ async function act(b) {
       try {
         await sendReply(s, answer, draft.source);
       } catch (error) {
-        b.disabled = save.disabled = false;
+        save.disabled = false;
+        b.disabled = !!error.unknown;
         if (b.isConnected) {
           $("#failure").hidden = false;
           $("#failure").textContent = error.message;

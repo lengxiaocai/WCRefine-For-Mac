@@ -80,6 +80,14 @@ void WCRRecallNotifySetLeaveMonitorActive(BOOL active);
 void WCRRecallNotifySendLeaveText(NSString * _Nullable body,
                                   NSString * _Nullable groupID);
 
+/// 会话簿使用独立状态码区分提交前失败和提交结果未知。不透露联系人隐私设置。
+typedef NS_ENUM(uint8_t, WCRTextResult) {
+    WCRTextSubmitted = 2, WCRTextUnavailable = 61, WCRTextTarget = 62,
+    WCRTextPrepareFailed = 63, WCRTextUnconfirmed = 64
+};
+BOOL WCRConsoleTextReady(void);
+WCRTextResult WCRConsoleSubmitText(NSString *session, NSString *body);
+
 /// 通用文字发送：把 body 作为一条文字消息发到 session。
 /// 供自动领取红包/转账后的自动回复复用；不依赖撤回通知总开关。
 BOOL WCRRecallNotifySendTextToSession(NSString * _Nullable session,

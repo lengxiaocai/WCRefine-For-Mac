@@ -141,5 +141,17 @@ class Bridge:
                 return {"error": "微信查询图片超时，请稍后重试"}
             return {"error": "微信未能定位这张图片或提交下载"}
         if result != ACTIONS[action]:
-            return {"error": "微信未接受操作，请检查登录账号和插件版本"}
+            if action == "read":
+                return {"error": "会话簿已读，微信未确认同步未读数"}
+            if action == "deletechat":
+                return {"error": "微信未确认删除，已保留会话簿记录，请核对微信"}
+            before_send = {
+                61: "微信发送服务未就绪，未提交消息，可复制回复",
+                62: "微信无法向此会话提交消息，请核对收件人或复制回复",
+                63: "微信未能创建文字消息，未提交，可复制回复",
+            }
+            if result in before_send:
+                return {"error": before_send[result]}
+            # Older plugins return zero for both rejected and unconfirmed calls.
+            return {"error": "微信未确认发送，请先查看微信聊天记录，避免重复发送", "unknown": True}
         return {"submitted": True}

@@ -49,7 +49,7 @@ uint8_t Perform(NSDictionary *request, NSString *owner, NSDate *deadline, void (
     NSString *action = request[@"action"], *session = request[@"session"];
     if ([action isEqual:@"status"]) {
         return (WCRConsoleSessionsReady() ? Read | Delete : 0) |
-               (WCRRecallNotifyPrepare(nil) ? Send : 0) |
+               (WCRConsoleTextReady() ? Send : 0) |
                (WCRConsoleImagesReady() ? WCRImageOriginal : 0);
     }
     if (![session isKindOfClass:NSString.class] || [session isEqual:owner] ||
@@ -71,7 +71,7 @@ uint8_t Perform(NSDictionary *request, NSString *owner, NSDate *deadline, void (
             ![body stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length ||
             [body lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > 4000 ||
             [body rangeOfString:@"\0"].location != NSNotFound) return 0;
-        return WCRRecallNotifySendTextToSession(session, body) ? Send : 0;
+        return WCRConsoleSubmitText(session, body);
     }
     return 0;
 }
