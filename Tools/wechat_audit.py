@@ -6,6 +6,8 @@ import sqlite3
 import time
 
 import wechat_events as events
+import wechat_intake as intake
+import wechat_ledger as ledger
 import wechat_history as history
 
 GAP = "事件记录存在缺口，请按会话回查"
@@ -110,15 +112,26 @@ def check(model, session, now=None, force=False):
             ):
                 return False
             seq = min(0, db.execute("SELECT coalesce(min(seq),0) FROM desk_inbox").fetchone()[0])
+            client = db.execute("SELECT * FROM clients WHERE session=?", (session,)).fetchone()
+            current = ledger.default_project(model, session, client) if records else ""
             added = 0
             for stamp, ref, sender, kind, mine in sorted(records, reverse=True):
                 seq -= 1
                 count = db.execute(
-                    """INSERT OR IGNORE INTO desk_inbox(session,ref,seq,sender,stamp,kind,state,note)
-                    VALUES(?,?,?,?,?,?,?,'历史补录')""",
-                    (session, ref, seq, sender, stamp, kind, "人工接管" if mine else "待处理"),
+                    """INSERT OR IGNORE INTO desk_inbox(session,ref,seq,sender,stamp,kind,state,note,project)
+                    VALUES(?,?,?,?,?,?,?,'历史补录',?)""",
+                    (
+                        session,
+                        ref,
+                        seq,
+                        sender,
+                        stamp,
+                        kind,
+                        "人工接管" if mine else "待处理",
+                        intake.project_for(db, session, ref, current),
+                    ),
                 ).rowcount
-                if count and mine and now - 900 < stamp <= now:
+                if count and mine and not session.endswith("@chatroom") and now - 900 < stamp <= now:
                     db.execute(
                         "UPDATE desk_policy SET hold=max(hold,?) WHERE session=?", (stamp + 900, session)
                     )

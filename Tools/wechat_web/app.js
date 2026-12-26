@@ -1034,10 +1034,10 @@ function confirmDelete(id) {
   $("#editor .actions [data-do=close]").focus();
   watchAvatars($("#editor"));
 }
-async function sendReply(s, text) {
+async function sendReply(s, text, replyRef = "") {
   if (!text) throw Error("请输入回复内容");
   if (new TextEncoder().encode(text).length > 4000) throw Error("回复过长，请缩短内容或取消引用");
-  const result = await api("send", { session: s.id, name: s.name, text });
+  const result = await api("send", { session: s.id, name: s.name, text, replyRef });
   if (!result.submitted) throw Error("未收到微信提交结果，请核对微信");
 }
 function replyText() {
@@ -1080,7 +1080,7 @@ function composeReply(message) {
     async () => {
       const text = replyText();
       const input = $("#editor textarea");
-      if (direct) await sendReply(s, text);
+      if (direct) await sendReply(s, text, message?.ref);
       else await navigator.clipboard.writeText(text);
       if (input.isConnected) $("#modal").close();
       toast(direct ? "已提交微信，请在微信核对发送结果" : "回复已复制，尚未发送");
@@ -1111,7 +1111,7 @@ async function act(b) {
       const save = $("#editor [type=submit]");
       b.disabled = save.disabled = true;
       try {
-        await sendReply(s, answer);
+        await sendReply(s, answer, draft.source);
       } catch (error) {
         b.disabled = save.disabled = false;
         if (b.isConnected) {

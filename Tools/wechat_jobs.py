@@ -321,7 +321,7 @@ def run_one(model):
             db.execute("UPDATE desk_jobs SET state='已取消',updated=? WHERE id=?", (now, row["id"]))
             return True
         refs = db.execute(
-            "SELECT * FROM desk_inbox WHERE task=? AND kind!=1 ORDER BY seq", (item["id"],)
+            "SELECT * FROM desk_sources WHERE task=? AND kind!=1 ORDER BY seq", (item["id"],)
         ).fetchall()
         db.execute("UPDATE desk_jobs SET state='运行中',updated=? WHERE id=?", (now, row["id"]))
     try:

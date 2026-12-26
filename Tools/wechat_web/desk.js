@@ -21,7 +21,7 @@ function profileFields(c,id) {
     '<div class="faq-fields">'+field("精确匹配的问题","question",c.question,200)+field("核准的固定答复","answer",c.answer,800,3)+
     '<label>每天最多提交<input type="number" min="1" max="50" name="quota" value="'+(c.quota||10)+'"></label>'+
     check("authorizeFaq","授权该私聊自动发送上述固定答复，服务重启后继续有效",false)+
-    deskNote("仅处理新文字，附带 [AI] 前缀。人工发言后暂停 15 分钟。停止持续处理即可撤销。")+'</div>';
+    deskNote("仅独立的新文字可自动答复，附带 [AI] 前缀。存在未关闭的 P0 或转人工事项、同一轮有附件时暂停。人工发言后暂停 15 分钟。停止持续处理即可撤销。")+'</div>';
 }
 function saveProfile(c,id,v) {
   if(v.watching && v.mode==="智能客服" && (!v.authorizeFaq || !v.question.trim() || !v.answer.trim()))
@@ -133,11 +133,11 @@ function statsView(s) {
   return '<p>'+esc(Object.entries(s.categories).map(([k,n])=>k+" "+n).join(" · ")||"没有新增记录")+
     '</p><p>故障完成 '+s.closedBugs+" / "+s.bugs+' · 平均首次更新 '+(s.firstUpdateMinutes==null?"暂无":s.firstUpdateMinutes+" 分钟")+
     '</p><p>预估工时 '+esc(s.hours)+' · 预估费用 '+esc(fees)+'</p>'+
-    '<p>实际工时 '+esc(s.spent??"暂无")+'</p>'+
-    Object.entries(s.finance||{}).map(([code,w])=>"<p>"+esc(code+" · 报价 "+w.quote+" · 已收 "+w.paid+" · 成本 "+w.cost)+"</p>").join("")+
+    '<p>'+ (s.activityByRevision?'本期实际工时净增 ':'实际工时 ')+esc(s.spent??"暂无")+'</p>'+
+    Object.entries(s.finance||{}).map(([code,w])=>"<p>"+esc(code+(s.activityByRevision?" · 报价变动 ":" · 报价 ")+w.quote+(s.activityByRevision?" · 实收变动 ":" · 已收 ")+w.paid+(s.activityByRevision?" · 成本变动 ":" · 成本 ")+w.cost)+"</p>").join("")+
     (s.staleCount==null?"":"<p>期末超 24 小时未见回复的未完成工单 "+s.staleCount+" 项</p>")+
     '<p>估算首次回复 '+(s.firstReplyMinutes==null?"暂无":s.firstReplyMinutes+" 分钟")+" · 超 24 小时未见回复 "+(s.unanswered||0)+
-    '</p><small>按工单最后一条来源后的首次发言估算，群聊可能不相关。</small>';
+    '</p><small>'+(s.activityByRevision?'首响从最初反馈计算，追问另查超时。群聊仅计已提交的指定回复或可归属的发言。收支按本期登记的累计值变动统计，包含旧工单。':'旧报表按新增工单汇总，首响按最后一条来源估算。')+'</small>';
 }
 function paintDesk() {
   if(!deskData || page!=="desk")return;
@@ -204,7 +204,7 @@ function paintDesk() {
       deskButton("时间线","trail",r.task)+(!r.provider&&["失败","需复核"].includes(r.state)?deskButton("重试","retryjob",r.id,r.session):"")));
   } else {
     add("stats",deskCard("近 30 天 · 新增 "+s.stats.opened+" 项",statsView(s.stats)+
-      '<small>按登记时间统计，首次更新指第一次修改工单。定时报表'+(s.hour<0?"未启用":"每天 "+s.hour+" 时生成")+'</small>'));
+      '<small>新增按建单时间统计，首次更新指第一次修改工单。定时报表'+(s.hour<0?"未启用":"每天 "+s.hour+" 时生成")+'</small>'));
     s.stats.workloads.forEach((w,i)=>add("work"+i,deskCard(customer(w.session)+" · "+(w.project||"未分配项目"),
        '<p>近 30 天 · '+w.count+" 项 · "+w.changes+" 次变更 · 预估 "+esc(w.hours)+" 小时</p>")));
     for(const r of s.reports)add(r.period+r.day,deskCard(r.period+" · "+r.summary.from+" 至 "+r.summary.through,statsView(r.summary)));

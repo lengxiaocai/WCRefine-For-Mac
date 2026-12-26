@@ -10,6 +10,7 @@ from decimal import Decimal
 from bisect import bisect_right
 
 import wechat_audit as audit
+import wechat_intake as intake
 import wechat_insights as insights
 import wechat_events as events
 import wechat_ledger as ledger
@@ -68,6 +69,7 @@ def migrate(db):
     )
 
     audit.migrate(db)
+    intake.migrate(db)
     columns = {r[1] for r in db.execute("PRAGMA table_info(desk_jobs)")}
     for name in ("input_bytes", "attempts"):
         if name not in columns:
@@ -139,6 +141,7 @@ def configure(db, session, req, old, watching, high):
         ),
     )
     if reset:
+        db.execute("UPDATE desk_policy SET start_seq=? WHERE session=?", (high, session))
         db.execute(
             "UPDATE desk_outbox SET state='转人工' WHERE session=? AND state='待核对'", (session,)
         )
@@ -225,31 +228,38 @@ def capture(model, session, now):
             db.execute(
                 "UPDATE desk_policy SET warning=? WHERE session=? AND warning=''", (audit.GAP, session)
             )
+        current = db.execute("SELECT * FROM clients WHERE session=?", (session,)).fetchone()
+        project = ledger.default_project(model, session, current) if rows else ""
+        group = session.endswith("@chatroom")
         for r in rows:
             kind = r["local_type"] & 0xFFFFFFFF
             if r["outgoing"]:
-                if r["time"] >= now - 900:
+                targeted = not group or intake.observe_group(db, session, r["time"], r["id"])
+                if targeted and r["time"] >= now - 900:
                     db.execute(
                         "UPDATE desk_policy SET hold=max(hold,?) WHERE session=?",
                         (min(now, r["time"]) + 900, session),
                     )
-                db.execute(
-                    "UPDATE drafts SET status='已忽略' WHERE session=? AND status='待审核' AND created<=? AND source IN (SELECT ref FROM desk_inbox WHERE session=? AND seq<?)",
-                    (session, r["time"], session, r["id"]),
-                )
+                if not group:
+                    db.execute(
+                        "UPDATE drafts SET status='已忽略' WHERE session=? AND status='待审核' AND created<=? AND source IN (SELECT ref FROM desk_inbox WHERE session=? AND seq<?)",
+                        (session, r["time"], session, r["id"]),
+                    )
             elif kind != 1 and not (kind in MEDIA and cfg["media"]):
                 continue
+            ref = r["shard"] + "#" + str(r["local_id"])
             db.execute(
-                """INSERT OR IGNORE INTO desk_inbox(session,ref,seq,sender,stamp,kind,state)
-                        VALUES(?,?,?,?,?,?,?)""",
+                """INSERT OR IGNORE INTO desk_inbox(session,ref,seq,sender,stamp,kind,state,project)
+                        VALUES(?,?,?,?,?,?,?,?)""",
                 (
                     session,
-                    r["shard"] + "#" + str(r["local_id"]),
+                    ref,
                     r["id"],
                     r["sender"] or "",
                     r["time"],
                     kind,
                     "人工接管" if r["outgoing"] else "待处理",
+                    intake.project_for(db, session, ref, project),
                 ),
             )
         db.execute("UPDATE desk_policy SET checked=? WHERE session=?", (now, session))
@@ -277,7 +287,7 @@ def groups(db, session, cfg, now):
     batches = []
     last = {}
     for r in rows:
-        key = (r["sender"] or r["ref"], r["seq"] < 0)
+        key = (r["sender"] or r["ref"], r["project"], r["seq"] < 0)
         previous = last.get(key)
         if (
             not previous
@@ -320,6 +330,7 @@ def read_group(model, rows):
             part = bodies[r["ref"]].strip()
         else:
             part = "[" + MEDIA[r["kind"]] + " · 待核对]"
+        r["_body"] = part.replace("\0", "")
         if part and part not in parts:
             parts.append(part)
     return "\n".join(parts).replace("\0", "")
@@ -373,14 +384,6 @@ def candidate_for(body, rows, now):
 def finish(model, session, cfg, rows, body, now):
     from wechat_console import connect
 
-    item, risk = candidate_for(body, rows, now)
-    first = rows[0]
-    seq = rows[-1]["seq"]
-    faq = bool(cfg["question"] and body == cfg["question"])
-    if faq and not item:
-        item = dict(
-            title=body[:100], category="跟进", status="待确认", detail=body, occurred=first["stamp"]
-        )
     with connect(model.data, True) as db:
         db.execute("BEGIN IMMEDIATE")
         client = db.execute(
@@ -397,120 +400,163 @@ def finish(model, session, cfg, rows, body, now):
             for r in rows
         ):
             return
-        human = db.execute(
-            "SELECT 1 FROM desk_inbox WHERE session=? AND seq>? AND state='人工接管'", (session, seq)
-        ).fetchone()
-        project = ledger.default_project(model, session, client)
-        existing = next(
-            (
-                t
-                for r in rows
-                if (
-                    t := db.execute(
-                        "SELECT id FROM tasks WHERE session=? AND source=?", (session, r["ref"])
-                    ).fetchone()
-                )
-            ),
-            None,
-        )
-        task = existing[0] if existing else None
-        state = "已登记" if task else "已忽略"
-        note = "正文过长，详情仅列前 4000 字，请核对相关消息" if len(body) > 4000 else ""
-        if item and not task and not body.startswith("[AI]"):
-            linked, context = insights.link(
+        current = ledger.default_project(model, session, client)
+        project = rows[0]["project"] if rows[0]["project"] is not None else current
+        before = {
+            r["ref"]: db.execute(
+                "SELECT id FROM tasks WHERE session=? AND source=?", (session, r["ref"])
+            ).fetchone()
+            for r in rows
+        }
+        pieces = intake.cases(rows, body)
+        multiple = len(pieces) > 1
+        for part, text in pieces:
+            existing = next((before[r["ref"]][0] for r in part if before[r["ref"]]), None)
+            human = (
+                not session.endswith("@chatroom")
+                and db.execute(
+                    "SELECT 1 FROM desk_inbox WHERE session=? AND seq>? AND state='人工接管'",
+                    (session, part[-1]["seq"]),
+                ).fetchone()
+            )
+            task, state, note = save_case(
                 db,
                 session,
-                project,
-                first["sender"],
-                body,
-                item,
-                first,
+                cfg,
+                part,
+                text,
                 now,
-                seq > 0
-                and not faq
-                and not risk
-                and len(body) <= 4000
-                and all(r["kind"] == 1 for r in rows),
+                project,
+                project != current,
+                latest,
+                human,
+                existing,
+                len(rows) == 1 and not multiple,
             )
-            note += context
-            if linked:
-                db.executemany(
-                    "UPDATE desk_inbox SET state='已关联',note=?,task=? WHERE session=? AND ref=?",
-                    [(note, linked["id"], session, r["ref"]) for r in rows],
-                )
-                return
-            handoff = risk or item.get("severity") == "P0" or not first["sender"] or len(body) > 4000
-            if handoff:
-                state = "需人工"
-                item["priority"] = "紧急" if item.get("severity") == "P0" else "高"
-                item.setdefault("nextstep", "人工核对后答复")
-            else:
-                state = "已登记"
-            if item["category"] in ("需求", "需求变更") and (cfg["contract"] or cfg["maintenance"]):
-                item["scope"] = "待核对"
-                if (
-                    cfg["maintenance"]
-                    and cfg["maintenance"] < dt.date.fromtimestamp(first["stamp"]).isoformat()
-                ):
-                    note += " 已过维护期，请核对范围及费用"
-                else:
-                    note += " 请对照合同核对范围"
-                item.setdefault("nextstep", note.strip())
-            item.update(
-                project=project,
-                source=first["ref"],
-                sender=first["sender"],
-                reason=f"收到 {len(rows)} 条消息，待确认 " + note,
-            )
-            saved = ledger.save(db, session, item, now)
-            task = saved["id"]
-            if seq > 0 and cfg["mode"] == "深度处理" and item["category"] == "故障" and not handoff:
-                enqueue(db, saved, "项目排查", now)
-            if cfg["media"] and any(r["kind"] != 1 for r in rows):
-                enqueue(db, saved, "附件分析", now)
-            if seq < 0:
-                note += " 历史补录，仅登记"
-            elif human or latest["hold"] > now:
-                note += " 人工接管，未拟稿"
-            elif cfg["mode"] != "仅记录" and not handoff:
-                reply = cfg["answer"] if faq and cfg["answer"] else draft_for(item)
-                can_send = (
-                    cfg["mode"] == "智能客服"
-                    and faq
-                    and first["sender"] == session
-                    and len(rows) == 1
-                    and first["kind"] == 1
-                    and first["stamp"] > cfg["enabled_after"]
-                    and not first["attempts"]
-                    and 0 <= now - first["stamp"] <= 120
-                    and not session.endswith("@chatroom")
-                )
-                if can_send:
+            for r in part:
+                updated = db.execute(
+                    """UPDATE desk_inbox SET state=?,note=?,task=? WHERE session=? AND ref=?
+                    AND task IS NULL""",
+                    (state, note, task, session, r["ref"]),
+                ).rowcount
+                if not updated and task:
                     db.execute(
-                        "INSERT INTO desk_outbox VALUES(?,?,?,?,'待核对')", (session, seq, task, now)
+                        "INSERT OR IGNORE INTO desk_shared VALUES(?,?,?)", (task, session, r["ref"])
                     )
-                elif not any(
-                    db.execute(
-                        "SELECT 1 FROM drafts WHERE session=? AND source=?", (session, r["ref"])
-                    ).fetchone()
-                    for r in rows
-                ):
-                    db.execute(
-                        "INSERT OR IGNORE INTO drafts VALUES(?,?,?,?,?,?,?)",
-                        (
-                            first["seq"],
-                            session,
-                            first["sender"],
-                            reply,
-                            "待审核",
-                            first["stamp"],
-                            first["ref"],
-                        ),
-                    )
-        db.executemany(
-            "UPDATE desk_inbox SET state=?,note=?,task=? WHERE session=? AND ref=?",
-            [(state, note, task, session, r["ref"]) for r in rows],
+                    if state == "需人工":
+                        db.execute(
+                            "UPDATE desk_inbox SET state='需人工' WHERE session=? AND ref=?",
+                            (session, r["ref"]),
+                        )
+
+
+def save_case(db, session, cfg, rows, body, now, project, switched, latest, human, existing, single):
+    item, risk = candidate_for(body, rows, now)
+    first = rows[0]
+    seq = rows[-1]["seq"]
+    faq = bool(cfg["question"] and body == cfg["question"])
+    if faq and not item:
+        item = dict(
+            title=body[:100], category="跟进", status="待确认", detail=body, occurred=first["stamp"]
         )
+    task = existing
+    state = "已登记" if task else "已忽略"
+    note = "正文过长，详情仅列前 4000 字，请核对相关消息" if len(body) > 4000 else ""
+    if item and not task and not body.startswith("[AI]"):
+        linked, context = insights.link(
+            db,
+            session,
+            project,
+            first["sender"],
+            body,
+            item,
+            first,
+            now,
+            seq > 0 and not faq and not risk and len(body) <= 4000 and all(r["kind"] == 1 for r in rows),
+        )
+        note += context
+        if linked:
+            return linked["id"], "已关联", note
+        handoff = risk or item.get("severity") == "P0" or not first["sender"] or len(body) > 4000
+        if handoff:
+            state = "需人工"
+            item["priority"] = "紧急" if item.get("severity") == "P0" else "高"
+            item.setdefault("nextstep", "人工核对后答复")
+        else:
+            state = "已登记"
+        if (
+            not switched
+            and item["category"] in ("需求", "需求变更")
+            and (cfg["contract"] or cfg["maintenance"])
+        ):
+            item["scope"] = "待核对"
+            if (
+                cfg["maintenance"]
+                and cfg["maintenance"] < dt.date.fromtimestamp(first["stamp"]).isoformat()
+            ):
+                note += " 已过维护期，请核对范围及费用"
+            else:
+                note += " 请对照合同核对范围"
+            item.setdefault("nextstep", note.strip())
+        item.update(
+            project=project,
+            source=first["ref"],
+            sender=first["sender"],
+            reason=f"收到 {len(rows)} 条消息，待确认 " + note,
+        )
+        saved = ledger.save(db, session, item, now)
+        task = saved["id"]
+        if (
+            not switched
+            and seq > 0
+            and cfg["mode"] == "深度处理"
+            and item["category"] == "故障"
+            and not handoff
+        ):
+            enqueue(db, saved, "项目排查", now)
+        if not switched and cfg["media"] and any(r["kind"] != 1 for r in rows):
+            enqueue(db, saved, "附件分析", now)
+        if switched:
+            note += " 项目已切换，仅登记原项目"
+        elif seq < 0:
+            note += " 历史补录，仅登记"
+        elif human or latest["hold"] > now:
+            note += " 人工接管，未拟稿"
+        elif cfg["mode"] != "仅记录" and not handoff:
+            reply = cfg["answer"] if faq and cfg["answer"] else draft_for(item)
+            can_send = (
+                cfg["mode"] == "智能客服"
+                and faq
+                and first["sender"] == session
+                and single
+                and len(rows) == 1
+                and first["kind"] == 1
+                and first["stamp"] > cfg["enabled_after"]
+                and not first["attempts"]
+                and 0 <= now - first["stamp"] <= 120
+                and not session.endswith("@chatroom")
+            )
+            if can_send:
+                db.execute("INSERT INTO desk_outbox VALUES(?,?,?,?,'待核对')", (session, seq, task, now))
+            elif not any(
+                db.execute(
+                    "SELECT 1 FROM drafts WHERE session=? AND source=?", (session, r["ref"])
+                ).fetchone()
+                for r in rows
+            ):
+                db.execute(
+                    "INSERT OR IGNORE INTO drafts VALUES(?,?,?,?,?,?,?)",
+                    (
+                        first["seq"],
+                        session,
+                        first["sender"],
+                        reply,
+                        "待审核",
+                        first["stamp"],
+                        first["ref"],
+                    ),
+                )
+    return task, state, note
 
 
 def dispatch(model, session, now):
@@ -546,18 +592,21 @@ def dispatch(model, session, now):
             and cfg["enabled_after"] < row["requested"] <= now
             and now - row["requested"] <= 120
             and not cfg["warning"]
-            and not db.execute(
-                "SELECT 1 FROM desk_audit WHERE session=? AND problem!=''", (session,)
-            ).fetchone()
+            and not intake.blocked(db, session)
             and session not in model.deleted
             and db.execute("SELECT 1 FROM clients WHERE session=? AND watching=1", (session,)).fetchone()
         )
         with connect(model.store) as s:
             ok = (
                 ok
-                and s.execute("SELECT max(id) FROM events WHERE session=?", (session,)).fetchone()[0]
-                == seq
+                and intake.isolated_question(s, session, seq, cfg)
                 and not s.execute("SELECT error FROM monitor").fetchone()[0]
+            )
+        if not ok:
+            db.execute(
+                """UPDATE desk_inbox SET note=note||' 自动答复暂停，请核对上下文、风险事项和授权'
+                   WHERE session=? AND seq=?""",
+                (session, seq),
             )
         db.execute(
             "UPDATE desk_outbox SET state=? WHERE session=? AND seq=?",
@@ -650,14 +699,10 @@ def metrics(db, start, end, session=None):
     opened = [r for r in tasks if start <= (r["created"] or r["updated"]) < end]
     costs = Counter()
     hours = Decimal()
-    actual = Decimal()
-    finance = {}
+    actual, finance = insights.activity(db, start, end, session)
     for r in opened:
         if r["parent"]:
             continue
-        actual += Decimal(r["spent"] or 0)
-        if r["currency"] and any(r[k] for k in ("quote", "cost", "paid")):
-            insights.accumulate(finance.setdefault(r["currency"], {}), r)
         if r["fee"]:
             costs[r["currency"]] += Decimal(r["fee"])
         hours += Decimal(r["hours"] or 0)
@@ -682,39 +727,7 @@ def metrics(db, start, end, session=None):
         if r["category"] == "需求变更":
             bucket["changes"] += 1
             changes += 1
-    # Estimate the first response from observed outgoing events, never a draft or submission.
-    delays = []
-    unanswered = 0
-    for r in opened:
-        origin = db.execute(
-            "SELECT seq,stamp FROM desk_inbox WHERE task=? AND stamp<? ORDER BY stamp DESC,seq DESC LIMIT 1",
-            (r["id"], end),
-        ).fetchone()
-        if not origin:
-            continue
-        reply = db.execute(
-            """SELECT stamp FROM desk_inbox WHERE session=? AND state='人工接管'
-            AND (stamp>? OR (stamp=? AND seq>?)) AND stamp<? ORDER BY stamp,seq LIMIT 1""",
-            (r["session"], origin[1], origin[1], origin[0], end),
-        ).fetchone()
-        if reply:
-            delays.append(reply[0] - origin[1])
-        elif end - origin[1] >= 86400:
-            unanswered += 1
-    stale = [
-        r[0]
-        for r in db.execute(
-            """WITH last_in AS (
-        SELECT t.id,t.session,max(i.stamp) stamp FROM tasks t JOIN desk_inbox i ON i.task=t.id
-        WHERE t.status NOT IN ('已完成','已归档') AND (? IS NULL OR t.session=?) AND i.stamp<?
-        GROUP BY t.id HAVING max(i.stamp) BETWEEN ? AND ?)
-        SELECT id FROM last_in l WHERE NOT EXISTS
-          (SELECT 1 FROM desk_inbox o WHERE o.session=l.session AND o.state='人工接管'
-           AND o.stamp >= l.stamp AND o.stamp<?)
-        ORDER BY stamp""",
-            (session, session, end, end - 30 * 86400, end - 86400, end),
-        )
-    ]
+    delays, unanswered, stale = insights.response_metrics(db, opened, session, end)
     return dict(
         stale=stale,
         opened=len(opened),
@@ -723,7 +736,8 @@ def metrics(db, start, end, session=None):
         closedBugs=closed,
         hours=str(hours),
         spent=str(actual),
-        finance={code: insights.amounts(w) for code, w in finance.items()},
+        finance=finance,
+        activityByRevision=True,
         fees={k: str(v) for k, v in costs.items()},
         workloads=list(workloads.values()),
         changes=changes,
@@ -914,7 +928,7 @@ def control(model, action, req):
             refs = [
                 dict(r)
                 for r in db.execute(
-                    "SELECT * FROM desk_inbox WHERE session=? AND task=? ORDER BY seq",
+                    "SELECT * FROM desk_sources WHERE session=? AND task=? ORDER BY stamp,seq",
                     (session, item["id"]),
                 )
             ]

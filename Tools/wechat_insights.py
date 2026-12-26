@@ -82,7 +82,7 @@ def link(db, session, project, sender, body, item, first, now, allow):
 def memory(db, session, project):
     rows = db.execute(
         """SELECT t.id,t.title,t.category,t.status,t.updated,t.due,t.environment,t.scope,t.version,
-                (SELECT count(*) FROM desk_inbox i WHERE i.task=t.id) evidence
+                (SELECT count(*) FROM desk_sources i WHERE i.task=t.id) evidence
             FROM tasks t WHERE t.session=? AND t.project=? AND t.status!='已归档'
             ORDER BY t.updated DESC,t.id DESC""",
         (session, project),
@@ -186,3 +186,90 @@ def workload(rows, today):
         groups.values(),
         key=lambda g: (-g["critical"], -g["late"], -g["blocked"], -g["open"], g["project"]),
     )
+
+
+def activity(db, start, end, session):
+    """Sum recorded changes of cumulative figures, including work on older tickets."""
+    import json
+
+    actual = Decimal()
+    finance = {}
+    figures = {}
+    rows = db.execute(
+        """SELECT c.task,c.snapshot,p.snapshot FROM changes c
+        JOIN tasks t ON t.id=c.task
+        LEFT JOIN changes p ON p.task=c.task AND p.version=c.version-1
+        WHERE c.at>=? AND c.at<? AND (? IS NULL OR c.session=?)
+        AND (t.parent IS NULL OR c.at<t.updated)""",
+        (start, end, session, session),
+    )
+    for task, new, old in rows:
+        current = json.loads(new)
+        previous = json.loads(old) if old else {}
+        actual += Decimal(current.get("spent") or 0) - Decimal(previous.get("spent") or 0)
+        for code in set((previous.get("currency"), current.get("currency"))):
+            if not code:
+                continue
+            changes = figures.setdefault((task, code), {})
+            for k in ("quote", "paid", "cost", "fee"):
+                before = previous.get(k, "") if previous.get("currency") == code else ""
+                after = current.get(k, "") if current.get("currency") == code else ""
+                if before != after:
+                    changes[k] = changes.get(k, Decimal()) + Decimal(after or 0) - Decimal(before or 0)
+    for (_, code), amount in figures.items():
+        if any(k in amount for k in ("quote", "paid", "cost")):
+            accumulate(
+                finance.setdefault(code, {}),
+                {k: str(amount[k]) if k in amount else "" for k in ("quote", "paid", "cost", "fee")},
+            )
+    return actual, {code: amounts(w) for code, w in finance.items()}
+
+
+def response_metrics(db, opened, session, end):
+    """First response belongs to the original report. Overdue checks use the latest follow-up."""
+    opened_ids = {t["id"] for t in opened}
+    delays = []
+    unanswered = 0
+    stale = []
+    latest = {}
+    first = {}
+    for r in db.execute(
+        """SELECT i.task,i.session,i.seq,i.stamp,i.state,t.status
+        FROM desk_sources i JOIN tasks t ON t.id=i.task
+        WHERE i.stamp<? AND (? IS NULL OR i.session=?) ORDER BY i.stamp,i.seq""",
+        (end, session, session),
+    ):
+        if r["state"] != "已关联":
+            first.setdefault(r["task"], r)
+        latest[r["task"]] = r
+
+    def response(r):
+        if r["session"].endswith("@chatroom"):
+            hit = db.execute(
+                """SELECT stamp FROM desk_responses WHERE task=? AND stamp<?
+                AND (stamp,seq)>(?,?) ORDER BY stamp,seq LIMIT 1""",
+                (r["task"], end, r["stamp"], r["seq"]),
+            ).fetchone()
+        else:
+            hit = db.execute(
+                """SELECT stamp FROM desk_inbox WHERE session=? AND state='人工接管'
+                AND stamp<? AND (stamp,seq)>(?,?) ORDER BY stamp,seq LIMIT 1""",
+                (r["session"], end, r["stamp"], r["seq"]),
+            ).fetchone()
+        return hit[0] if hit else None
+
+    for key, last in latest.items():
+        origin = first.get(key, last)
+        if key in opened_ids:
+            answered = response(origin)
+            if answered is not None:
+                delays.append(answered - origin["stamp"])
+            elif end - origin["stamp"] >= 86400:
+                unanswered += 1
+        if (
+            last["status"] not in ("已完成", "已归档")
+            and 86400 <= end - last["stamp"] <= 30 * 86400
+            and response(last) is None
+        ):
+            stale.append(key)
+    return delays, unanswered, stale

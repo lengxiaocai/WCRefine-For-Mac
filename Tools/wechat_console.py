@@ -19,6 +19,7 @@ import wechat_expressions as expressions
 import wechat_native
 import wechat_ledger as ledger
 import wechat_desk as desk
+import wechat_intake as intake
 import wechat_jobs
 import wechat_audit
 import wechat_cards as cards
@@ -607,12 +608,18 @@ class Console:
                         (session,request["faqSeq"],start-120,start)).fetchone()
                     if (cfg["revision"]!=request["policyVersion"] or cfg["mode"]!="智能客服" or cfg["hold"]>start
                             or not pending or session.endswith("@chatroom") or cfg["warning"]
-                            or text!="[AI] "+cfg["answer"] or store.execute("SELECT max(id) FROM events WHERE session=?",(session,)).fetchone()[0]!=request["faqSeq"]):
+                            or text!="[AI] "+cfg["answer"] or intake.blocked(db,session)
+                            or store.execute("SELECT error FROM monitor").fetchone()[0]
+                            or not intake.isolated_question(store,session,request["faqSeq"],cfg)):
                         return {"error":"会话已变化，自动答复已暂停"}
+            reply_ref=clean(request,"replyRef",100) if action=="send" else ""
             result = self.bridge.submit(action, session, text)
             if action=="send" and "faqSeq" not in request and (result.get("submitted") or result.get("unknown")):
                 with connect(self.data,True) as db:
-                    db.execute("UPDATE desk_policy SET hold=max(hold,?) WHERE session=?",(start+900,session))
+                    if result.get("submitted") and reply_ref:
+                        intake.explicit_reply(db,session,reply_ref,start)
+                    if not session.endswith("@chatroom"):
+                        db.execute("UPDATE desk_policy SET hold=max(hold,?) WHERE session=?",(start+900,session))
             if action == "deletechat" and result.get("submitted"):
                 with connect(self.data, True) as db:
                     db.execute("INSERT OR REPLACE INTO deletion_requests VALUES(?,?,?)",
@@ -762,11 +769,13 @@ class Console:
                 return {"ok":True,"task":ledger.apply_change(db,session,request)}
             elif action == "client":
                 db.execute("BEGIN IMMEDIATE")
-                active = db.execute("SELECT 1 FROM clients WHERE session=? AND watching", (session,)).fetchone()
+                active = db.execute("SELECT * FROM clients WHERE session=? AND watching", (session,)).fetchone()
                 with connect(self.store) as store:
                     store.execute("BEGIN")
                     high = store.execute("SELECT coalesce(max(id),0) FROM events").fetchone()[0]
                     marks = wechat_audit.positions(store, session)
+                if active and "project" in request and request["project"]!=active["project"]:
+                    intake.close_project(db,session,marks,ledger.default_project(self,session,active))
                 ledger.profile(db, session, request, high)
                 if request.get("watching") and not active:
                     wechat_audit.start(db, session, marks)
