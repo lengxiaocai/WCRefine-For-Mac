@@ -279,6 +279,62 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual(bridge.submit.call_count, 2)
             browser.close()
 
+    def test_chat_toolbar_actions_and_keyboard(self):
+        env = fixture.ConsoleTests()
+        self.addCleanup(env.doCleanups)
+        env.setUp()
+        with sync_playwright() as driver:
+            browser = driver.chromium.launch(executable_path=str(CHROME), headless=True)
+            page = browser.new_page(viewport={"width": 1280, "height": 820})
+            page.set_default_timeout(5000)
+            errors = []
+            page.on("pageerror", lambda error: errors.append(error.message))
+            page.goto((env.root / "微信会话管理.html").as_uri())
+            page.locator('#people [data-id="123@chatroom"]').click()
+            toolbar = page.get_by_role("group", name="会话操作")
+            toolbar.wait_for()
+            self.assertTrue(toolbar.locator(".toolCount").is_hidden())
+            page.evaluate("""() => {
+                window.keptToolbar = document.querySelector(".toolbar");
+                find(sid).prefs.enabled = true;
+                data.tasks = Array.from({length: 105}, () => ({session:sid, status:"进行中"}));
+                renderInspector();
+            }""")
+            self.assertEqual(toolbar.locator(".toolCount").inner_text(), "99+")
+            self.assertTrue(toolbar.locator(".dot").is_visible())
+            self.assertIn("105 个待办", toolbar.locator("[data-do=details]").get_attribute("aria-label"))
+            self.assertTrue(page.evaluate("window.keptToolbar.isConnected"))
+            for width in (1440, 1161, 1024, 781, 768, 691, 690, 531, 530, 390, 320):
+                page.set_viewport_size({"width": width, "height": 720})
+                controls = toolbar.locator("button:visible")
+                self.assertEqual(controls.count(), 6, width)
+                self.assertEqual(controls.evaluate_all("""buttons => buttons.filter(b =>
+                    b.scrollWidth > b.clientWidth + 1 || b.scrollHeight > b.clientHeight + 1 ||
+                    b.clientWidth < 44 || b.clientHeight < 40 ||
+                    b.getBoundingClientRect().left < 0 || b.getBoundingClientRect().right > innerWidth
+                ).map(b => b.dataset.do)"""), [], width)
+            toolbar.locator("[data-do=compose]").focus()
+            for key, action in (("ArrowLeft", "details"), ("Home", "compose"), ("ArrowRight", "suggest"),
+                                ("Tab", "add"), ("End", "details")):
+                page.keyboard.press(key)
+                self.assertEqual(page.evaluate("document.activeElement.dataset.do"), action)
+            page.keyboard.press("Enter")
+            page.locator("#inspector").wait_for()
+            self.assertEqual(page.locator('#chat [data-do=details][aria-expanded=true]').count(), 2)
+            page.keyboard.press("Escape")
+            self.assertTrue(toolbar.locator("[data-do=details]:focus").is_visible())
+            self.assertEqual(page.locator('#chat [data-do=details][aria-expanded=false]').count(), 2)
+            for action, heading in (("add", "新增事项"), ("summary", "生成会话总结"), ("prefs", "会话设置")):
+                button = toolbar.locator(f"[data-do={action}]")
+                button.click()
+                self.assertEqual(page.inner_text("#editor h2"), heading)
+                page.keyboard.press("Escape")
+                page.keyboard.press(button.get_attribute("aria-keyshortcuts").lower())
+                self.assertEqual(page.inner_text("#editor h2"), heading)
+                page.keyboard.press("Escape")
+            self.assertEqual(errors, [])
+            browser.close()
+
     def test_local_workspace(self):
         env = fixture.ConsoleTests()
         self.addCleanup(env.doCleanups)

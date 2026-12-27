@@ -173,6 +173,42 @@ function people() {
       ?.focus({ preventScroll: true });
   watchAvatars(box);
 }
+function chatToolbar() {
+  function action(id, symbol, text, { prefix = "", hint, key, extra = "" } = {}) {
+    const label = prefix + text;
+    const shortcut = key ? ' aria-keyshortcuts="' + key + '"' : "";
+    const tip = (hint || label) + (key ? " · " + key : "");
+    const start = prefix ? '<span class="toolPrefix">' + prefix + '</span>' : "";
+    return btn(id, '<span>' + start + text + '</span>' + extra, symbol,
+      'aria-label="' + label + '" data-hint="' + tip + '"' + shortcut);
+  }
+  return '<div class="bottom"><div class="toolbar" role="group" aria-label="会话操作">' +
+    '<div class="toolGroup">' +
+    action("compose", "reply", "回复", { hint: "撰写回复" }) +
+    action("suggest", "spark", "生成回复", { hint: "根据聊天记录生成草稿" }) +
+    '</div><div class="toolGroup">' +
+    action("add", "task", "事项", { prefix: "新增", key: "N" }) +
+    action("summary", "reports", "总结", { prefix: "生成", hint: "生成会话总结", key: "S" }) +
+    '</div><div class="toolGroup">' +
+    action("prefs", "prefs", "设置", { prefix: "回复", key: "R", extra: '<i class="dot" hidden></i>' }) +
+    action("details", "panel", "详情", { extra: '<b class="toolCount" hidden></b>' }) +
+    "</div></div></div>";
+}
+function updateChatTools(s, count, expanded) {
+  const settings = $(".toolbar [data-do=prefs]");
+  if (!settings) return;
+  const label = s.prefs.enabled ? "回复设置，自动拟稿已开启" : "回复设置";
+  settings.querySelector(".dot").hidden = !s.prefs.enabled;
+  settings.setAttribute("aria-label", label);
+  settings.dataset.hint = label + " · R";
+  const details = $(".toolbar [data-do=details]");
+  const badge = details.querySelector(".toolCount");
+  badge.hidden = !count;
+  const value = count > 99 ? "99+" : String(count);
+  if (badge.textContent !== value) badge.textContent = value;
+  details.dataset.hint = (expanded ? "收起详情" : "查看详情") + (count ? " · " + count + " 个待办" : "");
+  details.setAttribute("aria-label", details.dataset.hint);
+}
 function chat(readOnOpen = false) {
   const s = find(sid);
   if (!s) {
@@ -180,7 +216,6 @@ function chat(readOnOpen = false) {
     $("#chat").innerHTML = '<div class="empty">暂无会话</div>';
     return;
   }
-  const n = data.tasks.filter((t) => t.session === sid && todo(t)).length;
   $("#chat").innerHTML =
     "<header>" +
     btn("back", "", "back", 'class="back square" aria-label="返回列表"') +
@@ -213,14 +248,7 @@ function chat(readOnOpen = false) {
     quickButton("clearSearch", "关闭搜索", "close") +
     "</div>" +
     '<div id="messages" class="scroll"><div class="empty">正在读取记录…</div></div>' +
-    '<div class="bottom"><div class="toolbar">' +
-    btn("compose", "回复", "reply", 'class="main" aria-label="回复消息"') +
-    btn("suggest", "生成回复", "spark", 'title="根据当前聊天在本机拟稿"') +
-    btn("add", "新增事项<kbd>N</kbd>", "ledger") +
-    btn("summary", "生成总结<kbd>S</kbd>", "spark") +
-    btn("prefs", s.prefs.enabled ? '拟稿已开<i class="dot"></i>' : "回复设置<kbd>R</kbd>", "reply") +
-    btn("details", "详情" + (n ? " · " + n : ""), "panel") +
-    "</div></div>";
+    chatToolbar();
   watchAvatars($("#chat header"));
   renderInspector();
   loadChat(false, readOnOpen);
@@ -229,9 +257,14 @@ function renderInspector() {
   const s = find(sid),
     box = $("#inspector");
   box.hidden = !(page === "chat" && s && detailOpen);
-  $("#chat header [data-do=details]")?.setAttribute("aria-expanded", String(!box.hidden));
-  if (box.hidden) return;
+  if (!s || page !== "chat") return;
   const tasks = data.tasks.filter((t) => t.session === sid && todo(t));
+  for (const button of document.querySelectorAll("#chat [data-do=details]")) {
+    button.setAttribute("aria-controls", "inspector");
+    button.setAttribute("aria-expanded", String(!box.hidden));
+  }
+  updateChatTools(s, tasks.length, !box.hidden);
+  if (box.hidden) return;
   const reports = data.reports.filter((t) => t.session === sid);
   const drafts = data.drafts.filter((d) => d.session === sid && d.status === "待审核");
   const section = (heading, items, action, symbol, placeholder, rows) =>
@@ -329,11 +362,15 @@ for (const breakpoint of [narrow, wide])
     detailOpen = defaultDetails();
     if (data) renderInspector();
   });
+let detailsTrigger;
 function toggleDetails() {
   detailOpen = !detailOpen;
+  const fromInspector = $("#inspector").contains(document.activeElement);
+  if (detailOpen) detailsTrigger = document.activeElement.closest("#chat [data-do=details]");
   if (!narrow.matches) localStorage.setItem("detailOpen", detailOpen ? "1" : "0");
   renderInspector();
   if (detailOpen && innerWidth <= 1160) $("#inspector button")?.focus();
+  if (fromInspector && !detailOpen && detailsTrigger?.isConnected) detailsTrigger.focus({ preventScroll: true });
 }
 function focusSearch(reset = false) {
   const bar = $(".searchbar");
@@ -416,14 +453,30 @@ document.addEventListener("keydown", (e) => {
     return;
   }
   if (document.querySelector("dialog[open]")) return;
+  const tool = e.target.closest(".toolbar button");
+  if (key === "escape" && page === "chat") {
+    if (detailOpen && narrow.matches) return toggleDetails();
+    if ($(".searchbar:not([hidden])")) return focusSearch(true);
+    const hinted = $(".toolbar button:focus-visible") || $(".toolbar button:hover");
+    if (hinted && !hinted.classList.contains("hintDismissed")) {
+      hinted.classList.add("hintDismissed");
+      const reset = () => hinted.classList.remove("hintDismissed");
+      hinted.addEventListener(hinted.matches(":focus-visible") ? "blur" : "pointerleave", reset, { once: true });
+    }
+    return;
+  }
+  if (tool && !e.metaKey && !e.ctrlKey && !e.altKey &&
+      ["arrowleft", "arrowright", "home", "end"].includes(key)) {
+    e.preventDefault();
+    const buttons = Array.from(document.querySelectorAll(".toolbar button"));
+    const next = buttons.indexOf(tool) + (key === "arrowright" ? 1 : -1);
+    const index = key === "home" ? 0 : key === "end" ? buttons.length - 1 : (next + buttons.length) % buttons.length;
+    buttons[index].focus();
+    return;
+  }
   if ((e.metaKey || e.ctrlKey) && key === "k") {
     e.preventDefault();
     palette();
-    return;
-  }
-  if (key === "escape" && page === "chat") {
-    if (detailOpen && innerWidth <= 1160) toggleDetails();
-    else if (!$(".searchbar")?.hidden) focusSearch(true);
     return;
   }
   if (

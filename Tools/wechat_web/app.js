@@ -73,6 +73,7 @@ const paths = {
   edit: "M4 16L16 4q2-2 4 0t0 4L8 20l-5 1zM14 6l4 4",
   chat: "M20 14a4 4 0 0 1-4 4H9l-6 4V7a4 4 0 0 1 4-4h9a4 4 0 0 1 4 4z M8 9h7M8 13h4",
   ledger: "M5 3h14v18H5zM9 3v18m3-12h4m-4 4h4",
+  task: "M20 12v5a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3h7M9 10l3 3 9-9",
   reply: "M9 5l-6 6 6 6M4 11h9q7 0 8 8",
   reports: "M4 21V3h11l5 5v13z M14 3v6h6M8 12h7m-7 4h5",
   add: "M12 5v14M5 12h14",

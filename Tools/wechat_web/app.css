@@ -642,34 +642,138 @@ header em {
   position: relative;
   justify-content: center;
   flex: none;
-  padding: 14px 7px 20px;
+  padding: 12px 8px max(16px, env(safe-area-inset-bottom));
 }
 .toolbar {
-  gap: 0;
+  gap: 8px;
+  padding: 6px;
   border: var(--border);
-  border-radius: 13px;
-  background: #f4f4f6;
-  box-shadow: 0 2px 8px #00000008;
+  border-radius: var(--radius);
+  background: white;
+  box-shadow: 0 2px 5px #17171a06, 0 6px 18px #17171a0a;
+}
+.toolGroup {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.toolGroup + .toolGroup::before {
+  content: "";
+  height: 20px;
+  border-left: var(--border);
+  margin-right: 4px;
 }
 .toolbar button {
-  height: 42px;
-  border-radius: 11px;
+  position: relative;
+  height: 40px;
+  padding: 0 12px;
+  border: none;
   box-shadow: none;
-  border: 1px solid #00000004;
-  gap: 8px;
-  padding: 0 14px;
+  color: #45454b;
+  gap: 6px;
 }
-.toolbar button + button {
-  border-left-color: var(--line);
+.toolbar button:where([data-do=compose]) {
+  padding-inline: 16px;
+  color: white;
+  background: var(--accent);
 }
-.toolbar button:last-child {
-  margin-left: 8px;
-  box-shadow:
-    -8px 0 white,
-    -1px 0 0 1px var(--line);
+.toolbar [data-do=compose]:hover {
+  background: #38383c;
 }
-.toolbar kbd {
-  margin-left: 2px;
+.toolbar [data-do=suggest] {
+  color: #17634b;
+  background: #e2f4ed;
+}
+.toolbar [data-do=suggest]:hover {
+  background: #d2ede1;
+}
+.toolbar [aria-expanded=true] {
+  color: var(--ink);
+  background: #efeff2;
+}
+.toolbar button:active {
+  filter: brightness(.93);
+}
+.toolbar .dot {
+  box-shadow: none;
+}
+.toolCount {
+  padding: 0 5px;
+  min-width: 17px;
+  border-radius: 9px;
+  background: var(--accent);
+  color: white;
+  font-size: 11px;
+  line-height: 17px;
+  font-variant-numeric: tabular-nums;
+}
+.toolbar button::after {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  z-index: 1;
+  padding: 5px 9px;
+  border-radius: 7px;
+  background: var(--accent);
+  color: white;
+  font-size: 12px;
+  font-weight: 400;
+  pointer-events: none;
+}
+#jump + .toolbar button::after { bottom: calc(100% + 52px); }
+.toolGroup:first-child button::after {
+  left: 0;
+}
+.toolGroup:last-child button::after {
+  right: 0;
+}
+.toolbar button:not(.hintDismissed):focus-visible::after {
+  content: attr(data-hint);
+}
+@media (hover: hover) {
+  .toolbar:not(:has(:focus-visible)) button:not(.hintDismissed):hover::after {
+    content: attr(data-hint);
+    visibility: visible;
+    @starting-style { visibility: hidden; }
+    transition: visibility 0s .3s;
+  }
+}
+@container (max-width: 690px) {
+  .toolbar { gap: 4px; }
+  .toolGroup + .toolGroup::before { margin: 0; }
+  .toolbar button { padding-inline: 8px; gap: 4px; }
+  .toolPrefix { display: none; }
+}
+@container (max-width: 530px) {
+  .toolbar {
+    width: 100%;
+    max-width: 410px;
+    gap: 2px;
+    padding: 4px;
+  }
+  .toolGroup { flex: 1; gap: 2px; }
+  .toolGroup:first-child { flex: 1.2; }
+  .toolGroup + .toolGroup::before { display: none; }
+  .toolbar button {
+    flex: 1;
+    flex-direction: column;
+    height: 50px;
+    padding: 0;
+    gap: 3px;
+    font-size: 12px;
+    line-height: 16px;
+  }
+  .toolbar [data-do=suggest] { flex: 1.35; }
+  .toolbar .dot {
+    position: absolute;
+    top: 3px;
+    right: calc(50% - 16px);
+  }
+  .toolbar [data-do=details]:has(.toolCount:not([hidden])) svg { display: none; }
+  .toolCount {
+    order: -1;
+    min-width: 18px;
+    line-height: 18px;
+  }
 }
 #jump {
   position: absolute;
@@ -979,19 +1083,8 @@ dialog::backdrop {
     box-shadow: 0 3px 30px #10101820;
     z-index: 2;
   }
-  .toolbar button {
-    padding-inline: 10px;
-    gap: 5px;
-  }
 }
 @media (max-width: 940px), (min-width: 1161px) and (max-width: 1250px) {
-  .toolbar kbd {
-    display: none;
-  }
-  .toolbar button {
-    font-size: 12px;
-    padding-inline: 9px;
-  }
   .bar {
     padding-inline: 12px;
     gap: 6px;
@@ -1087,17 +1180,8 @@ dialog::backdrop {
     height: 32px;
     width: 32px;
   }
-  .toolbar button {
-    font-size: 12px;
-    gap: 4px;
-    padding-inline: 7px;
-    height: 38px;
-  }
-  .toolbar button svg {
-    width: 16px;
-  }
   .bottom {
-    padding: 8px 4px 11px;
+    padding: 8px 6px max(10px, env(safe-area-inset-bottom));
   }
   .line {
     gap: 7px;
@@ -1148,12 +1232,6 @@ dialog::backdrop {
   }
 }
 @media (max-width: 480px) {
-  .toolbar button svg {
-    display: none;
-  }
-  .toolbar button {
-    padding-inline: 9px;
-  }
   .bar select {
     max-width: 85px;
     padding-inline: 4px;
@@ -1190,10 +1268,6 @@ dialog::backdrop {
   }
 }
 @media (max-width: 365px) {
-  .toolbar button {
-    padding-inline: 6px;
-    font-size: 11px;
-  }
   .brand,
   #commands {
     display: none;
@@ -1445,9 +1519,6 @@ blockquote b {
   background: var(--accent);
   font-size: 13px;
 }
-.bottom {
-  flex-wrap: wrap;
-}
 .hit .msgcard {
   outline: 2px solid #e1a544;
 }
@@ -1582,27 +1653,6 @@ blockquote:has(.quoted-photo) {
 }
 #chat {
   container-type: inline-size;
-}
-@container (max-width:630px) {
-  .toolbar kbd {
-    display: none;
-  }
-  .toolbar button {
-    padding-inline: 9px;
-    gap: 5px;
-  }
-}
-@container (max-width:495px) {
-  .toolbar button svg {
-    display: none;
-  }
-  .toolbar button {
-    padding-inline: 7px;
-    font-size: 12px;
-  }
-  .toolbar button[data-do="details"] {
-    display: none;
-  }
 }
 .threadRow {
   position: relative;
@@ -1808,16 +1858,6 @@ button.main.danger:hover {
 #draftAgents small {
   display: block;
   margin-top: 6px;
-}
-@container (max-width: 770px) {
-  .toolbar kbd { display: none; }
-  .toolbar button { padding-inline: 8px; gap: 5px; }
-}
-@container (max-width: 576px) {
-  .toolbar button[data-do="details"] { display: none; }
-}
-@container (max-width: 398px) {
-  .toolbar button[data-do="prefs"] { display: none; }
 }
 
 .media-body.portrait {
