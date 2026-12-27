@@ -424,7 +424,7 @@ class Console:
             batch = refs[start:start+300]
             yield from self.messages(session, 0, "", len(batch), refs=batch)["rows"]
 
-    def messages(self, session, days, query, limit, *, refs=None):
+    def messages(self, session, days, query, limit, *, refs=None, through=None):
         targets = {}
         if refs is None:
             self.index()
@@ -447,6 +447,13 @@ class Console:
             if refs is not None and not ids:
                 continue
             selection = " AND local_id IN (" + ",".join("?" for _ in ids) + ")" if ids else ""
+            params = (cutoff, *ids)
+            if through is not None:
+                # The anchor was read from this conversation, never from client-supplied timestamps.
+                shard, local = through["ref"].split("#")
+                selection += " AND (create_time < ? OR (create_time = ? AND local_id <= ?))"
+                # Local IDs cannot order two different shards within the same second.
+                params += (through["time"], through["time"], int(local) if shard == path.name else -1)
             with history._open_db(path, self.root, keys) as db:
                 if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
                     continue
@@ -459,7 +466,7 @@ class Console:
                     'SELECT local_id,create_time,local_type,real_sender_id,message_content,'
                     'WCDB_CT_message_content,CASE WHEN (local_type&4294967295) IN (3,34,43,62) THEN %s END,%s FROM "%s" '
                     'WHERE create_time>=?%s ORDER BY create_time DESC,local_id DESC' % (packed,server,table,selection),
-                    (cutoff,*ids)):
+                    params):
                     sender = names.get(s,"")
                     base,sub = history._split_msg_type(k)
                     card,private = None,{}
@@ -747,7 +754,8 @@ class Console:
             with connect(self.data) as db:
                 cfg = desk.policy(db, session)
             import wechat_reply_agents
-            suggestion = wechat_reply.suggest(self, session, clean(request, "ref", 100), cfg)
+            depth = enum(request.get("depth", 30), (12, 30, 80))
+            suggestion = wechat_reply.suggest(self, session, clean(request, "ref", 100), cfg, depth)
             return wechat_reply_agents.generate(suggestion, session, request)
         if action == "extract":
             rows = self.messages(session,enum(request.get("days",7),(1,7,30)), "", 1000)

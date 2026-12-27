@@ -1129,7 +1129,8 @@ function replySuggestions(input, request, start, pending) {
         preview.hidden = !result.context.length;
         preview.querySelector("summary").textContent = "查看拟稿依据 · " + result.context.length + " 条";
         excerpt.textContent = result.context.map((m) =>
-          m.speaker + (m.voice ? "（语音转写）" : "") + "　" + m.text).join("\n");
+          m.time + "　" + m.speaker + (m.voice ? "（语音转写）" : "") + "　" +
+          (m.quote ? "引用「" + m.quote + "」\n" : "") + m.text).join("\n");
         picker.replaceChildren(new Option("选择智能体", ""));
         for (const [id, name] of Object.entries(result.agents)) picker.add(new Option(name, id));
         agents.hidden = picker.options.length < 2;

@@ -1,5 +1,6 @@
 """On-demand drafts. Read one conversation without marking it read or sending anything."""
 
+import datetime as dt
 import re
 
 import wechat_desk as desk
@@ -28,28 +29,38 @@ def content(row):
     return "" if text == "[内容暂不可读]" else text.replace("\0", "").strip()
 
 
-def select(model, session, ref):
-    rows = model.messages(session, 0, "", 80)["rows"]
+def select(model, session, ref, depth):
+    # For a historical reply, page backwards from the anchor, even far beyond the latest screen.
+    through = None
     if ref:
-        end = next((i for i, row in enumerate(rows) if row["ref"] == ref), None)
-        rows = rows[: end + 1] if end is not None else list(model.evidence_messages(session, [ref]))
-    rows = [r for r in rows if r["kind"] in (1, 3, 34, 43, 47, 49, 62)]
+        through = next(iter(model.evidence_messages(session, [ref])), None)
+        if not through or through["ref"] != ref:
+            raise ValueError("找不到原消息，请刷新会话")
+    rows = model.messages(session, 0, "", max(80, depth * 2), through=through)["rows"]
     if not rows or (ref and rows[-1]["ref"] != ref):
         raise ValueError("请选一条对方发来的消息")
     target = rows[-1]
+    if target["kind"] not in (1, 3, 34, 43, 47, 49, 62):
+        raise ValueError("请在要回复的消息旁点击回复")
     if target["mine"]:
         raise ValueError("这条是你发出的消息，请点对方消息旁的回复按钮")
     if not target["sender"]:
         raise ValueError("无法确认发言人，请手动回复")
-    # Stop at another participant. In a group our replies may address somebody else.
+    # My questions and the customer's answers form one conversation. A third speaker is a boundary.
     context = []
+    count = 0
     for row in reversed(rows):
-        if target["time"] - row["time"] > 86400:
+        if target["time"] - row["time"] > 7 * 86400:
             break
-        if row["sender"] != target["sender"] and (not row["mine"] or session.endswith("@chatroom")):
+        if row["sender"] != target["sender"] and not row["mine"]:
+            if session.endswith("@chatroom"):
+                while context and context[-1]["mine"]:
+                    context.pop()
             break
         context.append(row)
-        if len(context) == 12:
+        if content(row):
+            count += 1
+        if count == depth:
             break
     return context[::-1]
 
@@ -133,9 +144,9 @@ def local_reply(turn, previous, cfg):
     return "跟进", "收到，" + (subject or "这件事") + "我先看一下，有需要再跟你确认。"
 
 
-def suggest(model, session, ref, cfg):
+def suggest(model, session, ref, cfg, depth=30):
     try:
-        rows = select(model, session, ref)
+        rows = select(model, session, ref, depth)
     except ValueError as exc:
         return {"error": str(exc)}
     target = rows[-1]
@@ -161,9 +172,17 @@ def suggest(model, session, ref, cfg):
                 previous.append(text)
             else:
                 turn.append(text)
-        context.append(
-            dict(speaker="我" if row["mine"] else "对方", text=text[:800], voice=row["kind"] == 34)
+        entry = dict(
+            speaker="我" if row["mine"] else "对方",
+            text=text[:800],
+            voice=row["kind"] == 34,
+            time=dt.datetime.fromtimestamp(row["time"]).strftime("%m-%d %H:%M"),
         )
+        if not session.endswith("@chatroom") and row["kind"] == 49:
+            quote = (row.get("card") or {}).get("quote", {}).get("text")
+            if quote:
+                entry["quote"] = quote[:360]
+        context.append(entry)
     if not target_text and not turn:
         return dict(
             reply=f"{kind}收到了，方便再用文字说一下需要我关注的地方吗？",
@@ -178,7 +197,9 @@ def suggest(model, session, ref, cfg):
         notes.append("含语音转写，请核对")
     if any(len(content(row)) > 800 for row in rows):
         notes.append("长消息只预览前 800 字")
-    if any(PRIVATE.search(content(row)) for row in rows):
+    if any(PRIVATE.search(content(row)) for row in rows) or any(
+        PRIVATE.search(item.get("quote", "")) for item in context
+    ):
         notes.append("含敏感信息，仅限本机拟稿")
         context = []
     return dict(

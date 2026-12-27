@@ -23,6 +23,10 @@ def message(n, text, sender="peer", kind=1, **extra):
 class DraftTests(unittest.TestCase):
     def draft(self, rows, session="peer", ref="", cfg=None):
         model = mock.Mock()
+        if ref:
+            i = next(i for i, row in enumerate(rows) if row["ref"] == ref)
+            rows = rows[: i + 1]
+            model.evidence_messages.return_value = [rows[-1]]
         model.messages.return_value = {"rows": rows}
         result = reply.suggest(model, session, ref, cfg or {})
         model.submit_chat.assert_not_called()
@@ -37,7 +41,8 @@ class DraftTests(unittest.TestCase):
         with mock.patch.object(env.model.bridge, "submit") as submit:
             result = env.model.handle("suggest", req)
             self.assertIn("打印", result["reply"])
-            self.assertNotIn("报表", str(result))
+            self.assertNotIn("报表", result["reply"])
+            self.assertEqual([c["speaker"] for c in result["context"]], ["对方", "我", "对方"])
             req["replyScope"] = "changed"
             self.assertIn("error", env.model.handle("suggest", req))
             submit.assert_not_called()
@@ -59,11 +64,51 @@ class DraftTests(unittest.TestCase):
         for rows in ([], [message(1, "再联系", "me")], [message(1, "未知", "")]):
             self.assertIn("error", self.draft(rows))
         model = mock.Mock()
-        model.messages.return_value = {"rows": [message(90, "新的无关内容")]}
+        model.messages.return_value = {"rows": [message(1, "希望增加打印")]}
         model.evidence_messages.return_value = [message(1, "希望增加打印")]
         old = reply.suggest(model, "peer", "message_0.db#1", {})
         self.assertIn("打印", old["reply"])
         self.assertNotIn("无关", str(old))
+        self.assertEqual(model.messages.call_args.kwargs["through"]["ref"], "message_0.db#1")
+
+    def test_historical_dialogue_pages_before_anchor_even_at_same_second(self):
+        env = fixture.ConsoleTests()
+        self.addCleanup(env.doCleanups)
+        env.setUp()
+        env.model.overview()
+        for i in range(180):
+            env.insert(fixture.ROOM, 2, "后面说的内容")
+        result = env.model.handle(
+            "suggest", dict(session=fixture.ROOM, ref="message_0.db#3", replyScope=env.model.reply_scope)
+        )
+        self.assertEqual(len(result["context"]), 3)
+        self.assertIn("打印", result["context"][-1]["text"])
+        self.assertNotIn("后面说的内容", str(result))
+
+    def test_private_quote_and_third_party_boundary(self):
+        quoted = message(5, "", "b", 49, card={"title": "就按这个", "quote": {"text": "按周导出"}})
+        self.assertEqual(self.draft([quoted])["context"][0]["quote"], "按周导出")
+        rows = [
+            message(1, "别人的话", "a"),
+            message(2, "回复别人", "me"),
+            message(3, "想打印", "b"),
+            message(4, "需要什么纸张？", "me"),
+            quoted,
+        ]
+        result = self.draft(rows, fixture.ROOM)
+        self.assertEqual(
+            [e["text"] for e in result["context"]], ["想打印", "需要什么纸张？", "就按这个"]
+        )
+        self.assertNotIn("按周导出", str(result))
+
+    def test_depth_applies_across_midnight_and_counts_only_readable_text(self):
+        model = mock.Mock()
+        rows = [message(i, str(i)) for i in range(40)]
+        rows += [message(50, "", kind=3), message(90000, "上回那个怎么样了")]
+        model.messages.return_value = {"rows": rows}
+        for depth in (12, 30, 80):
+            result = reply.suggest(model, "peer", "", {}, depth)
+            self.assertEqual(len(result["context"]), min(depth, 41))
 
     def test_voice_and_followup(self):
         rows = [
