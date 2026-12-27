@@ -345,11 +345,27 @@ function portraitSummary(p) {
   return lines.join("\n");
 }
 
-function openPortrait(session) {
+function resumePortrait() {
+  try {
+    const raw = sessionStorage.getItem("openPortrait");
+    sessionStorage.removeItem("openPortrait");
+    if (!raw) return null;
+    const saved = JSON.parse(raw);
+    if (saved.scope === data.state.replyScope && find(saved.session) &&
+        typeof saved.member === "string" && Date.now() - saved.at >= 0 && Date.now() - saved.at < 86400000)
+      return saved;
+  } catch { /* Storage can be disabled. */ }
+  return null;
+}
+
+function openPortrait(session, selectedMember = "") {
   const s = find(session);
   if (!s) return toast("请先选择会话");
   const box = panel("用户画像 · " + title(s)), replyScope = data.state.replyScope;
   box.classList.add("portrait");
+  mediaView.addEventListener("close", () => {
+    try { sessionStorage.removeItem("openPortrait"); } catch { /* Optional state. */ }
+  }, {once:true});
   const source = r =>
     '<div class="portrait-source"><small>' + stamp(r.time) +
     (r.voice ? " · 语音转写待核对" : "") + (r.topic ? " · " + esc(r.topic) : "") +
@@ -363,6 +379,11 @@ function openPortrait(session) {
     try {
       const p = await api("portrait", {session, member, replyScope});
       if (!box.isConnected || !mediaView.open || data?.state.replyScope !== replyScope) return;
+      try {
+        sessionStorage.setItem("openPortrait", JSON.stringify({
+          session, scope: replyScope, member: p.selected, at: Date.now()
+        }));
+      } catch { /* Neither the profile nor the original messages are persisted here. */ }
       const metrics = [[p.messages,"个人发言"],[p.days,"活跃天数"],[p.readable,"可分析正文"],[p.questions,"含提问"]];
       box.innerHTML =
         (p.group ? '<label>群成员<select class="portrait-person" aria-label="选择群成员"></select></label>' : "") +
@@ -428,5 +449,5 @@ function openPortrait(session) {
       box.removeAttribute("aria-busy");
     }
   }
-  return load();
+  return load(selectedMember);
 }

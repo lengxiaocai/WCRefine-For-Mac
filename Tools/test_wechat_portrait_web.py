@@ -37,6 +37,11 @@ class PortraitWebTests(unittest.TestCase):
         p.select_option(".portrait-person", "other_speaker")
         p.locator(".portrait-source").filter(has_text="负责销售").first.wait_for()
         self.assertNotIn("门店运营", p.inner_text(".portrait"))
+        p.reload()
+        p.locator(".portrait-title").wait_for()
+        self.assertEqual(p.input_value(".portrait-person"), "other_speaker")
+        self.assertNotIn("门店运营", p.inner_text(".portrait"))
+        self.assertNotIn("负责销售", p.evaluate("sessionStorage.getItem('openPortrait')"))
         for width in (1280, 390, 320):
             p.set_viewport_size({"width": width, "height": 720})
             self.assertFalse(

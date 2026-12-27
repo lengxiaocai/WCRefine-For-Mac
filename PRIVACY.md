@@ -311,7 +311,10 @@ including previously transcribed speech. They show message excerpts, topic
 counts and suggested follow-up steps. Group profiles separate members by
 sender ID. The profile is computed locally without using a model provider.
 Only an explicit save in the client form writes an appended summary into
-client notes. Review the excerpts before copying or sharing them.
+client notes. While the panel is open, the tab keeps an account scope,
+conversation and sender identifiers, and a timestamp in session storage
+to reopen the same view on reload within 24 hours. Closing the panel clears
+that entry. Review the excerpts before copying or sharing them.
 
 ## Conversation reply suggestions
 

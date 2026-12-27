@@ -723,9 +723,11 @@ async function reload(force = false) {
     }
     if (!before) {
       const draft = !paused() && readOpenReply();
-      if (draft) sid = draft.session;
+      const portrait = !paused() && resumePortrait();
+      if (draft || portrait) sid = (draft || portrait).session;
       show("chat");
       if (draft) composeReply(null, draft);
+      else if (portrait) openPortrait(portrait.session, portrait.member);
       return;
     }
     drawNav();
