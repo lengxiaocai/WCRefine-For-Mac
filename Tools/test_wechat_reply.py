@@ -93,6 +93,26 @@ class DraftTests(unittest.TestCase):
         self.assertEqual(faq["reply"], "请打开官网")
         self.assertNotIn("请打开官网", str(faq["context"]))
 
+    def test_screenshot_supplements_a_recent_request(self):
+        rows = [message(1, "iPhone 15，每次点击图片都会闪退"), message(2, "", kind=3)]
+        result = self.draft(rows)
+        self.assertIn("闪退", result["reply"])
+        self.assertNotIn("？", result["reply"])
+        self.assertIn("未分析", result["note"])
+        self.assertEqual(len(result["context"]), 1)
+        rows[-1]["time"] = 2000
+        self.assertFalse(self.draft(rows)["context"])
+
+    def test_followup_respects_supplied_details(self):
+        draft = self.draft([message(1, "可以按月导出吗？"), message(2, "谢谢")])
+        self.assertIn("按月导出", draft["reply"])
+        draft = self.draft([message(1, "希望导出，字段是日期和金额")])
+        self.assertIn("格式", draft["reply"])
+        self.assertNotIn("字段", draft["reply"])
+        draft = self.draft([message(1, "改成按季度，不用保留之前的")])
+        self.assertNotIn("还需要保留", draft["reply"])
+        self.assertNotEqual(self.draft([message(1, "解决了吗？")])["kind"], "确认结果")
+
 
 class AgentTests(unittest.TestCase):
     def setUp(self):

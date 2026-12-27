@@ -65,13 +65,19 @@ def local_reply(turn, previous, cfg):
         return "人工核对", "收到，这件事我需要先核实一下，再给你准确的答复。"
     if cfg.get("question") == body and cfg.get("answer"):
         return "常见问题", cfg["answer"]
-    if re.fullmatch(r"(?:好的?|嗯+|行|收到|明白了|没问题|可以)[，, ]*(?:谢谢.*)?|谢谢.*|辛苦了", last):
+    if len(turn) > 1 and re.fullmatch(r"谢谢[啦了]?|辛苦了|麻烦了|拜托了", last):
+        return local_reply(turn[:-1], previous, cfg)
+    if re.fullmatch(
+        r"(?:好的?|嗯+|行|收到|明白了|没问题|可以)[，, ]*(?:谢谢.*)?|谢谢[啦了]?|辛苦了", last
+    ):
         return "日常沟通", (
             "不客气，有问题随时跟我说。" if "谢" in last or "辛苦" in last else "好的，有需要随时联系。"
         )
     if re.fullmatch(r"你好[呀啊]?|您好|在吗[?？]?|在不在[?？]?|hello|hi", last, re.I):
         return "问候", "你好，在的。有什么我可以帮忙的吗？"
-    if re.search(r"解决了|已经好了|恢复正常|可以用了", last):
+    if re.fullmatch(
+        r"(?:现在|问题|已经|可以了[，, ])*(?:解决了|好了|恢复正常了?|可以用了)(?:[，, ]谢谢.*)?", last
+    ):
         return "确认结果", "好的，谢谢你反馈。如果再出现这个情况，麻烦告诉我当时的操作和时间。"
 
     def topic(lines):
@@ -99,18 +105,29 @@ def local_reply(turn, previous, cfg):
             ask = "方便告诉我用的设备和应用版本吗？"
         elif not fields["steps"] and not re.search(r"点|打开|进入|切换|操作|之后|然后", body):
             ask = "出现之前做了哪些操作？"
+        elif re.search(r"每次|必现|经常|偶尔|偶发|有时|一直", body):
+            ask = "有结果我再跟你同步。"
         else:
             ask = "这个情况每次操作都会出现，还是偶尔出现？"
-        return "故障", "收到，" + (subject or "这个问题") + "我会再核对一下。" + ask
+        symptom = re.search(r"闪退|崩溃|闪烁|卡死|打不开|报错|没反应|无法登录|加载失败", body)
+        focus = (symptom[0] + "的问题") if symptom else "这个问题"
+        return "故障", "收到，我先排查一下" + focus + "。" + ask
     if kind == "需求变更":
+        if re.search(r"不再需要|不用保留|不保留|取消原|保留原", body):
+            return kind, "明白，我会按你说的新范围核对一下，看看还有哪些地方需要一起调整。"
         return kind, "明白，这次想调整的是" + (subject or "原来的方案") + "。之前的方式还需要保留吗？"
     if kind == "需求":
-        ask = (
-            "导出时需要包含哪些字段？"
-            if "导出" in body and "字段" not in body
-            else "这项功能主要在哪个场景下使用？"
-        )
-        return kind, "收到，" + (subject or "这个需求") + "我先评估一下。" + ask
+        if "导出" in body:
+            focus = "按月导出" if "按月" in body else "导出"
+            if "字段" not in body:
+                return kind, f"{focus}的需求我先评估一下。需要包含哪些字段？"
+            if not re.search(r"excel|xlsx|pdf|csv|格式", body, re.I):
+                return kind, f"明白了，{focus}时希望生成哪种文件格式？"
+        if "打印" in body and not re.search(r"样张|样式|版式|模板", body):
+            return kind, "好的，我先看看打印功能怎么做。你那边有参考样张吗？"
+        if "提醒" in body and not re.search(r"每天|每周|提前|点钟|分钟", body):
+            return kind, "好的，你希望在什么时间或哪一步操作后收到提醒？"
+        return kind, "好的，我先评估一下这个需求。你希望在哪个页面使用这项功能？"
     if re.search(r"怎么|如何|在哪|哪里|请问|[?？]", last):
         return "咨询", "关于" + (subject or "这个问题") + "，我先确认一下具体情况，再回复你。"
     return "跟进", "收到，" + (subject or "这件事") + "我先看一下，有需要再跟你确认。"
@@ -124,11 +141,30 @@ def suggest(model, session, ref, cfg):
     target = rows[-1]
     source = [target["ref"], target["time"], target["sender"]]
     target_text = content(target)
+    notes = []
     if not target_text:
         kind = ATTACHMENT.get(target["kind"])
         if not kind:
             return {"error": "这条消息没有可用的文字，请选择其他消息"}
         note = "语音还没有转写，可先转文字再生成" if kind == "语音" else "未分析附件内容"
+        notes.append(note)
+    context, previous, turn = [], [], []
+    for row in rows:
+        text = content(row)
+        if row["mine"]:
+            previous.extend(turn)
+            turn = []
+        if not text:
+            continue
+        if not row["mine"]:
+            if target["time"] - row["time"] > 1800:
+                previous.append(text)
+            else:
+                turn.append(text)
+        context.append(
+            dict(speaker="我" if row["mine"] else "对方", text=text[:800], voice=row["kind"] == 34)
+        )
+    if not target_text and not turn:
         return dict(
             reply=f"{kind}收到了，方便再用文字说一下需要我关注的地方吗？",
             kind=kind,
@@ -137,21 +173,7 @@ def suggest(model, session, ref, cfg):
             who=target["who"],
             source=source,
         )
-    context, previous, turn = [], [], []
-    for row in rows:
-        text = content(row)
-        if row["mine"] or target["time"] - row["time"] > 1800:
-            previous.extend(turn)
-            turn = []
-        if not text:
-            continue
-        if not row["mine"]:
-            turn.append(text)
-        context.append(
-            dict(speaker="我" if row["mine"] else "对方", text=text[:800], voice=row["kind"] == 34)
-        )
     kind, reply = local_reply(turn, previous, cfg)
-    notes = []
     if any(item["voice"] for item in context):
         notes.append("含语音转写，请核对")
     if any(len(content(row)) > 800 for row in rows):
