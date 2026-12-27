@@ -195,6 +195,7 @@ function chat(readOnOpen = false) {
     esc(s.id) +
     "</small></div>" +
     '<div class="headerActions">' +
+    quickButton("portrait", "用户画像", "user") +
     quickButton("focusSearch", "搜索消息", "search", 'aria-expanded="' + !!(day || query) + '"') +
     quickButton("prefs", "会话设置", "prefs") +
     quickButton("details", "会话详情", "panel") +
@@ -266,7 +267,7 @@ function renderInspector() {
     "</small></div>" +
     quickButton("copyID", "复制会话 ID", "copy") +
     "</div>" +
-    btn("client","客户档案","user") +
+    '<div class="row">' + btn("client","客户档案","user") + btn("portrait","用户画像","spark") + '</div>' +
     "<dl><dt>会话类型</dt><dd>" +
     chip(group(s) ? "群聊" : "私聊", group(s) ? "users" : "user", "blue") +
     '</dd><dt>最近消息</dt><dd data-latest></dd><dt>自动拟稿</dt><dd>' +

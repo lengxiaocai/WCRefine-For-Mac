@@ -13,6 +13,7 @@ description: 管理 Mac 微信、会话簿网页、USB iPhone 微信好友设置
 - [wechat-assistant](references/wechat-assistant.md) 管理客户档案、项目进度、里程碑和验收。用 `scan` 识别新增需求和需求变更、识别 Bug 反馈，用 `ledger journal` 追溯项目时间线，`ledger agenda` 查看跟进日程和阻塞事项，`screen` 识别截图，`daily` 汇总工作。可关联本地项目、编排 Codex / Claude Code / DeepSeek、生成客户回复草稿。
 
 - [客服中心](references/wechat-desk.md) 用 `desk status` 核对客户接入、积压、异常和接管状态。处理连续消息、分级故障、统计报表、只读项目排查或独立修复任务前先读此页。
+- [用户画像](references/wechat-assistant.md) 用 `portrait --session` 读取本机全部会话历史，按对方发言生成沟通画像。群聊可用 `--member` 指定成员。区分原话和沟通建议，默认不写入档案。
 
 台账和客户档案存于本机 WCRSupport/console.sqlite。不要跨客户混合项目知识或将推测写成已确认交期。用户要求查看时默认只读。写操作核对授权、对象和实际结果，报告成功、跳过、失败及未知。不要直接写微信数据库，不使用模拟点击或按键控制微信。
 

@@ -1420,6 +1420,7 @@ async function act(b) {
       break;
     case "timeline": return timeline(record());
     case "client": return clientForm(sid);
+    case "portrait": return openPortrait(id || sid);
     case "directory": return clientDirectory();
     case "extract": return extract();
     case "mergeChange": return mergeChange(record());

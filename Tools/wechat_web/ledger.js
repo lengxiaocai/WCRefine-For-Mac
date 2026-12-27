@@ -162,7 +162,8 @@ function clientDirectory() {
 function clientForm(id) {
   if(!find(id)) return toast("请先选择有效会话");
   const c=client(id);
-  modal("客户档案",sessionSelect(id,true)+field("默认项目","project",c.project,100)+
+  modal("客户档案",sessionSelect(id,true)+btn("portrait","根据全部聊天记录生成用户画像","spark",'data-id="'+esc(id)+'"')+
+    field("默认项目","project",c.project,100)+
     field("沟通偏好","preference",c.preference,500,2)+field("客户背景","notes",c.notes,2000,3)+
     profileFields(c,id),"保存档案",v=>saveProfile(c,id,v));
   const f=$("#editor");
@@ -331,4 +332,101 @@ async function showAgenda() {
   if (!groups.some(([,entries])=>entries.length)) {
     box.insertAdjacentHTML("beforeend",'<p class="note">暂无待跟进、到期或阻塞事项。编辑事项时可设置下次跟进日期。</p>');
   }
+}
+
+function portraitSummary(p) {
+  const lines = ["【用户画像 · " + p.name + "】", p.summary];
+  for (const fact of p.facts) {
+    const row = fact.sources[0];
+    lines.push(fact.label + "（" + stamp(row.time) + (row.voice ? "，语音转写待核对" : "") + "）" + row.text);
+  }
+  if (p.recent.length) lines.push("最近提及 · " + p.recent[0].text);
+  if (p.tips.length) lines.push("沟通建议 · " + p.tips.join(""));
+  return lines.join("\n");
+}
+
+function openPortrait(session) {
+  const s = find(session);
+  if (!s) return toast("请先选择会话");
+  const box = panel("用户画像 · " + title(s)), replyScope = data.state.replyScope;
+  box.classList.add("portrait");
+  const source = r =>
+    '<div class="portrait-source"><small>' + stamp(r.time) +
+    (r.voice ? " · 语音转写待核对" : "") + (r.topic ? " · " + esc(r.topic) : "") +
+    '</small><p>' + esc(r.text) + '</p></div>';
+  const meter = (label, count, total) =>
+    '<div class="portrait-meter"><span>' + esc(label) + '</span><progress value="' + count +
+    '" max="' + total + '"></progress><b>' + count + ' 条</b></div>';
+  async function load(member = "") {
+    box.textContent = "正在本机分析全部聊天记录…";
+    box.setAttribute("aria-busy", "true");
+    try {
+      const p = await api("portrait", {session, member, replyScope});
+      if (!box.isConnected || !mediaView.open || data?.state.replyScope !== replyScope) return;
+      const metrics = [[p.messages,"个人发言"],[p.days,"活跃天数"],[p.readable,"可分析正文"],[p.questions,"含提问"]];
+      box.innerHTML =
+        (p.group ? '<label>群成员<select class="portrait-person" aria-label="选择群成员"></select></label>' : "") +
+        '<div class="portrait-title"><b>' + esc(p.name) + '</b><small>' +
+        stamp(p.first).slice(0,10) + ' 至 ' + stamp(p.last).slice(0,10) + '</small></div>' +
+        '<div class="portrait-stats">' + metrics.map(([count, label]) =>
+          '<div><b>' + count + '</b><small>' + label + '</small></div>').join("") + '</div>' +
+        '<p class="portrait-summary">' + esc(p.summary) + '</p>' +
+        '<small>本机会话共 ' + p.scanned + ' 条记录，仅分析此人的发言。含 ' + p.voices +
+        ' 条语音转写，已排除 ' + p.withheld + ' 条可能含敏感信息的正文。</small>' +
+        '<div class="row portrait-actions"><button type="button" class="portrait-copy">复制摘要</button>' +
+        '<button type="button" class="portrait-append">追加到客户背景</button>' +
+        '<button type="button" class="portrait-reload">重新分析</button></div>' +
+        (p.facts.length ? '<h3>对方提到的信息</h3>' + p.facts.map(f =>
+          '<details class="portrait-fact" open><summary>' + esc(f.label) + '</summary>' +
+          f.sources.map(source).join("") + '</details>').join("") : "") +
+        (p.topics.length ? '<h3>关注话题</h3><small>按匹配消息数统计，一条可涉及多个话题。展开核对原话节选。</small>' +
+          p.topics.map(t => '<details><summary>' + meter(t.label,t.count,p.readable) + '</summary>' +
+            t.sources.map(source).join("") + '</details>').join("") : "") +
+        (p.tips.length ? '<h3>沟通建议 · 待核对</h3><ul>' +
+          p.tips.map(t => '<li>' + esc(t) + '</li>').join("") + '</ul>' : "") +
+        (p.recent.length ? '<h3>近期提及</h3>' + p.recent.map(source).join("") : "") +
+        '<h3>沟通方式</h3><p>' + Object.entries(p.formats).map(([label,n]) =>
+          esc(label) + " " + n + " 条").join(" · ") + '</p>' +
+        '<h3>发言时段 · 本机时间</h3>' +
+        Object.entries(p.hours).map(([label,n]) => meter(label,n,p.messages)).join("");
+      if (p.group) {
+        const picker = box.querySelector(".portrait-person");
+        for (const m of p.members) {
+          picker.add(new Option(m.name + " · " + m.count + " 条 · " + m.id, m.id));
+        }
+        picker.value = p.selected;
+        picker.onchange = () => load(picker.value);
+      }
+      box.querySelector(".portrait-reload").onclick = () => load(p.selected);
+      const copy = box.querySelector(".portrait-copy");
+      copy.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(portraitSummary(p));
+          copy.textContent = "已复制";
+        } catch { copy.textContent = "复制失败"; }
+      };
+      const append = box.querySelector(".portrait-append");
+      if (p.group) append.textContent = "追加到群档案草稿";
+      append.onclick = () => {
+        const form = $("#editor");
+        if ($("#modal").open && (form.elements.session?.value !== session || !form.elements.notes)) return;
+        if (!$("#modal").open) clientForm(session);
+        const input = form.elements.notes;
+        const block = portraitSummary(p);
+        const updated = [input.value,block].filter(Boolean).join("\n\n");
+        if (input.value.includes(block)) { append.textContent = "档案已有此摘要"; return; }
+        if (updated.length > input.maxLength) { append.textContent = "超出长度，请复制后精简"; return; }
+        input.value = updated;
+        mediaView.close();
+        input.focus();
+        toast("已追加至客户背景，请核对后再保存");
+      };
+      box.scrollTop = 0;
+    } catch (error) {
+      if (box.isConnected) box.textContent = error.message || "暂时无法生成画像";
+    } finally {
+      box.removeAttribute("aria-busy");
+    }
+  }
+  return load();
 }

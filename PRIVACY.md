@@ -303,6 +303,16 @@ decoding uses the optional local `pysilk` package; AMR/MP3/OGG uses local
 ffmpeg; optional `--transcribe-voice` uses local `openai-whisper` (which may
 download a model on first use). These tools never upload audio or text.
 
+## Conversation profiles
+
+The console and the `portrait` command analyze the available local history
+of one conversation on demand. Profiles count the selected speaker's messages,
+including previously transcribed speech. They show message excerpts, topic
+counts and suggested follow-up steps. Group profiles separate members by
+sender ID. The profile is computed locally without using a model provider.
+Only an explicit save in the client form writes an appended summary into
+client notes. Review the excerpts before copying or sharing them.
+
 ## Conversation reply suggestions
 
 The console generates a local draft on request. The optional agent action
