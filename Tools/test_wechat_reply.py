@@ -158,6 +158,65 @@ class DraftTests(unittest.TestCase):
         self.assertNotIn("还需要保留", draft["reply"])
         self.assertNotEqual(self.draft([message(1, "解决了吗？")])["kind"], "确认结果")
 
+    def test_same_short_answer_depends_on_my_proposal(self):
+        for session in ("peer", fixture.ROOM):
+            for plan in ("A4 横向打印", "按月导出 Excel"):
+                draft = self.draft(
+                    [
+                        message(1, "上次那个方案怎么定？"),
+                        message(2, f"我们{plan}，你看可以吗？", "me"),
+                        message(3, "可以"),
+                    ],
+                    session,
+                )
+                self.assertIn(plan, draft["reply"])
+                self.assertNotIn("你看", draft["reply"])
+                self.assertNotIn("随时联系", draft["reply"])
+
+    def test_followup_collects_fields_and_format_without_repeating_questions(self):
+        rows = [
+            message(1, "希望按月导出报表"),
+            message(2, "具体要哪些字段？", "me"),
+            message(3, "日期和金额"),
+            message(4, "想要什么格式？", "me"),
+            message(5, "Excel"),
+        ]
+        for session in ("peer", fixture.ROOM):
+            draft = self.draft(rows, session)
+            for detail in ("按月", "日期和金额", "Excel"):
+                self.assertIn(detail, draft["reply"])
+            self.assertNotIn("？", draft["reply"])
+            other = self.draft(rows + [message(6, "另外，希望增加打印功能")], session)
+            self.assertIn("打印", other["reply"])
+            self.assertNotIn("金额", other["reply"])
+
+    def test_uses_answer_to_environment_question_and_previous_symptoms(self):
+        rows = [
+            message(1, "每次点击图片就闪退"),
+            message(2, "是什么设备？", "me"),
+            message(3, "语音", kind=34, card={"detail": "iPhone 15"}),
+        ]
+        result = self.draft(rows)
+        self.assertIn("iPhone 15", result["reply"])
+        self.assertIn("点击图片", result["reply"])
+        self.assertNotIn("？", result["reply"])
+
+    def test_options_change_quote_and_sensitive_previous_question(self):
+        draft = self.draft([message(1, "导出用 Excel 还是 PDF？", "me"), message(2, "第二个")])
+        self.assertIn("PDF", draft["reply"])
+        self.assertNotIn("Excel", draft["reply"])
+        draft = self.draft(
+            [message(1, "希望按月导出"), message(2, "我先评估一下", "me"), message(3, "改成按周")]
+        )
+        self.assertIn("按月", draft["reply"])
+        self.assertIn("按周", draft["reply"])
+        quote = message(3, "", kind=49, card={"title": "就按这个", "quote": {"text": "A4 横向打印"}})
+        draft = self.draft([message(1, "希望导出"), message(2, "按月可以吗？", "me"), quote])
+        self.assertIn("A4", draft["reply"])
+        self.assertNotIn("按月", draft["reply"])
+        draft = self.draft([message(1, "密码是123456，对吗？", "me"), message(2, "可以")])
+        self.assertNotIn("123456", str(draft))
+
 
 class AgentTests(unittest.TestCase):
     def setUp(self):

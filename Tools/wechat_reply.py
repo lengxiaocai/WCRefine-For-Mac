@@ -65,7 +65,175 @@ def select(model, session, ref, depth):
     return context[::-1]
 
 
-def local_reply(turn, previous, cfg):
+ACK = re.compile(
+    r"(?:好的?|行[的吧]?|可以[的啊]?|没问题|嗯+|对的?|是的?|就这样[吧]?|就按这个|就这么定了?|ok)(?:[，, ]*谢谢)?",
+    re.I,
+)
+QUESTION = re.compile(r"[?？]|哪|什么|怎么|是否|多少|还是|能否|吗|方便说|麻烦提供")
+ISSUE = re.compile(ledger.RULES[0][1], re.I)
+DEVICE = re.compile(
+    r"安卓|苹果|鸿蒙|Android|iOS|iPhone|iPad|Windows|Mac|华为|小米|版本|\bv?\d+\.\d+", re.I
+)
+FILE_TYPE = re.compile(r"excel|xlsx?|pdf|csv|word", re.I)
+
+
+def brief(text):
+    return re.sub(r"\s+", " ", text).strip(" ，。！？!?")[:60]
+
+
+def safe_topic(text):
+    return not (PRIVATE.search(text) or desk.RISK.search(text))
+
+
+def dialogue_reply(turn, history, quote):
+    """Resolve replies to our question before treating a short answer as a new request."""
+    if not history and not quote:
+        return None
+    answer = brief("，".join(turn))
+    last = brief(turn[-1])
+    # Never chain together unrelated requests separated by another substantive topic.
+    prior = []
+    for entry in reversed(history):
+        text = entry["text"]
+        if not safe_topic(text):
+            break
+        prior.append(entry)
+        if entry["speaker"] == "对方" and (
+            ISSUE.search(text) or re.search(r"希望|想要|需要|能否|能不能|增加|新增|可以.+吗", text)
+        ):
+            break
+    prior.reverse()
+    if quote and not safe_topic(quote):
+        return None
+    mine = [brief(x["text"]) for x in prior if x["speaker"] == "我"]
+    theirs = [brief(x["text"]) for x in prior if x["speaker"] == "对方"]
+    prompt = quote or (mine[-1] if mine and prior[-1]["speaker"] == "我" else "")
+    if quote:
+        # Explicit replies take precedence over nearby but unrelated topics.
+        theirs, mine = [brief(quote)], [brief(quote)]
+    earlier = "，".join(theirs)
+    if not (earlier or prompt):
+        return None
+    if PROGRESS.search(last) and not re.search(r"另外|新问题|顺便", last):
+        focus = next((x for x in theirs if not PROGRESS.search(x) and not ACK.fullmatch(x)), "")
+        update = next(
+            (
+                x
+                for x in reversed(mine)
+                if re.search(r"正在|还在|已完成|还差|进度|测试中|联调中|排查中", x)
+            ),
+            "",
+        )
+        if update:
+            return "进度", f"上次跟你同步的是「{update}」。我再核对一下最新进度，有变化马上告诉你。"
+        if focus:
+            return "进度", f"你之前提到的「{focus}」，我再核对一下进度，跟你同步。"
+    if not prompt:
+        return None
+    question = brief(prompt)
+    if ACK.fullmatch(answer):
+        if "还是" in question:
+            return "确认选项", f"想再确认一下，{question}？"
+        if quote or re.search(
+            r"可以吗|行吗|怎么样|好不好|好吗|对吗|对吧|是否|要不要|好不|可以不|如何|可以吧", question
+        ):
+            plan = re.sub(
+                r"[，, ]*(?:你看|您看|你觉得)?(?:可以吗|行吗|怎么样|好不好|好吗|对吗|对吧|好不|可以不|如何|可以吧)$",
+                "",
+                question,
+            )
+            plan = re.sub(r"^(?:那就|那|我们|咱们|我这边|我先|要不|是否|要不要|就按)+", "", plan).strip(
+                " ，"
+            )
+            if len(plan) >= 2 and not QUESTION.search(plan):
+                return "确认方案", f"好的，那就按「{plan}」这个方案来。"
+        return None
+    choice = re.fullmatch(
+        r"(?:选|就用|用|就要)?(第一个|第一种|前者|前面那个|第二个|第二种|后者|后面那个)[吧了]?", answer
+    )
+    if choice and question.count("还是") == 1:
+        a, b = question.split("还是")
+        a = re.sub(r"^(?:你想|你要|你希望|我们|导出用|是|要|选|用|按|做成|改成)+", "", a.split("，")[-1])
+        b = re.sub(r"(呢|比较好|更合适)$", "", b)
+        selected = a if choice[1] in ("第一个", "第一种", "前者", "前面那个") else b
+        if selected.strip():
+            return "确认选项", f"明白，那就选「{selected.strip()}」。"
+    if re.search(r"另外|还有一个|换个话题|顺便|对了[，,]|新问题", answer):
+        return None
+    if re.search(r"改为|改成|换成|改回|改到|调整为", answer):
+        topic = next(
+            (x for x in reversed(theirs) if re.search(r"导出|打印|报表|提醒|需求|希望|需要", x)), ""
+        )
+        if topic:
+            return (
+                "需求变更",
+                f"明白，之前说的「{topic}」，这次{answer}。我先核对一下这处调整会影响哪些地方。",
+            )
+    if quote and re.fullmatch(r"这个呢|这个|那个呢|上面这个|就是这个|就这个|这个怎么样", last):
+        return "跟进", f"你说的是「{brief(quote)}」这件事吧？我先核对一下具体情况。"
+    if re.search(r"[?？]|能不能|希望|我想|想要|新增|能否|帮我|麻烦做|^谢谢|^你好", answer):
+        return None
+    question_text = quote or prior[-1]["text"]
+    if not QUESTION.search(question_text) and not re.search(r"还是不行|依然|试过了|又出现", answer):
+        return None
+    if ISSUE.search(earlier) and re.search(
+        r"设备|手机|系统|型号|版本|步骤|操作|出现|复现|频率|每次|偶尔|重试", question
+    ):
+        if re.search(r"可以用了|恢复正常|解决了|已经好了", answer):
+            return None
+        problem = next(t for t in reversed(theirs) if ISSUE.search(t))
+        known = earlier + "，" + answer
+        if not DEVICE.search(known) and not re.search(r"设备|手机|系统|型号|版本", question):
+            ask = "方便告诉我用的设备和应用版本吗？"
+        elif not re.search(r"点击?|打开|进入|切换|之后|然后|步骤|操作", known + question):
+            ask = "出现问题前做了哪些操作？"
+        elif not re.search(r"每次|必现|经常|偶尔|偶发|有时|一直|频率", known + question):
+            ask = "这个情况每次都会出现，还是偶尔出现？"
+        else:
+            ask = "我按这个情况再排查一下。"
+        if re.search(r"设备|手机|系统|型号|版本", question):
+            return "故障", f"明白了，是在 {answer} 上遇到「{problem}」的情况。{ask}"
+        return "故障", f"了解了，关于「{problem}」，我会把「{answer}」这条线索一起考虑进去。{ask}"
+    if "导出" in earlier + question and re.search(
+        r"字段|哪些列|哪几列|格式|excel|pdf|csv", question, re.I
+    ):
+        focus = "按月导出" if "按月" in earlier + question else "导出"
+        fields = ""
+        for q, a in zip(prior, prior[1:]):
+            if (
+                q["speaker"] == "我"
+                and a["speaker"] == "对方"
+                and re.search(r"字段|哪些列|哪几列", q["text"])
+            ):
+                fields = brief(a["text"])
+        if re.search(r"字段|哪些列|哪几列", question):
+            fields = answer
+        fmt = FILE_TYPE.search(answer) or FILE_TYPE.search(earlier)
+        if fields:
+            if fmt:
+                return "需求补充", f"明白，{focus}为 {fmt[0]}，包含{fields}。我按这个范围评估一下。"
+            return "需求补充", f"好的，{focus}时包含{fields}。文件用 Excel 还是 PDF 更合适？"
+        if fmt:
+            return "需求补充", f"好的，{focus}用 {fmt[0]} 格式。需要包含哪些字段？"
+    if "打印" in earlier + question and re.search(
+        r"纸张|样张|版式|尺寸|方向|横向|纵向|A[345]", question, re.I
+    ):
+        return "需求补充", f"好的，打印这块我按「{answer}」的要求核对一下版式。"
+    if len(answer) <= 42 and not ISSUE.search(answer):
+        for pattern, label in (
+            (r"几点|哪天|时间|什么时候", "时间"),
+            (r"地点|地址|在哪儿|哪里见", "地点"),
+            (r"哪个页面|在哪一页|哪个界面", "页面"),
+            (r"什么颜色|哪种颜色", "颜色"),
+            (r"什么格式|哪种格式", "格式"),
+            (r"多少|数量|几个", "数量"),
+        ):
+            if re.search(pattern, question):
+                return "信息确认", f"好的，{label}是{answer}，我记下了。"
+    return None
+
+
+def local_reply(turn, previous, cfg, history=(), quote=""):
     body = "\n".join(turn)
     last = turn[-1].strip("。！! ")
     if PRIVATE.search(body):
@@ -77,7 +245,10 @@ def local_reply(turn, previous, cfg):
     if cfg.get("question") == body and cfg.get("answer"):
         return "常见问题", cfg["answer"]
     if len(turn) > 1 and re.fullmatch(r"谢谢[啦了]?|辛苦了|麻烦了|拜托了", last):
-        return local_reply(turn[:-1], previous, cfg)
+        return local_reply(turn[:-1], previous, cfg, history, quote)
+    linked = dialogue_reply(turn, history, quote)
+    if linked:
+        return linked
     if re.fullmatch(
         r"(?:好的?|嗯+|行|收到|明白了|没问题|可以)[，, ]*(?:谢谢.*)?|谢谢[啦了]?|辛苦了", last
     ):
@@ -192,7 +363,8 @@ def suggest(model, session, ref, cfg, depth=30):
             who=target["who"],
             source=source,
         )
-    kind, reply = local_reply(turn, previous, cfg)
+    history = context[: -len(turn)]
+    kind, reply = local_reply(turn, previous, cfg, history, context[-1].get("quote", ""))
     if any(item["voice"] for item in context):
         notes.append("含语音转写，请核对")
     if any(len(content(row)) > 800 for row in rows):
