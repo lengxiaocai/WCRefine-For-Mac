@@ -139,3 +139,23 @@ class ReplyWebTests(TestCase):
         self.assertEqual(p.input_value("#editor textarea"), before)
         self.run_agent.assert_called_once()
         self.env.model.bridge.submit.assert_not_called()
+
+    def test_latest_incoming_sticker_after_my_reply_can_use_agent(self):
+        self.env.insert(fixture.ROOM, 1, "A4 还是 A5？")
+        table = fixture.events.table_for(fixture.ROOM)
+        self.env.con.execute(
+            f"INSERT INTO {table} VALUES(NULL,2,unixepoch(),47,'<msg><emoji/></msg>',NULL)"
+        )
+        p = self.page
+        p.click(".toolbar [data-do=suggest]")
+        p.locator("#draftAgents").wait_for()
+        self.assertIn("选项", p.input_value("#editor textarea"))
+        self.assertIn("A4", p.text_content("#draftLines"))
+        self.assertIn("表情", p.text_content("#draftLines"))
+        p.select_option("#draftAgent", "claude")
+        p.click("#draftGenerate")
+        p.locator("#draftStatus").filter(has_text="已结合").wait_for()
+        sent = self.run_agent.call_args.args[2]
+        self.assertIn("表情", sent[-1]["text"])
+        self.assertEqual(sent[-2]["text"], "A4 还是 A5？")
+        self.env.model.bridge.submit.assert_not_called()

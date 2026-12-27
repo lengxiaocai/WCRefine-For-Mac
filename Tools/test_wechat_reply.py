@@ -148,6 +148,35 @@ class DraftTests(unittest.TestCase):
         rows[-1]["time"] = 2000
         self.assertFalse(self.draft(rows)["context"])
 
+    def test_sticker_after_my_question_keeps_dialogue_without_assuming_consent(self):
+        rows = [
+            message(1, "想打印发票"),
+            message(2, "A4 横向打印可以吗？", "me"),
+            message(3, "[表情]", kind=47, card={"title": "", "url": "private-file"}),
+        ]
+        draft = self.draft(rows)
+        self.assertIn("方案", draft["reply"])
+        self.assertNotIn("就按", draft["reply"])
+        self.assertNotIn("private-file", str(draft))
+        self.assertEqual([m["speaker"] for m in draft["context"]], ["对方", "我", "对方"])
+        self.assertIn("表情", draft["context"][-1]["text"])
+        self.assertIn("打印", draft["context"][-2]["text"])
+
+    def test_sticker_and_empty_message_reuse_request_or_offer_a_manual_response(self):
+        for tail in [
+            message(4, "[表情]", kind=47),
+            message(4, "附件", kind=49, card={"label": "表情"}),
+            message(4, "[内容暂不可读]"),
+            message(4, " "),
+        ]:
+            result = self.draft([message(3, "希望支持打印发票"), tail])
+            self.assertIn("打印", result["reply"])
+            self.assertEqual(len(result["context"]), 2)
+            self.assertTrue(self.draft([tail])["reply"])
+        private = self.draft([message(3, "验证码123456"), message(4, "[表情]", kind=47)])
+        self.assertFalse(private["context"])
+        self.assertNotIn("123456", str(private))
+
     def test_followup_respects_supplied_details(self):
         draft = self.draft([message(1, "可以按月导出吗？"), message(2, "谢谢")])
         self.assertIn("按月导出", draft["reply"])

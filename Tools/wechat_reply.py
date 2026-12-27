@@ -12,7 +12,7 @@ PRIVATE = re.compile(
     re.I,
 )
 PROGRESS = re.compile(r"进度|进展|怎么样了|好了吗|弄好没|什么时候|多久|有结果|有消息")
-ATTACHMENT = {3: "图片", 34: "语音", 43: "视频", 62: "视频", 49: "附件"}
+ATTACHMENT = {1: "消息", 3: "图片", 34: "语音", 43: "视频", 47: "表情", 62: "视频", 49: "附件"}
 
 
 def content(row):
@@ -40,7 +40,7 @@ def select(model, session, ref, depth):
     if not rows or (ref and rows[-1]["ref"] != ref):
         raise ValueError("请选一条对方发来的消息")
     target = rows[-1]
-    if target["kind"] not in (1, 3, 34, 43, 47, 49, 62):
+    if target["kind"] not in ATTACHMENT:
         raise ValueError("请在要回复的消息旁点击回复")
     if target["mine"]:
         raise ValueError("这条是你发出的消息，请点对方消息旁的回复按钮")
@@ -58,7 +58,7 @@ def select(model, session, ref, depth):
                     context.pop()
             break
         context.append(row)
-        if content(row):
+        if content(row) or row is target:
             count += 1
         if count == depth:
             break
@@ -315,6 +315,26 @@ def local_reply(turn, previous, cfg, history=(), quote=""):
     return "跟进", "收到，" + (subject or "这件事") + "我先看一下，有需要再跟你确认。"
 
 
+def reaction_reply(history):
+    """An unlabeled sticker cannot confirm a decision or answer our question."""
+    if not history:
+        return "😊"
+    last = history[-1]["text"]
+    if not safe_topic(last):
+        return "我再核对一下细节，具体内容咱们用文字确认。"
+    if history[-1]["speaker"] == "我":
+        if QUESTION.search(last):
+            if "还是" in last:
+                return "刚才说的两个选项，你更倾向哪一个呀？"
+            if re.search(r"可以吗|行吗|对吗|怎么样|好不好|可以吧", last):
+                return "刚才的方案你觉得合适吗？有想调整的地方直接跟我说就好。"
+        if re.search(r"我来|我先|我会|我去|帮你|我这边|查一下|看一下", last):
+            return "有进展我再跟你说。"
+        if re.search(r"谢谢|辛苦|客气|感谢", last):
+            return "有需要随时找我 😊"
+    return "😊"
+
+
 def suggest(model, session, ref, cfg, depth=30):
     try:
         rows = select(model, session, ref, depth)
@@ -324,11 +344,15 @@ def suggest(model, session, ref, cfg, depth=30):
     source = [target["ref"], target["time"], target["sender"]]
     target_text = content(target)
     notes = []
+    kind = ATTACHMENT[target["kind"]]
     if not target_text:
-        kind = ATTACHMENT.get(target["kind"])
-        if not kind:
-            return {"error": "这条消息没有可用的文字，请选择其他消息"}
-        note = "语音还没有转写，可先转文字再生成" if kind == "语音" else "未分析附件内容"
+        if kind == "附件" and (target.get("card") or {}).get("label") == "表情":
+            kind = "表情"
+        note = {
+            "表情": "末条为表情，含义待确认",
+            "语音": "语音还没有转写，可先转文字再生成",
+            "消息": "末条正文暂不可读，已参考前文",
+        }.get(kind, "未分析附件内容")
         notes.append(note)
     context, previous, turn = [], [], []
     for row in rows:
@@ -354,17 +378,29 @@ def suggest(model, session, ref, cfg, depth=30):
             if quote:
                 entry["quote"] = quote[:360]
         context.append(entry)
-    if not target_text and not turn:
-        return dict(
-            reply=f"{kind}收到了，方便再用文字说一下需要我关注的地方吗？",
-            kind=kind,
-            note=note,
-            context=[],
-            who=target["who"],
-            source=source,
+    if turn:
+        history = context[: -len(turn)]
+        category, reply = local_reply(turn, previous, cfg, history, context[-1].get("quote", ""))
+    elif kind == "表情":
+        category, reply = kind, reaction_reply(context)
+    elif kind == "消息":
+        category, reply = kind, "刚才那条消息我这边没显示完整，方便再发一次吗？"
+    else:
+        category = kind
+        reply = f"{kind}收到了，方便再用文字说一下需要我关注的地方吗？"
+        if not context or context[-1]["speaker"] != "我":
+            return dict(reply=reply, kind=kind, note=note, context=[], who=target["who"], source=source)
+    if not target_text and (kind in ("消息", "表情") or not turn):
+        # The marker is part of the preview and authorization snapshot. Never send the underlying file.
+        marker = {"表情": "[表情，含义未知]", "消息": "[正文不可读]"}.get(kind, f"[{kind}，内容未解析]")
+        context.append(
+            dict(
+                speaker="对方",
+                text=marker,
+                voice=False,
+                time=dt.datetime.fromtimestamp(target["time"]).strftime("%m-%d %H:%M"),
+            )
         )
-    history = context[: -len(turn)]
-    kind, reply = local_reply(turn, previous, cfg, history, context[-1].get("quote", ""))
     if any(item["voice"] for item in context):
         notes.append("含语音转写，请核对")
     if any(len(content(row)) > 800 for row in rows):
@@ -375,5 +411,10 @@ def suggest(model, session, ref, cfg, depth=30):
         notes.append("含敏感信息，仅限本机拟稿")
         context = []
     return dict(
-        reply=reply, kind=kind, note=" · ".join(notes), context=context, who=target["who"], source=source
+        reply=reply,
+        kind=category,
+        note=" · ".join(notes),
+        context=context,
+        who=target["who"],
+        source=source,
     )
