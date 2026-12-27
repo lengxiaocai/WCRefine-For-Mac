@@ -90,8 +90,8 @@ class ReplyWebTests(TestCase):
         self.run_agent.assert_not_called()
         self.env.model.bridge.submit.assert_not_called()
 
-    def test_depth_controls_both_drafts_and_preserves_manual_edits(self):
-        for i in range(16):
+    def test_full_history_for_both_drafts_and_preserves_manual_edits(self):
+        for i in range(116):
             self.env.insert(fixture.ROOM, 2, "第%d个历史片段" % i)
         self.env.insert(fixture.ROOM, 2, "希望按月导出")
         self.env.insert(fixture.ROOM, 1, "导出需要哪些字段？")
@@ -101,17 +101,19 @@ class ReplyWebTests(TestCase):
         p.locator("#draftAgents").wait_for()
         self.assertIn("按月", p.input_value("#editor textarea"))
         self.assertIn("日期和金额", p.input_value("#editor textarea"))
-        self.assertEqual(p.locator("#draftLines > div").count(), 22)
+        self.assertEqual(p.locator("#draftDepth").count(), 0)
+        p.locator("#draftContext summary").filter(has_text="122 条").wait_for()
+        p.click("#draftContext summary")
+        p.locator("#draftLines").evaluate("el=>{el.scrollTop=0;el.dispatchEvent(new Event('scroll'))}")
+        p.locator("#draftLines").evaluate("el=>{el.scrollTop=0;el.dispatchEvent(new Event('scroll'))}")
+        self.assertIn("按月导出报表", p.text_content("#draftLines"))
         p.fill("#editor textarea", "手写回复")
-        p.select_option("#draftDepth", "12")
-        p.locator("#draftContext summary").filter(has_text="12 条").wait_for()
-        self.assertEqual(p.locator("#draftLines > div").count(), 12)
-        self.assertIn("哪些字段", p.text_content("#draftLines .ownTurn"))
+        self.assertIn("哪些字段", p.locator("#draftLines .ownTurn").last.text_content())
         p.select_option("#draftAgent", "gemini")
         p.click("#draftGenerate")
-        p.locator("#draftStatus").filter(has_text="已结合 12 条").wait_for()
+        p.locator("#draftStatus").filter(has_text="已结合 122 条").wait_for()
         sent = self.run_agent.call_args.args[2]
-        self.assertEqual(len(sent), 12)
+        self.assertEqual(len(sent), 122)
         self.assertEqual((sent[-2]["speaker"], sent[-2]["text"]), ("我", "导出需要哪些字段？"))
         self.assertEqual(sent[-1]["text"], "日期和金额")
         self.assertEqual(p.input_value("#editor textarea"), "手写回复")

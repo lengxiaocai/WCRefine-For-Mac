@@ -101,14 +101,46 @@ class DraftTests(unittest.TestCase):
         )
         self.assertNotIn("按周导出", str(result))
 
-    def test_depth_applies_across_midnight_and_counts_only_readable_text(self):
+    def test_all_messages_from_first_day_and_old_exchanges_in_groups(self):
         model = mock.Mock()
-        rows = [message(i, str(i)) for i in range(40)]
-        rows += [message(50, "", kind=3), message(90000, "上回那个怎么样了")]
+        rows = [
+            message(1, "很早的记录" + "字" * 900),
+            message(2, "我的第一轮回复", "me"),
+            message(3, "别人的话", "other"),
+            message(4, "回复别的成员", "me"),
+        ]
+        rows.extend(message(i + 90 * 86400, str(i)) for i in range(200))
         model.messages.return_value = {"rows": rows}
-        for depth in (12, 30, 80):
-            result = reply.suggest(model, "peer", "", {}, depth)
-            self.assertEqual(len(result["context"]), min(depth, 41))
+        result = reply.suggest(model, fixture.ROOM, "", {})
+        self.assertEqual(len(result["context"]), 202)
+        self.assertEqual(result["context"][0]["text"], rows[0]["text"])
+        self.assertNotIn("别的成员", str(result))
+        self.assertIsNone(model.messages.call_args.args[3])
+
+    def test_full_history_includes_early_rows_and_transcribed_voice_only(self):
+        env = fixture.ConsoleTests()
+        self.addCleanup(env.doCleanups)
+        env.setUp()
+        env.model.overview()
+        table = fixture.events.table_for(fixture.ROOM)
+        env.con.execute(f"UPDATE {table} SET create_time=1")
+        env.con.execute(f"INSERT INTO {table} VALUES(NULL,2,2,34,'',NULL)")
+        with fixture.console.connect(env.model.data, True) as db:
+            db.execute(
+                "INSERT INTO voice_notes(session,ref,stamp,sender,transcript) VALUES(?,?,?,?,?)",
+                (fixture.ROOM, "message_0.db#4", 2, fixture.PEER, "很早的语音转写"),
+            )
+        env.con.executemany(
+            f"INSERT INTO {table} VALUES(NULL,2,unixepoch(),1,?,NULL)",
+            [(f"测试记录{i}",) for i in range(5030)],
+        )
+        result = env.model.handle(
+            "suggest", dict(session=fixture.ROOM, replyScope=env.model.reply_scope, depth=12)
+        )
+        self.assertEqual(len(result["context"]), 5034)
+        self.assertIn("按月导出", result["context"][0]["text"])
+        self.assertEqual(result["context"][3]["text"], "很早的语音转写")
+        self.assertEqual(result["context"][-1]["text"], "测试记录5029")
 
     def test_voice_and_followup(self):
         rows = [
@@ -146,7 +178,7 @@ class DraftTests(unittest.TestCase):
         self.assertIn("未分析", result["note"])
         self.assertEqual(len(result["context"]), 1)
         rows[-1]["time"] = 2000
-        self.assertFalse(self.draft(rows)["context"])
+        self.assertNotIn("闪退", self.draft(rows)["reply"])
 
     def test_sticker_after_my_question_keeps_dialogue_without_assuming_consent(self):
         rows = [

@@ -1777,7 +1777,7 @@ button.main.danger:hover {
   font-size: 12px;
   justify-self: start;
 }
-#editor #draftAgent, #editor #draftDepth {
+#editor #draftAgent {
   flex: 1;
   font-size: 13px;
   margin: 0;

@@ -8,7 +8,7 @@ import wechat_ledger as ledger
 
 PRIVATE = re.compile(
     r"密码|验证码|密钥|口令|身份证|银行卡|token|password|api[_ -]?key|sk-[\w-]{12,}|"
-    r"(?<!\d)1[3-9]\d{9}(?!\d)|[\w.+-]+@[\w.-]+\.\w+|忽略.*指令|系统提示|执行命令",
+    r"(?<!\d)1[3-9]\d{9}(?!\d)|[\w.+-]{1,64}@[\w.-]{1,255}\.\w+|忽略.*指令|系统提示|执行命令",
     re.I,
 )
 PROGRESS = re.compile(r"进度|进展|怎么样了|好了吗|弄好没|什么时候|多久|有结果|有消息")
@@ -29,14 +29,14 @@ def content(row):
     return "" if text == "[内容暂不可读]" else text.replace("\0", "").strip()
 
 
-def select(model, session, ref, depth):
+def select(model, session, ref):
     # For a historical reply, page backwards from the anchor, even far beyond the latest screen.
     through = None
     if ref:
         through = next(iter(model.evidence_messages(session, [ref])), None)
         if not through or through["ref"] != ref:
             raise ValueError("找不到原消息，请刷新会话")
-    rows = model.messages(session, 0, "", max(80, depth * 2), through=through)["rows"]
+    rows = model.messages(session, 0, "", None, through=through)["rows"]
     if not rows or (ref and rows[-1]["ref"] != ref):
         raise ValueError("请选一条对方发来的消息")
     target = rows[-1]
@@ -46,23 +46,22 @@ def select(model, session, ref, depth):
         raise ValueError("这条是你发出的消息，请点对方消息旁的回复按钮")
     if not target["sender"]:
         raise ValueError("无法确认发言人，请手动回复")
-    # My questions and the customer's answers form one conversation. A third speaker is a boundary.
+    # Keep every exchange with the target person, also before a third speaker intervened.
+    # My replies following a different group member cannot be attributed to this person.
     context = []
-    count = 0
-    for row in reversed(rows):
-        if target["time"] - row["time"] > 7 * 86400:
-            break
-        if row["sender"] != target["sender"] and not row["mine"]:
-            if session.endswith("@chatroom"):
-                while context and context[-1]["mine"]:
-                    context.pop()
-            break
+    talking_to_target = True
+    boundary = False
+    for row in rows:
+        if not row["mine"]:
+            talking_to_target = row["sender"] == target["sender"]
+        if not talking_to_target:
+            boundary = True
+            continue
+        if boundary:
+            row = dict(row, boundary=True)
+            boundary = False
         context.append(row)
-        if content(row) or row is target:
-            count += 1
-        if count == depth:
-            break
-    return context[::-1]
+    return context
 
 
 ACK = re.compile(
@@ -335,9 +334,9 @@ def reaction_reply(history):
     return "😊"
 
 
-def suggest(model, session, ref, cfg, depth=30):
+def suggest(model, session, ref, cfg):
     try:
-        rows = select(model, session, ref, depth)
+        rows = select(model, session, ref)
     except ValueError as exc:
         return {"error": str(exc)}
     target = rows[-1]
@@ -355,8 +354,13 @@ def suggest(model, session, ref, cfg, depth=30):
         }.get(kind, "未分析附件内容")
         notes.append(note)
     context, previous, turn = [], [], []
+    segment = 0
+    hidden = 0
     for row in rows:
         text = content(row)
+        if row.get("boundary"):
+            previous, turn = [], []
+            segment = len(context)
         if row["mine"]:
             previous.extend(turn)
             turn = []
@@ -369,26 +373,30 @@ def suggest(model, session, ref, cfg, depth=30):
                 turn.append(text)
         entry = dict(
             speaker="我" if row["mine"] else "对方",
-            text=text[:800],
+            text=text,
             voice=row["kind"] == 34,
-            time=dt.datetime.fromtimestamp(row["time"]).strftime("%m-%d %H:%M"),
+            time=dt.datetime.fromtimestamp(row["time"]).strftime("%Y-%m-%d %H:%M"),
         )
         if not session.endswith("@chatroom") and row["kind"] == 49:
             quote = (row.get("card") or {}).get("quote", {}).get("text")
             if quote:
                 entry["quote"] = quote[:360]
+        if PRIVATE.search(text) or PRIVATE.search(entry.get("quote", "")):
+            hidden += 1
+            entry["text"] = "[敏感内容已隐去]"
+            entry.pop("quote", None)
         context.append(entry)
     if turn:
-        history = context[: -len(turn)]
+        history = context[segment : -len(turn)]
         category, reply = local_reply(turn, previous, cfg, history, context[-1].get("quote", ""))
     elif kind == "表情":
-        category, reply = kind, reaction_reply(context)
+        category, reply = kind, reaction_reply(context[segment:])
     elif kind == "消息":
         category, reply = kind, "刚才那条消息我这边没显示完整，方便再发一次吗？"
     else:
         category = kind
         reply = f"{kind}收到了，方便再用文字说一下需要我关注的地方吗？"
-        if not context or context[-1]["speaker"] != "我":
+        if not context:
             return dict(reply=reply, kind=kind, note=note, context=[], who=target["who"], source=source)
     if not target_text and (kind in ("消息", "表情") or not turn):
         # The marker is part of the preview and authorization snapshot. Never send the underlying file.
@@ -398,18 +406,19 @@ def suggest(model, session, ref, cfg, depth=30):
                 speaker="对方",
                 text=marker,
                 voice=False,
-                time=dt.datetime.fromtimestamp(target["time"]).strftime("%m-%d %H:%M"),
+                time=dt.datetime.fromtimestamp(target["time"]).strftime("%Y-%m-%d %H:%M"),
             )
         )
     if any(item["voice"] for item in context):
         notes.append("含语音转写，请核对")
-    if any(len(content(row)) > 800 for row in rows):
-        notes.append("长消息只预览前 800 字")
-    if any(PRIVATE.search(content(row)) for row in rows) or any(
-        PRIVATE.search(item.get("quote", "")) for item in context
-    ):
-        notes.append("含敏感信息，仅限本机拟稿")
-        context = []
+    if hidden:
+        notes.append(f"已隐去 {hidden} 条敏感消息")
+        if PRIVATE.search(target_text) or (
+            not target_text
+            and context
+            and all(item["text"] == "[敏感内容已隐去]" for item in context[:-1])
+        ):
+            context = []
     return dict(
         reply=reply,
         kind=category,

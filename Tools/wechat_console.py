@@ -425,6 +425,8 @@ class Console:
             yield from self.messages(session, 0, "", len(batch), refs=batch)["rows"]
 
     def messages(self, session, days, query, limit, *, refs=None, through=None):
+        # Internal history analysis needs all rows but no image blobs, thumbnails or media handles.
+        analysis = limit is None
         targets = {}
         if refs is None:
             self.index()
@@ -462,15 +464,27 @@ class Console:
                 columns = history._table_columns(db,table)
                 packed = "packed_info_data" if "packed_info_data" in columns else "NULL"
                 server = "server_id" if "server_id" in columns else "NULL"
+                content = "message_content"
+                media = "CASE WHEN (local_type&4294967295) IN (3,34,43,62) THEN %s END" % packed
+                if analysis:
+                    content = "CASE WHEN (local_type&4294967295) IN (1,49) THEN message_content END"
+                    media = "CASE WHEN (local_type&4294967295)=34 THEN %s END" % packed
+                    server = "NULL"
                 for i,t,k,s,c,z,attachment,server_id in db.execute(
-                    'SELECT local_id,create_time,local_type,real_sender_id,message_content,'
-                    'WCDB_CT_message_content,CASE WHEN (local_type&4294967295) IN (3,34,43,62) THEN %s END,%s FROM "%s" '
-                    'WHERE create_time>=?%s ORDER BY create_time DESC,local_id DESC' % (packed,server,table,selection),
+                    'SELECT local_id,create_time,local_type,real_sender_id,%s,'
+                    'WCDB_CT_message_content,%s,%s FROM "%s" '
+                    'WHERE create_time>=?%s ORDER BY create_time DESC,local_id DESC' % (content,media,server,table,selection),
                     params):
                     sender = names.get(s,"")
                     base,sub = history._split_msg_type(k)
                     card,private = None,{}
-                    if base in (1,3):
+                    if analysis and base == 34:
+                        card = {"detail": wechat_voice.native_text(attachment) or ""}
+                        voice_notes.apply(card, voices.get((path.name+"#"+str(i), t, sender)))
+                        text = ""
+                    elif analysis and base not in (1,49):
+                        text = ""
+                    elif base in (1,3):
                         text=body(c,z,session,sender,k)
                     else:
                         try:
@@ -478,7 +492,11 @@ class Console:
                             card,private=cards.describe(base,sub,raw,attachment,i,t,sender)
                             if base==34:
                                 voice_notes.apply(card,voices.get((path.name+"#"+str(i),t,sender)))
-                            text=cards.searchable(card)
+                            if analysis:
+                                card = {key:card[key] for key in ("quote","title","label") if key in card}
+                                text = ""
+                            else:
+                                text=cards.searchable(card)
                         except (TypeError,ValueError,OverflowError):
                             text="["+cards.LABEL.get(base,"其他消息")+" · 内容暂不可读]"
                     who = "我" if sender == self.account else self.names.get(sender, sender or "未知发送者")
@@ -486,6 +504,10 @@ class Console:
                         continue
                     rows.append(dict(ref=path.name+"#"+str(i), time=t, sender=sender, who=who,
                                      mine=sender==self.account, text=text, kind=k & 0xffffffff))
+                    if analysis:
+                        if card:
+                            rows[-1]["card"] = card
+                        continue
                     if card:
                         rows[-1]["card"]=card
                         if private.get("kind")=="quoted_media":
@@ -509,6 +531,9 @@ class Console:
             with history._open_db(path,self.root,keys) as db:
                 self.link_quotes(db,path.name,session,pending)
         rows.sort(key=lambda x:x["time"], reverse=True)
+        if analysis:
+            rows.reverse()
+            return dict(rows=rows, more=False)
         if refs is None:
             self.visible.update(row["sender"] for row in rows[:limit] if row["sender"])
         return dict(rows=rows[:limit][::-1], more=len(rows)>limit)
@@ -754,13 +779,12 @@ class Console:
             with connect(self.data) as db:
                 cfg = desk.policy(db, session)
             import wechat_reply_agents
-            depth = enum(request.get("depth", 30), (12, 30, 80))
             ref = clean(request, "ref", 100)
 
             def current_dialogue():
                 if session in self.deleted or request["replyScope"] != self.reply_scope:
                     return {"error": "会话已变化，请刷新"}
-                return wechat_reply.suggest(self, session, ref, cfg, depth)
+                return wechat_reply.suggest(self, session, ref, cfg)
 
             return wechat_reply_agents.generate(current_dialogue(), session, request, current_dialogue)
         if action == "extract":

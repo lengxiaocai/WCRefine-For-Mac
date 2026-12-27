@@ -202,7 +202,6 @@ def context_id(result, session, request):
                 session,
                 request["replyScope"],
                 request.get("ref"),
-                request.get("depth", 30),
                 result["source"],
                 result["context"],
             ],
