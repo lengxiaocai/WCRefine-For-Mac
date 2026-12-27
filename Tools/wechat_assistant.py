@@ -167,6 +167,8 @@ def execute(args, model):
         with console.connect(model.data) as db:
             return ledger.timeline(db, session, args.id)
     validate_session(model, session)
+    if args.command == "portrait":
+        return model.handle("portrait", dict(session=session, replyScope=model.reply_scope, member=args.member))
     if args.command == "screen":
         result = screenshot(model, session, args.ref, args.download)
         result["candidate"] = ledger.classify(result["ocr"], result["time"])
@@ -282,6 +284,8 @@ def register(sub):
         p.add_argument("--session", required=name not in ("ledger", "daily", "desk"))
         return p
 
+    p = parser("portrait", "按当前会话全部历史在本机生成用户画像")
+    p.add_argument("--member", default="", help="指定群成员原始 ID")
     p = parser("client", "读取或更新客户项目、沟通偏好、背景和增量提取设置")
     for k in (
         "project",

@@ -773,6 +773,12 @@ class Console:
             return self.load_image(session, clean(request,"ref",100,True))
         if action == "openchat":
             return {"error": wechat_native.UNAVAILABLE[action]}
+        if action == "portrait":
+            if request.get("replyScope") != self.reply_scope:
+                return {"error": "微信账号已变化，请重新打开画像"}
+            import wechat_portrait
+            rows = self.messages(session, 0, "", None)["rows"]
+            return wechat_portrait.build(rows, session.endswith("@chatroom"), clean(request, "member", 256))
         if action == "suggest":
             if request.get("replyScope") != self.reply_scope or session not in self.visible:
                 return {"error": "账号或会话已变化，请刷新后再生成"}
