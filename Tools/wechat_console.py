@@ -746,7 +746,9 @@ class Console:
                 return {"error": "账号或会话已变化，请刷新后再生成"}
             with connect(self.data) as db:
                 cfg = desk.policy(db, session)
-            return wechat_reply.suggest(self, session, clean(request, "ref", 100), cfg)
+            import wechat_reply_agents
+            suggestion = wechat_reply.suggest(self, session, clean(request, "ref", 100), cfg)
+            return wechat_reply_agents.generate(suggestion, session, request)
         if action == "extract":
             rows = self.messages(session,enum(request.get("days",7),(1,7,30)), "", 1000)
             if rows["more"]:

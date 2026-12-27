@@ -303,6 +303,24 @@ decoding uses the optional local `pysilk` package; AMR/MP3/OGG uses local
 ffmpeg; optional `--transcribe-voice` uses local `openai-whisper` (which may
 download a model on first use). These tools never upload audio or text.
 
+## Conversation reply suggestions
+
+The console generates a local draft on request. The optional agent action
+passes only the previewed conversation excerpts and drafting instructions
+to the selected local CLI over standard input. The preview contains up to
+12 messages, including available voice transcripts and up to 800 characters
+per message. The console omits attachments, account identifiers and contact
+labels from the prompt. Text itself can still identify people. Review the
+preview before authorizing each request.
+
+Supported agents include Codex, Claude Code, DeepSeek, Gemini CLI, GitHub
+Copilot, Cursor Agent, Grok, OpenClaude and user-installed reply adapters.
+These programs may transmit or store content according to their settings
+and may incur costs. The console does not switch agents after a failure.
+It places a suggestion in the editor for review and never sends it to
+WeChat automatically. An open reply can survive reloads in the tab's
+session storage for recovery within 24 hours.
+
 ## WeChat Skill (command line)
 
 `Tools/wechat_skill.py` and `Skills/WeChat/SKILL.md` are not loaded by the
