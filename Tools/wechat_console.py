@@ -18,6 +18,7 @@ import time
 import wechat_events as events
 import wechat_expressions as expressions
 import wechat_native
+import wechat_reply
 import wechat_voice_notes as voice_notes
 import wechat_voice
 import wechat_ledger as ledger
@@ -740,6 +741,12 @@ class Console:
             return self.load_image(session, clean(request,"ref",100,True))
         if action == "openchat":
             return {"error": wechat_native.UNAVAILABLE[action]}
+        if action == "suggest":
+            if request.get("replyScope") != self.reply_scope or session not in self.visible:
+                return {"error": "账号或会话已变化，请刷新后再生成"}
+            with connect(self.data) as db:
+                cfg = desk.policy(db, session)
+            return wechat_reply.suggest(self, session, clean(request, "ref", 100), cfg)
         if action == "extract":
             rows = self.messages(session,enum(request.get("days",7),(1,7,30)), "", 1000)
             if rows["more"]:
