@@ -1085,7 +1085,75 @@ function readOpenReply() {
   storeOpenReply(null);
   return null;
 }
-function composeReply(message, saved = null) {
+function replySuggestions(input, request, start, pending) {
+  const panel = $("#replyAssist");
+  if (!panel) return;
+  const local = $("#draftLocal"), notice = $("#draftStatus"), preview = $("#draftContext"),
+    excerpt = $("#draftLines"), agents = $("#draftAgents"), picker = $("#draftAgent"),
+    generate = $("#draftGenerate"), alternative = $("#draftAlternative"),
+    candidate = $("#draftCandidate"), use = $("#draftUse"), undo = $("#draftUndo");
+  let snapshot = "", previous = "", lastDraft = "", busy = false;
+  const active = () => panel.isConnected && $("#modal").open && !pending() && sid === request.session;
+  function fill(text) {
+    previous = input.value;
+    lastDraft = input.value = text;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    undo.hidden = !previous || previous === text;
+    alternative.hidden = true;
+  }
+  use.onclick = () => {
+    if (active()) fill(candidate.textContent);
+  };
+  undo.onclick = () => {
+    if (!active()) return;
+    input.value = previous;
+    lastDraft = "";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    undo.hidden = true;
+  };
+  input.addEventListener("input", () => {
+    if (input.value !== lastDraft) undo.hidden = true;
+  });
+  picker.onchange = () => { generate.disabled = busy || !picker.value; };
+  async function draft(agent) {
+    if (!active() || busy) return;
+    busy = local.disabled = generate.disabled = picker.disabled = true;
+    notice.textContent = agent ? "智能体正在拟稿…" : "正在读取当前会话…";
+    alternative.hidden = true;
+    if (!agent) preview.hidden = agents.hidden = true;
+    try {
+      const result = await api("suggest", agent ? { ...request, agent, approved: true, snapshot } : request);
+      if (!active()) return;
+      if (!agent) {
+        snapshot = result.snapshot;
+        preview.hidden = !result.context.length;
+        preview.querySelector("summary").textContent = "查看拟稿依据 · " + result.context.length + " 条";
+        excerpt.textContent = result.context.map((m) =>
+          m.speaker + (m.voice ? "（语音转写）" : "") + "　" + m.text).join("\n");
+        picker.replaceChildren(new Option("选择智能体", ""));
+        for (const [id, name] of Object.entries(result.agents)) picker.add(new Option(name, id));
+        agents.hidden = picker.options.length < 2;
+        notice.textContent = ["本机拟稿", result.who, result.kind, result.note].filter(Boolean).join(" · ");
+      } else {
+        notice.textContent = result.agent + " 已生成，请核对后再发送";
+      }
+      if (!input.value || input.value === lastDraft) fill(result.reply);
+      else {
+        candidate.textContent = result.reply;
+        alternative.hidden = false;
+      }
+    } catch (error) {
+      if (active()) notice.textContent = error.message || "生成失败，请稍后再试";
+    } finally {
+      busy = local.disabled = picker.disabled = false;
+      generate.disabled = !picker.value;
+    }
+  }
+  local.onclick = () => draft("");
+  generate.onclick = () => { if (picker.value) draft(picker.value); };
+  if (start) draft("");
+}
+function composeReply(message, saved = null, start = false) {
   const session = sid,
     s = find(session);
   if (!s) return toast("请先选择会话");
@@ -1120,6 +1188,18 @@ function composeReply(message, saved = null) {
           "</blockquote>" +
           check("includeQuote", "附上这段原文（纯文字）", saved?.include ?? true)
         : "") +
+      (pending ? "" :
+        '<section id="replyAssist" aria-label="回复建议">' +
+        '<div class="draftRow"><button type="button" id="draftLocal">' + icon("spark", 16) +
+        '本机生成回复</button><span id="draftStatus" role="status">仅使用当前会话</span></div>' +
+        '<details id="draftContext" hidden><summary></summary><div id="draftLines"></div></details>' +
+        '<div id="draftAgents" hidden><div class="draftRow">' +
+        '<select id="draftAgent" aria-label="选择智能体"></select>' +
+        '<button type="button" id="draftGenerate" disabled>授权并生成一次</button></div>' +
+        '<small>仅将上方预览的记录交给所选智能体，可能联网并产生费用。</small></div>' +
+        '<div id="draftAlternative" hidden><p id="draftCandidate"></p>' +
+        '<button type="button" id="draftUse">用此建议替换正文</button></div>' +
+        '<button type="button" id="draftUndo" hidden>恢复上一版</button></section>') +
       field("回复内容", "answer", saved?.answer ?? "", 4000, 5, true) +
       (direct
         ? '<div class="note">发送后将直接提交给微信，含引用最多 4000 个 UTF-8 字节。</div>'
@@ -1130,6 +1210,7 @@ function composeReply(message, saved = null) {
       if (direct) {
         // A reload while the request is in flight must not enable a duplicate send.
         pending = true;
+        if (assist) assist.hidden = true;
         remember();
         input.readOnly = true;
         if (includeQuote) includeQuote.disabled = true;
@@ -1137,6 +1218,7 @@ function composeReply(message, saved = null) {
           await sendReply(s, text, ref, scope);
         } catch (error) {
           pending = !!error.unknown;
+          if (assist) assist.hidden = pending;
           input.readOnly = pending;
           if (includeQuote) includeQuote.disabled = pending;
           remember();
@@ -1153,6 +1235,7 @@ function composeReply(message, saved = null) {
     direct ? btn("copyReply", "复制回复", "copy") : "",
   );
   const input = $("#editor textarea");
+  const assist = $("#replyAssist");
   const includeQuote = $("#editor [name=includeQuote]");
   input.addEventListener("input", remember);
   includeQuote?.addEventListener("change", remember);
@@ -1169,6 +1252,7 @@ function composeReply(message, saved = null) {
     }
   }
   $("#editor").dataset.quote = quote;
+  replySuggestions(input, { session, ref, replyScope: scope }, start, () => pending);
   input.focus();
   watchAvatars($("#editor"));
 }
@@ -1225,6 +1309,8 @@ async function act(b) {
       return;
     case "compose":
       return composeReply(id ? messages.get(id) : null);
+    case "suggest":
+      return composeReply(null, null, true);
     case "commands":
       return palette();
     case "details":

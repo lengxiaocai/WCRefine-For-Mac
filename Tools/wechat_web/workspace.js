@@ -214,6 +214,7 @@ function chat(readOnOpen = false) {
     '<div id="messages" class="scroll"><div class="empty">正在读取记录…</div></div>' +
     '<div class="bottom"><div class="toolbar">' +
     btn("compose", "回复", "reply", 'class="main" aria-label="回复消息"') +
+    btn("suggest", "生成回复", "spark", 'title="根据当前聊天在本机拟稿"') +
     btn("add", "新增事项<kbd>N</kbd>", "ledger") +
     btn("summary", "生成总结<kbd>S</kbd>", "spark") +
     btn("prefs", s.prefs.enabled ? '拟稿已开<i class="dot"></i>' : "回复设置<kbd>R</kbd>", "reply") +

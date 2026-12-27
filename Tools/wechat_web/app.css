@@ -1755,3 +1755,63 @@ button.main.danger:hover {
   .desk-cash { grid-template-columns:repeat(3,minmax(0,1fr)); }
   .desk-cash b { grid-column:1/-1; }
 }
+
+/* Reply drafts stay in the normal composer, including on narrow screens. */
+#replyAssist {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 9px;
+  padding: 10px;
+  background: var(--paper);
+  border-radius: 11px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+#replyAssist .draftRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+#replyAssist button {
+  padding: 6px 9px;
+  font-size: 12px;
+  justify-self: start;
+}
+#editor #draftAgent {
+  flex: 1;
+  font-size: 13px;
+  margin: 0;
+  padding: 6px;
+}
+#draftContext summary {
+  cursor: pointer;
+  color: #39577e;
+}
+#draftLines, #draftCandidate {
+  white-space: pre-wrap;
+  max-height: 17dvh;
+  overflow-y: auto;
+  background: white;
+  padding: 8px;
+  border-radius: 7px;
+  margin: 6px 0;
+  line-height: 1.65;
+}
+#draftStatus, #draftAgents small {
+  color: #5a5a63;
+  font-size: 12px;
+}
+#draftAgents small {
+  display: block;
+  margin-top: 6px;
+}
+@container (max-width: 770px) {
+  .toolbar kbd { display: none; }
+  .toolbar button { padding-inline: 8px; gap: 5px; }
+}
+@container (max-width: 576px) {
+  .toolbar button[data-do="details"] { display: none; }
+}
+@container (max-width: 398px) {
+  .toolbar button[data-do="prefs"] { display: none; }
+}
