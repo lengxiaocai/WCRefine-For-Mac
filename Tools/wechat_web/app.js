@@ -1088,7 +1088,7 @@ function readOpenReply() {
 function replySuggestions(input, request, start, pending) {
   const panel = $("#replyAssist");
   if (!panel) return;
-  const local = $("#draftLocal"), notice = $("#draftStatus"), preview = $("#draftContext"),
+  const local = $("#draftLocal"), depth = $("#draftDepth"), notice = $("#draftStatus"), preview = $("#draftContext"),
     excerpt = $("#draftLines"), agents = $("#draftAgents"), picker = $("#draftAgent"),
     generate = $("#draftGenerate"), alternative = $("#draftAlternative"),
     candidate = $("#draftCandidate"), use = $("#draftUse"), undo = $("#draftUndo");
@@ -1115,28 +1115,52 @@ function replySuggestions(input, request, start, pending) {
     if (input.value !== lastDraft) undo.hidden = true;
   });
   picker.onchange = () => { generate.disabled = busy || !picker.value; };
+  const lastAgentKey = "replyAgent." + request.replyScope;
+  function showContext(rows) {
+    preview.hidden = !rows.length;
+    preview.querySelector("summary").textContent = "查看对话上下文 · " + rows.length + " 条";
+    excerpt.replaceChildren();
+    for (const m of rows) {
+      const line = document.createElement("div"), label = document.createElement("b");
+      label.textContent = m.speaker + (m.voice ? "（语音转写）" : "") + "　" + m.time;
+      if (m.speaker === "我") line.classList.add("ownTurn");
+      line.append(label);
+      if (m.quote) {
+        const quote = document.createElement("small");
+        quote.textContent = "引用「" + m.quote + "」";
+        line.append(quote);
+      }
+      line.append(document.createTextNode(m.text));
+      excerpt.append(line);
+    }
+  }
+  preview.ontoggle = () => {
+    if (preview.open) excerpt.scrollTop = excerpt.scrollHeight;
+  };
   async function draft(agent) {
     if (!active() || busy) return;
-    busy = local.disabled = generate.disabled = picker.disabled = true;
+    busy = local.disabled = depth.disabled = generate.disabled = picker.disabled = true;
     notice.textContent = agent ? "智能体正在拟稿…" : "正在读取当前会话…";
     alternative.hidden = true;
     if (!agent) preview.hidden = agents.hidden = true;
     try {
-      const result = await api("suggest", agent ? { ...request, agent, approved: true, snapshot } : request);
+      const params = { ...request, depth: Number(depth.value) };
+      if (agent) Object.assign(params, { agent, approved: true, snapshot });
+      const result = await api("suggest", params);
       if (!active()) return;
       if (!agent) {
         snapshot = result.snapshot;
-        preview.hidden = !result.context.length;
-        preview.querySelector("summary").textContent = "查看拟稿依据 · " + result.context.length + " 条";
-        excerpt.textContent = result.context.map((m) =>
-          m.time + "　" + m.speaker + (m.voice ? "（语音转写）" : "") + "　" +
-          (m.quote ? "引用「" + m.quote + "」\n" : "") + m.text).join("\n");
+        showContext(result.context);
+        let choice = picker.value;
+        try { choice ||= sessionStorage.getItem(lastAgentKey); } catch { /* Optional preference. */ }
         picker.replaceChildren(new Option("选择智能体", ""));
         for (const [id, name] of Object.entries(result.agents)) picker.add(new Option(name, id));
+        if (choice && Object.hasOwn(result.agents, choice)) picker.value = choice;
         agents.hidden = picker.options.length < 2;
-        notice.textContent = ["本机拟稿", result.who, result.kind, result.note].filter(Boolean).join(" · ");
+        notice.textContent = ["本机规则草稿", result.who, result.kind, result.note].filter(Boolean).join(" · ");
       } else {
-        notice.textContent = result.agent + " 已生成，请核对后再发送";
+        try { sessionStorage.setItem(lastAgentKey, agent); } catch { /* Keep the result usable. */ }
+        notice.textContent = result.agent + " 已结合 " + excerpt.childElementCount + " 条消息拟稿";
       }
       if (!input.value || input.value === lastDraft) fill(result.reply);
       else {
@@ -1146,11 +1170,12 @@ function replySuggestions(input, request, start, pending) {
     } catch (error) {
       if (active()) notice.textContent = error.message || "生成失败，请稍后再试";
     } finally {
-      busy = local.disabled = picker.disabled = false;
+      busy = local.disabled = depth.disabled = picker.disabled = false;
       generate.disabled = !picker.value;
     }
   }
   local.onclick = () => draft("");
+  depth.onchange = () => draft("");
   generate.onclick = () => { if (picker.value) draft(picker.value); };
   if (start) draft("");
 }
@@ -1191,13 +1216,16 @@ function composeReply(message, saved = null, start = false) {
         : "") +
       (pending ? "" :
         '<section id="replyAssist" aria-label="回复建议">' +
-        '<div class="draftRow"><button type="button" id="draftLocal">' + icon("spark", 16) +
-        '本机生成回复</button><span id="draftStatus" role="status">仅使用当前会话</span></div>' +
+        '<div class="draftRow"><select id="draftDepth" aria-label="聊天记录范围">' +
+        '<option value="12">最近 12 条</option><option value="30" selected>最近 30 条</option>' +
+        '<option value="80">最近 80 条</option></select><button type="button" id="draftLocal">' +
+        icon("spark", 16) + '本机生成回复</button></div>' +
+        '<span id="draftStatus" role="status">仅使用最近 7 天的当前对话</span>' +
         '<details id="draftContext" hidden><summary></summary><div id="draftLines"></div></details>' +
         '<div id="draftAgents" hidden><div class="draftRow">' +
         '<select id="draftAgent" aria-label="选择智能体"></select>' +
-        '<button type="button" id="draftGenerate" disabled>授权并生成一次</button></div>' +
-        '<small>仅将上方预览的记录交给所选智能体，可能联网并产生费用。</small></div>' +
+        '<button type="button" id="draftGenerate" disabled>用 AI 生成回复</button></div>' +
+        '<small>点击即授权所选智能体读取上方预览的对话一次，可能联网并产生费用。</small></div>' +
         '<div id="draftAlternative" hidden><p id="draftCandidate"></p>' +
         '<button type="button" id="draftUse">用此建议替换正文</button></div>' +
         '<button type="button" id="draftUndo" hidden>恢复上一版</button></section>') +

@@ -755,8 +755,14 @@ class Console:
                 cfg = desk.policy(db, session)
             import wechat_reply_agents
             depth = enum(request.get("depth", 30), (12, 30, 80))
-            suggestion = wechat_reply.suggest(self, session, clean(request, "ref", 100), cfg, depth)
-            return wechat_reply_agents.generate(suggestion, session, request)
+            ref = clean(request, "ref", 100)
+
+            def current_dialogue():
+                if session in self.deleted or request["replyScope"] != self.reply_scope:
+                    return {"error": "会话已变化，请刷新"}
+                return wechat_reply.suggest(self, session, ref, cfg, depth)
+
+            return wechat_reply_agents.generate(current_dialogue(), session, request, current_dialogue)
         if action == "extract":
             rows = self.messages(session,enum(request.get("days",7),(1,7,30)), "", 1000)
             if rows["more"]:

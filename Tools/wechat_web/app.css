@@ -1777,12 +1777,16 @@ button.main.danger:hover {
   font-size: 12px;
   justify-self: start;
 }
-#editor #draftAgent {
+#editor #draftAgent, #editor #draftDepth {
   flex: 1;
   font-size: 13px;
   margin: 0;
   padding: 6px;
 }
+#draftLines > div + div { margin-top: 8px; }
+#draftLines b, #draftLines small { display: block; color: #61616c; }
+#draftLines .ownTurn b { color: #107052; }
+#draftLines { max-height: 22dvh; }
 #draftContext summary {
   cursor: pointer;
   color: #39577e;

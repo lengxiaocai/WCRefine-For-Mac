@@ -308,8 +308,10 @@ download a model on first use). These tools never upload audio or text.
 The console generates a local draft on request. The optional agent action
 passes only the previewed conversation excerpts and drafting instructions
 to the selected local CLI over standard input. The preview contains up to
-12 messages, including available voice transcripts and up to 800 characters
-per message. The console omits attachments, account identifiers and contact
+30 messages by default, with options for 12 or 80, within seven days of
+the selected message. It includes both speakers, message times, available
+voice transcripts, up to 800 characters per message and up to 360 characters
+of quoted text in private chats. The console omits attachments, account identifiers and contact
 labels from the prompt. Text itself can still identify people. Review the
 preview before authorizing each request.
 

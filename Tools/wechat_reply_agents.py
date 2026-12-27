@@ -194,18 +194,30 @@ def run(name, path, context):
     return proposed.strip()
 
 
-def generate(result, session, request):
+def context_id(result, session, request):
+    return hashlib.sha256(
+        json.dumps(
+            [
+                session,
+                request["replyScope"],
+                request.get("ref"),
+                request.get("depth", 30),
+                result["source"],
+                result["context"],
+            ],
+            ensure_ascii=False,
+        ).encode()
+    ).hexdigest()
+
+
+def generate(result, session, request, refresh):
     if "error" in result:
         return result
     context = result["context"]
     agents = installed() if context else {}
-    snapshot = hashlib.sha256(
-        json.dumps(
-            [session, request["replyScope"], request.get("ref"), result.pop("source"), context],
-            ensure_ascii=False,
-        ).encode()
-    ).hexdigest()
+    snapshot = context_id(result, session, request)
     if "agent" not in request:
+        result.pop("source")
         return dict(
             result, agents={name: label for name, (label, _) in agents.items()}, snapshot=snapshot
         )
@@ -218,7 +230,11 @@ def generate(result, session, request):
         return {"error": "还有一条回复正在生成，请稍后再试"}
     try:
         label, path = agents[name]
-        return dict(reply=run(name, path, context), agent=label)
+        reply = run(name, path, context)
+        latest = refresh()
+        if "error" in latest or context_id(latest, session, request) != snapshot:
+            return {"error": "生成期间聊天内容已变化，请重新读取上下文。原草稿已保留"}
+        return dict(reply=reply, agent=label)
     except subprocess.TimeoutExpired:
         return {"error": "智能体响应超时，原草稿已保留"}
     except (OSError, ValueError, RecursionError):

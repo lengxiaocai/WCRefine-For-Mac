@@ -1,5 +1,6 @@
 """Browser tests with synthetic messages and stub agents."""
 
+import threading
 from unittest import TestCase, mock, skipUnless
 
 import test_wechat_console as fixture
@@ -87,4 +88,54 @@ class ReplyWebTests(TestCase):
         p.locator("#draftStatus").filter(has_text="已变化").wait_for()
         self.assertEqual(p.input_value("#editor textarea"), before)
         self.run_agent.assert_not_called()
+        self.env.model.bridge.submit.assert_not_called()
+
+    def test_depth_controls_both_drafts_and_preserves_manual_edits(self):
+        for i in range(16):
+            self.env.insert(fixture.ROOM, 2, "第%d个历史片段" % i)
+        self.env.insert(fixture.ROOM, 2, "希望按月导出")
+        self.env.insert(fixture.ROOM, 1, "导出需要哪些字段？")
+        self.env.insert(fixture.ROOM, 2, "日期和金额")
+        p = self.page
+        p.click(".toolbar [data-do=suggest]")
+        p.locator("#draftAgents").wait_for()
+        self.assertIn("按月", p.input_value("#editor textarea"))
+        self.assertIn("日期和金额", p.input_value("#editor textarea"))
+        self.assertEqual(p.locator("#draftLines > div").count(), 22)
+        p.fill("#editor textarea", "手写回复")
+        p.select_option("#draftDepth", "12")
+        p.locator("#draftContext summary").filter(has_text="12 条").wait_for()
+        self.assertEqual(p.locator("#draftLines > div").count(), 12)
+        self.assertIn("哪些字段", p.text_content("#draftLines .ownTurn"))
+        p.select_option("#draftAgent", "gemini")
+        p.click("#draftGenerate")
+        p.locator("#draftStatus").filter(has_text="已结合 12 条").wait_for()
+        sent = self.run_agent.call_args.args[2]
+        self.assertEqual(len(sent), 12)
+        self.assertEqual((sent[-2]["speaker"], sent[-2]["text"]), ("我", "导出需要哪些字段？"))
+        self.assertEqual(sent[-1]["text"], "日期和金额")
+        self.assertEqual(p.input_value("#editor textarea"), "手写回复")
+        self.env.model.bridge.submit.assert_not_called()
+
+    def test_new_message_during_inference_keeps_existing_reply(self):
+        started, resume = threading.Event(), threading.Event()
+
+        def delayed(*args):
+            started.set()
+            resume.wait(5)
+            return "过时的建议"
+
+        self.run_agent.side_effect = delayed
+        p = self.page
+        p.click(".toolbar [data-do=suggest]")
+        p.locator("#draftAgents").wait_for()
+        before = p.input_value("#editor textarea")
+        p.select_option("#draftAgent", "claude")
+        p.click("#draftGenerate")
+        self.assertTrue(started.wait(3))
+        self.env.insert(fixture.ROOM, 2, "刚才的先不做了")
+        resume.set()
+        p.locator("#draftStatus").filter(has_text="生成期间").wait_for()
+        self.assertEqual(p.input_value("#editor textarea"), before)
+        self.run_agent.assert_called_once()
         self.env.model.bridge.submit.assert_not_called()
