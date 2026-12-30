@@ -24,6 +24,14 @@ The console checks the local deletion record before removing associated data.
 The plugin does not log message bodies or persist commands. Set the WeChat
 preference `WCRConsoleDisabled` to true and restart WeChat to disable the listener.
 
+The conversation digest processes up to 5,000 local messages in the selected
+date range without contacting a model provider. Copying places all filtered
+pages on the clipboard. Export creates a plaintext HTML download that may
+include display names, message text, quotes, links, file names and existing
+voice transcripts. Embedding cached photos is optional and never requests
+downloads from WeChat. The file works offline and remains on disk independently
+of any later changes to the conversation. Review it before sharing.
+
 Manual attachment sharing uses the macOS WeChat sharing extension. Selecting files
 keeps them in the reply dialog until the user requests sharing. The web console
 streams a batch to its authenticated loopback endpoint, stages it in a private
