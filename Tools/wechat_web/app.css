@@ -2050,13 +2050,13 @@ button.main.danger:hover {
   white-space: normal;
 }
 .digest button { margin: 0; max-width: 100%; white-space: nowrap; }
-.digest-range, .digest-filters, .digest-pages, .digest label {
+.digest-range, .digest-filters, .digest-actions, .digest-pages, .digest label {
   display: flex;
   align-items: center;
   gap: 8px;
   font-size: 13px;
 }
-.digest-range { justify-content: space-between; }
+.digest-range, .digest-actions { justify-content: space-between; }
 .digest-range .tabs { flex: 1; max-width: 330px; }
 .digest-range label { color: var(--muted); }
 .digest input[type=date], .digest select { padding: 6px 8px; color: var(--ink); font-size: 13px; }
@@ -2083,14 +2083,16 @@ button.main.danger:hover {
 .digest-list .wx-face img { display: inline-block; }
 .digest-list .local-image { white-space: normal; }
 .digest-pages { justify-content: center; padding-block: 12px; }
+.digest-note { line-height: 1.5; }
 @media (max-width: 620px) {
   #mediaView:has(.digest) { padding: 12px; }
   .digest { gap: 7px; height: calc(92dvh - 72px); }
-  .digest-range { flex-direction: column; align-items: stretch; }
+  .digest-range, .digest-actions { flex-direction: column; align-items: stretch; }
   .digest-range .tabs { max-width: none; }
-  .digest-range .row { justify-content: space-between; }
+  .digest-range .row, .digest-actions .row { justify-content: space-between; }
   .digest-range label { min-width: 0; gap: 4px; white-space: nowrap; }
   .digest input[type=date], .digest select { padding-inline: 4px; font-size: 12px; }
+  .digest-actions button { flex: 1; }
   .digest-filters { flex-wrap: wrap; }
   .digest-filters:has(.category:not([hidden])) .find { flex-basis: 100%; }
   .digest-filters:has(.category:not([hidden])) select { flex: 1; max-width: 100%; }

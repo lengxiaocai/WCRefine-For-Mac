@@ -91,6 +91,58 @@ async function digestImage(scope, ref, remaining) {
   return { url, bytes: result.blob.size, label: result.thumbnail ? "缩略图" : "本机图片" };
 }
 
+function digestText(heading, info, rows) {
+  return [heading, info, ...rows.map((e, i) =>
+    [e.batch !== rows[i - 1]?.batch ? "图文组 " + (e.batch + 1) : "",
+      e.date + " " + e.time + " · " + e.who, e.text, e.quote].filter(Boolean).join("\n")
+  )].join("\n\n");
+}
+
+async function exportDigest(scope, heading, info, rows, include, progress, active) {
+  // Standalone HTML has no scripts, external resources, active links or message-derived markup.
+  const parts = [`<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${esc(heading)}</title><style>
+body{margin:32px auto;max-width:720px;padding:0 16px;font:16px/1.6 system-ui;color:#222;overflow-wrap:anywhere}
+h1{font-size:22px}h2{font-size:17px}article{padding:14px 0;border-top:1px solid #ddd}
+p,blockquote{white-space:pre-wrap;margin:6px 0}small,blockquote{color:#555}
+blockquote{border-left:3px solid #ddd;padding-left:10px}img{display:block;max-width:100%;max-height:640px}
+</style><h1>${esc(heading)}</h1><p>${esc(info)}</p>`];
+  let section = "", count = 0, remaining = 24 * 1024 * 1024, missing = 0;
+  for (const e of rows) {
+    if (!active()) return;
+    const label = e.batch === undefined ? e.date : e.date + " · 图文组 " + (e.batch + 1);
+    if (label !== section) {
+      section = label;
+      parts.push("<h2>" + esc(section) + "</h2>");
+    }
+    parts.push("<article><b>" + esc(e.who) + "</b> <small>" + esc(e.time) + "</small><p>" + esc(e.text) + "</p>");
+    if (e.quote) parts.push("<blockquote>" + esc(e.quote) + "</blockquote>");
+    if (include && e.category === "图片") {
+      try {
+        if (++count > 50 || !remaining) throw Error("超过导出上限");
+        progress("正在读取第 " + count + " 张本机图片…");
+        const image = await digestImage(scope, e.ref, remaining);
+        remaining -= image.bytes;
+        parts.push('<img alt="' + image.label + '" src="' + image.url + '"><small>' + image.label + "</small>");
+      } catch (err) {
+        missing++;
+        parts.push("<small>未嵌入 · " + esc(err.message) + "</small>");
+      }
+    }
+    parts.push("</article>");
+  }
+  if (!active()) return;
+  parts.push("</html>");
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob(parts, { type: "text/html;charset=utf-8" }));
+  link.download = "会话整理-" + today() + ".html";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+  progress("已生成 " + rows.length + " 条记录" + (missing ? "，" + missing + " 张图片未嵌入" : ""));
+}
+
 function openDigest(session) {
   const name = title(find(session));
   const scope = { session, replyScope: data.state.replyScope };
@@ -108,17 +160,28 @@ function openDigest(session) {
     '<select class="speaker" aria-label="发言人"></select>' +
     '<select class="category" aria-label="素材类型" hidden>' + options(["全部素材","图文","图片","链接","文件","视频","语音"]) +
     '</select></div><small class="digest-info" role="status"></small>' +
-    '<div class="digest-list" tabindex="0" aria-label="整理结果"></div>';
+    '<div class="digest-list" tabindex="0" aria-label="整理结果"></div>' +
+    '<div class="digest-actions"><label><input type="checkbox"> 导出时嵌入本机图片</label>' +
+    '<div class="row"><button class="copy">' + icon("copy", 15) + '复制文本</button>' +
+    '<button class="main">导出网页</button></div></div>' +
+    '<small class="digest-note" role="status"></small>';
   const get = s => box.querySelector(s);
   const days = get(".span"), end = get("[type=date]"), search = get("[type=search]");
   const speaker = get(".speaker"), category = get(".category"), list = get(".digest-list");
-  const info = get(".digest-info");
+  const copy = get(".copy"), save = get(".main"), include = get("[type=checkbox]");
+  const info = get(".digest-info"), note = get(".digest-note");
   const modes = [...box.querySelectorAll("[data-view]")];
   const filters = [speaker, category, search, ...modes];
   const pageSize = 60;
   let view = 0, revision = 0, entries = [], rows = [], rangeLabel = "", pageIndex = 0, limited = false;
   const grouped = () => view === 1 && category.value === "图文";
   const active = () => box.isConnected && mediaView.open && data?.state.replyScope === scope.replyScope;
+  const heading = () => name + " · " + (view === 1 ? category.value : modes[view].textContent);
+  const progress = text => { note.textContent = text; };
+  function hint() {
+    progress(include.checked && !include.disabled ? "最多尝试前 50 张，合计 24 MiB。缺图会标注，导出文件为明文。" :
+      "复制和导出包含全部筛选结果。附件仅列信息，请妥善保管明文。");
+  }
   function paint(hit) {
     let last = "";
     list.innerHTML = rows.slice(pageIndex * pageSize, (pageIndex + 1) * pageSize).map(e => {
@@ -168,7 +231,10 @@ function openDigest(session) {
     info.textContent = rangeLabel + " · " + (limited ? "仅最近 " : "") + entries.length +
       " 条中选出 " + rows.length + " 条" + (view === 0 ? " · 按长文、分享和建议等排序，每人最多 3 条" :
         grouped() ? " · 同一人两分钟内连续发送的图文，搜索保留整组" : "");
+    save.disabled = copy.disabled = !rows.length;
+    include.disabled = !rows.some(e => e.category === "图片");
     pageIndex = hit === undefined ? 0 : Math.floor(hit / pageSize);
+    hint();
     paint(hit);
   }
   async function load() {
@@ -205,6 +271,7 @@ function openDigest(session) {
   days.onchange = end.onchange = load;
   modes.forEach((b, i) => b.onclick = () => { view = i; render(); });
   speaker.onchange = category.onchange = search.oninput = () => render();
+  include.onchange = hint;
   list.onclick = async event => {
     const button = event.target.closest("button");
     if (!button) return;
@@ -235,6 +302,21 @@ function openDigest(session) {
         button.disabled = false;
       }
     }
+  };
+  copy.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(digestText(heading(), info.textContent, rows));
+      progress("已复制筛选结果");
+    } catch { progress("无法复制，请检查剪贴板权限或导出网页。"); }
+  };
+  save.onclick = async () => {
+    const enabled = [...box.querySelectorAll("button:enabled,input:enabled,select:enabled")];
+    const embed = include.checked && !include.disabled;
+    enabled.forEach(b => b.disabled = true);
+    try {
+      await exportDigest(scope, heading(), info.textContent, rows, embed, progress, active);
+    } catch { progress("导出失败，请缩短日期范围后重试。"); }
+    finally { enabled.forEach(b => b.disabled = false); }
   };
   load();
 }

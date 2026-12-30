@@ -400,7 +400,7 @@ function commandList() {
     ["compose", "", "回复消息", "reply", ""],
     ["add", "", "新增事项", "add", "N"],
     ["summary", "", "生成总结", "spark", "S"],
-    ["digest", "", "聊天精华与素材", "reports", ""],
+    ["digest", "", "聊天精华与素材 · 导出对话", "reports", ""],
     ["prefs", "", "会话设置", "prefs", "R"],
   ];
   const items = actions

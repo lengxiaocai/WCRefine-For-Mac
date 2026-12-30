@@ -46,7 +46,44 @@ class DigestTests(unittest.TestCase):
         self.assertEqual([r["text"] for r in result["rows"]], [str(i) for i in range(1, 5001)])
 
     @unittest.skipUnless(sync_playwright and CHROME.is_file(), "Needs installed Chrome and Playwright")
-    def test_filters_and_context(self):
+    def test_summary_session_calendar_and_all_pages(self):
+        env = self.env
+        table = fixture.events.table_for(fixture.PEER)
+        start = int(dt.datetime(2024, 4, 3, 12).timestamp())
+        env.con.executemany("INSERT INTO %s VALUES(NULL,2,?,1,?,NULL)" % table,
+                            [(start + i, "历史消息 %d" % i) for i in range(65)])
+        with sync_playwright() as driver:
+            browser = driver.chromium.launch(executable_path=str(CHROME), headless=True)
+            page = browser.new_page()
+            page.set_default_timeout(4500)
+            # Capture only this fixture's copy operation, without touching the system clipboard.
+            page.add_init_script("navigator.clipboard && (navigator.clipboard.writeText = async s => window.copied = s)")
+            page.goto((env.root / "微信会话管理.html").as_uri())
+            page.click('#people [data-id="123@chatroom"]')
+            page.click('.toolbar [data-do=summary]')
+            page.select_option('#editor [name=session]', fixture.PEER)
+            page.click('#editor [data-do=digest]')
+            panel = page.get_by_role("dialog", name="聊天整理 · 小叶")
+            panel.locator('[data-view="2"]').click()
+            panel.locator(".span").select_option("1")
+            panel.locator("[type=date]").fill("2024-04-03")
+            panel.locator('[data-step="1"]').click()
+            self.assertEqual(panel.locator("article").count(), 5)
+            panel.locator(".copy").click()
+            page.wait_for_function("() => window.copied?.includes('历史消息 64')")
+            self.assertIn("历史消息 0", page.evaluate("window.copied"))
+            with page.expect_download() as event:
+                panel.locator("button.main").click()
+            html = event.value.path().read_text()
+            self.assertEqual(html.count("<article>"), 65)
+            self.assertNotIn("报表", html)
+            panel.locator("[type=date]").fill("2024-04-04")
+            panel.get_by_text("这段时间没有本机消息", exact=False).wait_for()
+            self.assertTrue(panel.locator("button.main").is_disabled())
+            browser.close()
+
+    @unittest.skipUnless(sync_playwright and CHROME.is_file(), "Needs installed Chrome and Playwright")
+    def test_filters_context_and_offline_export(self):
         env = self.env
         env.con.execute("INSERT INTO Name2Id VALUES('another')")
         env.model.names["another"] = "小叶"
@@ -107,6 +144,36 @@ class DigestTests(unittest.TestCase):
             search.fill("老李 保留")
             self.assertIn("引用 老李 · 请保留引用", panel.locator("blockquote").inner_text())
 
+            def export():
+                with page.expect_download() as event:
+                    panel.locator("button.main").click()
+                return event.value.path().read_text()
+
+            html = export()
+            self.assertIn("明天交付", html)
+            self.assertNotIn("附件.pdf", html)
+            self.assertNotIn("wxid_", html)
+            search.fill("没这条")
+            self.assertTrue(panel.locator("button.main").is_disabled())
+            search.fill("")
+            html = export()
+            self.assertNotIn("<img ", html)
+            self.assertIn("&lt;script&gt;", html)
+            panel.locator("input[type=checkbox]").check()
+            html = export()
+            self.assertIn("data:image/png;base64,", html)
+            self.assertIn("缩略图", html)
+            self.assertIn("未嵌入", html)
+            self.assertNotIn("<script", html)
+            self.assertNotIn("message_0.db", html)
+            # A standalone export still renders when the browser is offline.
+            export_file = env.root / "review.html"
+            export_file.write_text(html)
+            page.context.set_offline(True)
+            page.goto(export_file.as_uri())
+            self.assertEqual(page.locator("img").count(), 1)
+            self.assertTrue(page.locator("img").evaluate("img => img.naturalWidth === 1"))
+            self.assertEqual(page.locator("script,a").count(), 0)
             self.assertEqual(external, [])
             self.assertEqual(errors, [])
             browser.close()
