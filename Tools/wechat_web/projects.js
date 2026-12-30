@@ -91,8 +91,8 @@ const projectButton = (op,label,symbol="",attrs="") =>
 
 function projectWorkspace() {
   $("#work").innerHTML =
-    '<header class="between project-header"><h1>'+icon("projects")+'项目跟踪 <small id="projectCount"></small></h1><div class="actions">'+
-    btn("directory","客户档案","users")+projectButton("week","交付周历","calendar")+btn("agenda","跟进日程","list")+
+    '<header class="between project-header"><h1>项目跟踪 <small id="projectCount"></small></h1><div class="actions">'+
+    btn("directory","客户档案")+projectButton("week","交付周历")+btn("agenda","跟进日程")+
     projectButton("new","新建项目","add",'class="main"')+'</div></header>'+
     '<div class="bar"><label class="find">'+icon("search",16)+
     '<input id="projectSearch" type="search" aria-label="搜索项目" placeholder="搜索客户、项目、负责人或事项"></label>'+
@@ -166,8 +166,8 @@ function projectDetail(p) {
   const filtered=taskView.milestone!==null || taskView.status!=="全部事项";
   const milestones=projectMilestones(items);
   return '<div class="project-detail"><div class="between"><h2>'+esc(p.project || "未分配项目")+'</h2>'+
-    '<div class="actions">'+(canEdit?quickButton("projectChat","打开会话","chat"):"")+projectButton("brief","进展简报","reports")+
-    (canEdit && p.project?projectButton("edit",plan?"编辑计划":"补充计划","edit"):"")+'</div></div>'+
+    '<div class="actions">'+(canEdit?quickButton("projectChat","打开会话","chat"):"")+projectButton("brief","进展简报")+
+    (canEdit && p.project?projectButton("edit",plan?"编辑计划":"补充计划"):"")+'</div></div>'+
     '<small>'+esc(customer(p.session)+" · "+p.session)+(p.updated?" · 更新于 "+stamp(p.updated):"")+'</small>'+
     (plan?'<div class="project-plan"><b>'+esc(plan.phase)+'</b> · '+esc(plan.lead || "未指派负责人")+
       (plan.target?' · <span class="'+(p.late?"danger":"")+'">目标日期 '+esc(plan.target)+(p.late?" 已逾期":"")+'</span>':"")+
@@ -280,7 +280,7 @@ function renderProjects() {
   const content=$("#projectContent");
   if(!current) {
     const filtered=terms.length || tracking.scope!=="全部项目" || tracking.session;
-    setMarkup(content,'<div class="empty">'+icon("projects",36)+'<h3>'+
+    setMarkup(content,'<div class="empty"><h3>'+
       (filtered?"没有符合条件的项目":"从第一个客户项目开始")+'</h3><p>'+
       (filtered?"可清除筛选，或在当前会话下新建项目。":"选择关联会话，写下交付目标，再添加需求、故障和验收事项。")+
       '</p><div class="project-actions">'+(filtered?projectButton("clear","清除筛选"):

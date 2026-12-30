@@ -23,9 +23,9 @@ function taskFields(t) {
 const overdue = t => todo(t) && t.status !== "待确认" && t.due && t.due < today();
 const moment = t => new Date(t * 1000).toLocaleString("sv-SE");
 function ledgerHeader() {
-  return '<div class="actions">' + btn("directory","客户档案","users") + btn("portfolio","项目跟踪","projects") +
-    btn("agenda","跟进日程","list") + btn("daily","今日简报","reports") +
-    btn("extract","提取需求","spark") + btn("add","新增事项","add",'class="main"') + "</div>";
+  return '<div class="actions">' + btn("directory","客户档案") + btn("portfolio","项目跟踪") +
+    btn("agenda","跟进日程") + btn("daily","今日简报") +
+    btn("extract","提取需求") + btn("add","新增事项","add",'class="main"') + "</div>";
 }
 function ledgerBar() {
   const pick = (k, label, values) =>
@@ -342,7 +342,7 @@ function clientDirectory() {
 function clientForm(id) {
   if(!find(id)) return toast("请先选择有效会话");
   const c=client(id);
-  modal("客户档案",sessionSelect(id,true)+btn("portrait","根据全部聊天记录生成用户画像","spark",'data-id="'+esc(id)+'"')+
+  modal("客户档案",sessionSelect(id,true)+btn("portrait","根据全部聊天记录生成用户画像","",'data-id="'+esc(id)+'"')+
     field("默认项目","project",c.project,100)+
     field("沟通偏好","preference",c.preference,500,2)+field("客户背景","notes",c.notes,2000,3)+
     profileFields(c,id),"保存档案",v=>saveProfile(c,id,v));

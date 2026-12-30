@@ -62,8 +62,8 @@ async function deskEvidence(t) {
   }
 }
 function openDesk() {
-  $("#work").innerHTML='<header class="between"><h1>'+icon("desk")+'客服中心</h1><div class="actions">'+
-    btn("directory","客户档案","users")+deskButton("报表设置","schedule")+btn("nav","事项台账","ledger",'data-id="ledger"')+
+  $("#work").innerHTML='<header class="between"><h1>客服中心</h1><div class="actions">'+
+    btn("directory","客户档案")+deskButton("报表设置","schedule")+btn("nav","事项台账","",'data-id="ledger"')+
     '</div></header><div class="tabs desk-tabs">'+deskTabs.map(t=>deskButton(t,"tab",t)).join("")+
     '</div><div class="scroll" id="deskBody"><small>正在读取本机队列…</small></div>';
   refreshDesk();
@@ -161,7 +161,7 @@ function paintDesk() {
   const start=rows.length;
   const add=(k,h)=>rows.push([k,h]);
   if(deskTab==="工作台") {
-    if(!profiles.some(c=>c.watching)) add("start",deskCard("选择需要持续处理的客户",'<p>从客户档案选择会话，开启持续处理。默认只在本机记录，新事项等待确认。</p>',btn("directory","选择客户","users")));
+    if(!profiles.some(c=>c.watching)) add("start",deskCard("选择需要持续处理的客户",'<p>从客户档案选择会话，开启持续处理。默认只在本机记录，新事项等待确认。</p>',btn("directory","选择客户")));
     for(const c of profiles) if(c.maintenance && c.maintenance<=stamp(s.now+30*86400).slice(0,10))
       add("m"+c.session,deskCard(customer(c.session)+" · 维护到期 "+c.maintenance,"",deskButton("查看档案","profile","",c.session)));
     if(stale.size)add("stale",deskNote("近 30 天内超过 24 小时未观察到后续发言的未完成工单 "+stale.size+" 项，请核对是否需要回复。"));
