@@ -48,7 +48,7 @@ function drawNav() {
             : "";
       return btn(
         "nav",
-        "<span>" + label + "</span>" + indicator,
+        "<span>" + shortPages[id] + "</span>" + indicator,
         id,
         'aria-label="' +
           label +
@@ -100,7 +100,7 @@ function pinMark(s) {
 }
 function threadRow(s, pending) {
   const marks = (pending ? mark(pending + " 项待办", "task", "todo", pending) : "") +
-    (s.prefs.enabled ? mark("自动拟稿已开启", "spark", "auto") : "") +
+    (s.prefs.enabled ? mark("自动拟稿已开启", "draft", "auto") : "") +
     unreadBadge(s.unread);
   const current = s.id === sid;
   return '<div class="threadRow">' +
@@ -145,7 +145,7 @@ function people() {
       [s.name, s.id, s.prefs.label, s.prefs.note].join(" ").toLowerCase().includes(word),
   );
   $("#list").classList.toggle("compact", compact);
-  setMarkup($("#display"), icon(compact ? "roomy" : "dense", 15) + (compact ? "展开" : "紧凑"));
+  setMarkup($("#display"), (compact ? "展开" : "紧凑"));
   $("#display").title = compact ? "显示最近消息预览" : "隐藏最近消息预览";
   $("#display").setAttribute("aria-pressed", String(compact));
   $("#count").textContent = list.length;
@@ -179,7 +179,7 @@ function chatToolbar() {
   return '<div class="bottom"><div class="toolbar" role="group" aria-label="会话操作">' +
     '<div class="toolGroup">' +
     action("compose", "reply", "回复", { hint: "撰写回复" }) +
-    action("suggest", "spark", "生成回复", { hint: "根据聊天记录生成草稿" }) +
+    action("suggest", "draft", "生成回复", { hint: "根据聊天记录生成草稿" }) +
     '</div><div class="toolGroup">' +
     action("add", "task", "新增事项", { short: "事项", key: "N" }) +
     action("summary", "reports", "生成总结", { short: "总结", hint: "生成会话总结", key: "S" }) +
@@ -296,8 +296,8 @@ function renderInspector() {
     "</small></div>" +
     quickButton("copyID", "复制会话 ID", "copy") +
     "</div>" +
-    '<div class="shortcuts">' + btn("client","客户档案","user") + btn("portrait","用户画像","spark") +
-    btn("digest", "精华素材", "reports", 'title="聊天精华与素材" aria-label="聊天精华与素材"') + "</div>" +
+    '<div class="shortcuts">' + btn("client","客户档案") + btn("portrait","用户画像") +
+    btn("digest", "精华素材", "", 'title="聊天精华与素材" aria-label="聊天精华与素材"') + "</div>" +
     "<dl><dt>会话类型</dt><dd>" +
     (group(s) ? "群聊" : "私聊") +
     '</dd><dt>最近消息</dt><dd data-latest></dd><dt>自动拟稿</dt><dd>' +
@@ -394,7 +394,7 @@ function commandList() {
     ["newPlan", "", "新建项目", "projects", ""],
     ["compose", "", "回复消息", "reply", ""],
     ["add", "", "新增事项", "add", "N"],
-    ["summary", "", "生成总结", "spark", "S"],
+    ["summary", "", "生成总结", "draft", "S"],
     ["digest", "", "聊天精华与素材 · 导出对话", "reports", ""],
     ["prefs", "", "会话设置", "prefs", "R"],
   ];

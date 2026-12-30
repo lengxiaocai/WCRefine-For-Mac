@@ -59,7 +59,6 @@ const esc = (v) =>
   );
 const paths = {
   clip: "M21 11 12 20a6 6 0 0 1-8.5-8.5L13 2a4 4 0 0 1 5.7 5.7l-9 9a2 2 0 0 1-2.8-2.8l8-8",
-  calendar: "M5 5h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V7q0-2 2-2ZM8 3v4m8-4v4M3 10h18M8 14h3m2 0h3",
   projects: "M3 6q0-2 2-2h5l2 3h7q2 0 2 2v9q0 2-2 2H5q-2 0-2-2ZM7 13h10m-10 3h6",
   desk: "M4 14v-3a8 8 0 0 1 16 0v5a4 4 0 0 1-4 4h-3M4 11h4v6H5a1 1 0 0 1-1-1zm16 0h-4v6h3",
   trash: "M3 6h18M9 6V3h6v3M5 6l1 13a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2l1-13M10 10v7m4-7v7",
@@ -68,11 +67,9 @@ const paths = {
   user: "M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1",
   command: "M9 9V6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3z",
   list: "M4 5h16M4 12h16M4 19h16",
-  dense: "M4 5h16M4 9.7h16M4 14.3h16M4 19h16",
-  roomy: "M4 4h16v6H4zM4 14h16v6H4z",
   search: "M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0M16 16l5 5",
   panel: "M6 3h12q3 0 3 3v12q0 3-3 3H6q-3 0-3-3V6q0-3 3-3M14 3v18M17.5 8v.2",
-  spark: "M10 3Q9 12 2 13q7 1 8 9 1-8 8-9-7-1-8-10M18 2v6M15 5h6",
+  draft: "M13 4H4v16h16v-9M9 15l1-4 9-9 3 3-9 9z",
   pin: "M14 3l7 7-2 1-2-1-4 5v4l-8-8h4l5-4-1-2zM9 15l-6 6",
   edit: "M4 16L16 4q2-2 4 0t0 4L8 20l-5 1zM14 6l4 4",
   chat: "M20 14a4 4 0 0 1-4 4H9l-6 4V7a4 4 0 0 1 4-4h9a4 4 0 0 1 4 4z M8 9h7M8 13h4",
@@ -92,10 +89,12 @@ const icon = (name, size = 18) =>
   size +
   '" height="' +
   size +
-  '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.7"><path d="' +
+  '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-width="1.5"><path d="' +
   paths[name] +
   '"/></svg>';
 const pages = { chat: "会话管理", ledger: "事项台账", projects: "项目跟踪", reply: "回复审核", reports: "会话总结",desk:"客服中心" };
+// The rail and the phone tab bar show these under each icon.
+const shortPages = { chat: "会话", ledger: "事项", projects: "项目", reply: "审核", reports: "总结", desk: "客服" };
 let data,
   sid = "",
   page = "chat",
@@ -121,9 +120,7 @@ const group = (s) => s.id.endsWith("@chatroom");
 const todo = (t) => ["待确认", "待处理", "进行中", "待验收"].includes(t.status);
 const selected = (x, y) => (x === y ? " selected" : "");
 const avatar = (name, id) =>
-  '<span class="avatar a' +
-  ([...id].reduce((a, c) => a + c.codePointAt(0), 0) % 6) +
-  '" data-avatar="' +
+  '<span class="avatar" data-avatar="' +
   esc(id) +
   '">' +
   esc([...name.trim()][0] || "微") +
@@ -598,7 +595,6 @@ function workspace() {
   if (!stage) stage = page === "reply" ? "待审核" : "全部";
   $("#work").innerHTML =
     '<header class="between"><h1>' +
-    icon(page) +
     pages[page] +
     ' <small id="recordCount"></small>' +
     "</h1>" +
@@ -673,7 +669,6 @@ function records() {
     ];
   });
   if (!rows.length) rows.push(["empty", '<div class="empty">' +
-      icon(page, 36) +
       "<h3>暂无" +
       (stage === "全部" || page === "reports" ? "" : stage) +
       "记录</h3>" +
@@ -1289,7 +1284,7 @@ function composeReply(message, saved = null, start = false) {
       (pending ? "" :
         '<section id="replyAssist" aria-label="回复建议">' +
         '<div class="draftRow"><button type="button" id="draftLocal">' +
-        icon("spark", 16) + '本机生成回复</button><span>全部聊天记录</span></div>' +
+        '本机生成回复</button><span>全部聊天记录</span></div>' +
         '<span id="draftStatus" role="status">将读取当前会话全部可用记录</span>' +
         '<details id="draftContext" hidden><summary></summary><div id="draftLines"></div></details>' +
         '<div id="draftAgents" hidden><div class="draftRow">' +
