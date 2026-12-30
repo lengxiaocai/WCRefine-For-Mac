@@ -6,6 +6,7 @@ import re
 import time
 
 STATES = ("待确认", "待处理", "进行中", "待验收", "已完成", "已归档")
+PROJECT_PHASES = ("筹备中", "进行中", "待验收", "已交付", "已暂停", "已归档")
 TYPES = ("跟进", "需求", "需求变更", "故障", "交付", "回访", "其他")
 PRIORITIES = ("紧急", "高", "普通", "低")
 LIMITS = dict(
@@ -85,6 +86,9 @@ def migrate(db):
                   BEGIN DELETE FROM changes WHERE task=old.id; END""")
     db.execute("""CREATE TABLE IF NOT EXISTS clients(session TEXT PRIMARY KEY, project TEXT,
                   preference TEXT, notes TEXT, watching INTEGER, cursor INTEGER)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS project_plans(
+        session TEXT, project TEXT, version INTEGER, updated INTEGER, lead TEXT,
+        goal TEXT, target TEXT, phase TEXT, reason TEXT, PRIMARY KEY(session,project,version))""")
     db.execute("CREATE INDEX IF NOT EXISTS task_source ON tasks(session,source)")
     db.execute("CREATE INDEX IF NOT EXISTS change_date ON changes(at)")
     db.execute("CREATE INDEX IF NOT EXISTS client_changes ON changes(session,task,version)")
@@ -173,7 +177,51 @@ def journal(db, session, project):
         revisions(rows, project),
         key=lambda e: (e["occurred"] or e["at"], e["at"], e["task"], e["version"]),
     )
-    return dict(session=session, project=project, events=entries)
+    plans = [dict(r) for r in db.execute(
+        "SELECT * FROM project_plans WHERE session=? AND project=? ORDER BY version",
+        (session, project),
+    )]
+    return dict(session=session, project=project, events=entries, plans=plans)
+
+
+def current_plans(db):
+    return [dict(r) for r in db.execute("""
+        SELECT p.* FROM project_plans p JOIN (
+            SELECT session, project, max(version) AS version
+            FROM project_plans GROUP BY session, project
+        ) USING(session,project,version) ORDER BY updated DESC
+    """)]
+
+
+def save_plan(db, session, req, now):
+    project = text(req.get("project"), 100)
+    version = req.get("version")
+    if not project or type(version) is not int or version < 0:
+        raise ValueError("请核对项目名称和版本")
+    phase = req.get("phase")
+    if phase not in PROJECT_PHASES:
+        raise ValueError("请选择项目阶段")
+    target = text(req.get("target", ""), 10)
+    if target and dt.date.fromisoformat(target).isoformat() != target:
+        raise ValueError("请核对项目目标日期")
+    lead, goal = text(req.get("lead", ""), 80), text(req.get("goal", ""), 1000)
+    reason = text(req.get("reason", ""), 500)
+    db.execute("BEGIN IMMEDIATE")
+    old = db.execute(
+        "SELECT * FROM project_plans WHERE session=? AND project=? ORDER BY version DESC LIMIT 1",
+        (session, project),
+    ).fetchone()
+    if (old["version"] if old else 0) != version:
+        raise ValueError("已有同名项目或计划已更新，请刷新后编辑现有计划")
+    if old and not reason and (lead, goal, target, phase) == (
+        old["lead"], old["goal"], old["target"], old["phase"]
+    ):
+        return dict(old)
+    plan = dict(session=session, project=project, version=version+1, updated=now,
+                lead=lead, goal=goal, target=target, phase=phase, reason=reason)
+    db.execute("""INSERT INTO project_plans(session,project,version,updated,lead,goal,target,phase,reason)
+                  VALUES(:session,:project,:version,:updated,:lead,:goal,:target,:phase,:reason)""", plan)
+    return plan
 
 
 def save(db, session, req, now=None):
@@ -590,28 +638,26 @@ def project_view(db, project=None, session=None):
     """Build project and milestone progress from the same task versions as the UI."""
     day = dt.date.today().isoformat()
     groups = {}
-    for row in db.execute("SELECT * FROM tasks ORDER BY updated DESC"):
-        if (project is not None and project != row["project"]) or (
-            session and session != row["session"]
-        ):
-            continue
-        key = row["project"] or ""
-        group = groups.setdefault(
-            (row["session"], key),
-            dict(
-                project=key,
-                session=row["session"],
-                milestones={},
-                total=0,
-                done=0,
-                review=0,
-                archived=0,
-                blocked=0,
-                late=0,
-                nextDue="",
-                lastActivity=row["updated"],
-            ),
+
+    def in_scope(row):
+        return (project is None or project == row["project"]) and (
+            not session or session == row["session"]
         )
+
+    def group_for(row):
+        key = (row["session"], row["project"] or "")
+        if key not in groups:
+            groups[key] = dict(
+                session=key[0], project=key[1], milestones={}, total=0, done=0,
+                review=0, archived=0, blocked=0, late=0, nextDue="", lastActivity=0,
+            )
+        return groups[key]
+
+    for row in db.execute("SELECT * FROM tasks ORDER BY updated DESC"):
+        if not in_scope(row):
+            continue
+        group = group_for(row)
+        group["lastActivity"] = max(row["updated"] or 0, group["lastActivity"])
         if row["status"] == "已归档":
             group["archived"] += 1
             continue
@@ -632,6 +678,13 @@ def project_view(db, project=None, session=None):
             if row["due"] < day:
                 group["late"] += 1
                 bucket["late"] += 1
-            group["nextDue"] = min(group["nextDue"] or row["due"], row["due"])
+            else:
+                group["nextDue"] = min(group["nextDue"] or row["due"], row["due"])
             bucket["due"] = max(bucket["due"], row["due"])
-    return list(groups.values())
+    for plan in current_plans(db):
+        if not in_scope(plan):
+            continue
+        group = group_for(plan)
+        group["plan"] = plan
+        group["lastActivity"] = max(plan["updated"], group["lastActivity"])
+    return sorted(groups.values(), key=lambda g: g["lastActivity"], reverse=True)

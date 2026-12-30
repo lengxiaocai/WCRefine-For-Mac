@@ -279,7 +279,7 @@ class Console:
                     for table in ("prefs", "read_marks", "drafts", "voice_notes"):
                         db.execute("DELETE FROM " + table + " WHERE session=?", (uid,))
                     if row["include_records"]:
-                        for table in ("tasks", "reports", "clients","desk_policy","desk_inbox","desk_jobs","desk_outbox"):
+                        for table in ("tasks", "reports", "clients", "project_plans","desk_policy","desk_inbox","desk_jobs","desk_outbox"):
                             db.execute("DELETE FROM " + table + " WHERE session=?", (uid,))
                     elif db.execute("SELECT 1 FROM clients WHERE session=?", (uid,)).fetchone():
                         # Revoke automation without discarding retained project and contract notes.
@@ -337,6 +337,7 @@ class Console:
             tasks = [dict(r) for r in db.execute("SELECT * FROM tasks ORDER BY updated DESC,id DESC")]
             drafts = [dict(r) for r in db.execute("SELECT * FROM drafts ORDER BY id DESC")]
             reports = [dict(r) for r in db.execute("SELECT * FROM reports ORDER BY id DESC")]
+            plans = ledger.current_plans(db)
         self.visible.difference_update(deleted)
         self.visible.update(sessions)
         self.deleted = set(deleted)
@@ -357,7 +358,7 @@ class Console:
                                native=wechat_native.supported(session, self.account),
                                nativeUnread=count, cleared=cleared, seq=seq, time=max(stamp,self.recent.get(session,0))))
         result.sort(key=lambda r: (r["prefs"].get("pinned",0), r["time"], r["seq"]), reverse=True)
-        return dict(cursor=cursor,state=state, sessions=result, tasks=tasks, clients=clients, drafts=drafts, reports=reports)
+        return dict(cursor=cursor,state=state, sessions=result, plans=plans, tasks=tasks, clients=clients, drafts=drafts, reports=reports)
 
     def register_image(self,session,ref,attachment,content,compression,server_id):
         # The packed attachment may only identify a thumbnail. Keep the
@@ -726,7 +727,8 @@ class Console:
         if action == "agenda":
             with connect(self.data) as db:
                 return ledger.agenda(db.execute("SELECT * FROM tasks"), dt.date.today(),
-                                     clean(request,"session",256) or None, clean(request,"project",100) or None)
+                                     clean(request,"session",256) or None,
+                                     "" if request.get("unassigned") is True else clean(request,"project",100) or None)
         if action == "portfolio":
             with connect(self.data) as db:
                 return {"projects":ledger.project_view(db)}
@@ -872,6 +874,8 @@ class Console:
                     wechat_audit.start(db, session, marks)
             elif action == "draft":
                 if not db.execute("UPDATE drafts SET answer=?,status=? WHERE id=? AND session=?",
+            elif action == "plan":
+                return {"plan": ledger.save_plan(db, session, request, now)}
                                   (clean(request,"answer",1000,True),enum(request.get("status"),DRAFT_STATES),
                                    request.get("id"),session)).rowcount:
                     raise ValueError("草稿不存在")

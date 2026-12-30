@@ -350,16 +350,43 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(len(self.command("scan", "--session", A, "--commit")["items"]), 1)
         self.assertEqual(len(self.command("scan", "--session", A, "--commit")["items"]), 0)
 
+    def test_project_plan_history_is_scoped_and_versioned(self):
+        day = dt.date.today()
+        target = str(day + dt.timedelta(days=5))
+        req = dict(project="云盘", version=0, lead="甲", target=target, phase="筹备中")
+        for peer in (A, B):
+            self.model.handle("plan", dict(req, session=peer))
+        self.assertEqual(len(self.model.overview()["plans"]), 2)
+        self.assertEqual(self.model.overview()["clients"], {})
+        self.assertEqual(self.command("ledger","progress","--session",A)[0]["total"], 0)
+        for invalid in [dict(version=0), dict(version=1, phase="无效"),
+                        dict(version=1, target="2026-02-29"), dict(version=True)]:
+            with self.assertRaises(ValueError):
+                self.model.handle("plan", dict(req, session=A, **invalid))
+        self.model.handle("plan", dict(req, session=A, version=1, lead="乙", phase="进行中"))
+        self.add(due=str(day - dt.timedelta(days=1)))
+        self.add(due=target)
+        self.add(project="", due=target)
+        self.add(status="待确认", due=str(day))
+        rows = self.model.handle("portfolio", {})["projects"]
+        group = next(r for r in rows if r["session"] == A and r["project"] == "云盘")
+        self.assertEqual((group["plan"]["version"],group["late"],group["nextDue"]), (2,1,target))
+        self.assertEqual(len(self.model.handle("agenda",dict(session=A,unassigned=True))["schedule"]),1)
+        for peer,leads in [(A,["甲","乙"]),(B,["甲"])]:
+            journal = self.model.handle("journal",dict(session=peer,project="云盘"))
+            self.assertEqual([v["lead"] for v in journal["plans"]], leads)
+
     def test_deletion_retains_records_unless_selected(self):
         now = int(time.time())
         for peer in (A, B):
             self.add(session=peer)
+            self.model.handle("plan",dict(session=peer,project="云盘",version=0,phase="筹备中"))
             self.command("client", "--session", peer, "--project", "云盘", "--watch", "on")
             with console.connect(self.model.data, True) as db:
                 db.execute("INSERT INTO deletion_requests VALUES(?,?,?)", (peer, now, peer == B))
         self.model.sync_deletions({A: now, B: now})
         with console.connect(self.model.data) as db:
-            for table in ("clients", "tasks", "changes"):
+            for table in ("clients", "tasks", "changes", "project_plans"):
                 self.assertEqual([r[0] for r in db.execute("SELECT session FROM " + table)], [A])
             self.assertFalse(db.execute("SELECT watching FROM clients").fetchone()[0])
         for peer in (A, B):
