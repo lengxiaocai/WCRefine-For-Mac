@@ -927,7 +927,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
-        files = {"/":("index.html","text/html"),"/desk.js":("desk.js","text/javascript"),"/cards.js":("cards.js","text/javascript"),"/app.js":("app.js","text/javascript"),
+        files = {"/":("index.html","text/html"),"/share.js":("share.js","text/javascript"),"/desk.js":("desk.js","text/javascript"),"/cards.js":("cards.js","text/javascript"),"/app.js":("app.js","text/javascript"),
                  "/projects.js":("projects.js","text/javascript"),"/ledger.js":("ledger.js","text/javascript"),"/workspace.js":("workspace.js","text/javascript"),"/app.css":("app.css","text/css"),"/logo.svg":("logo.svg","image/svg+xml")}
         if self.headers.get("Host") != self.server.host:
             return self.reply(404,{})
@@ -959,6 +959,24 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(403,{"error":"请使用本机的管理台入口重新打开"})
         try:
             length = int(self.headers.get("Content-Length","0"))
+            if self.path in ("/api/sharefiles", "/api/sendfiles"):
+                if (self.headers.get_content_type() != "application/octet-stream" or
+                        self.headers.get("Transfer-Encoding") or len(self.headers.get_all("Content-Length", [])) != 1):
+                    raise ValueError()
+                console = self.server.console
+                if not console.share_lock.acquire(blocking=False):
+                    return self.reply(409, {"error":"已有附件正在分享，请先完成或取消微信分享"})
+                try:
+                    self.connection.settimeout(30)
+                    direct = None
+                    if self.path == "/api/sendfiles":
+                        def direct(request, paths):
+                            return wechat_direct.direct(console, request, paths, execute=True)
+                    result = wechat_share.receive(self.rfile, length, int(self.headers.get("X-Manifest-Length","0")),
+                                                  console.share_target, direct=direct)
+                    return self.reply(200, result)
+                finally:
+                    console.share_lock.release()
             if not 0 < length <= (8500000 if self.path=="/api/importvoice" else 100000):
                 raise ValueError()
             data = json.loads(self.rfile.read(length))
@@ -970,7 +988,8 @@ class Handler(BaseHTTPRequestHandler):
         except (sqlite3.Error, OSError):
             return self.reply(400,{"error":"暂时无法读取本机数据，请稍后刷新重试"})
         except (ValueError,TypeError,KeyError):
-            reason = {"plan":"请核对项目名称和日期。如已有同名计划，请刷新后编辑现有计划",
+            reason = {"sharefiles":"请核对账号、会话及附件。一次最多 9 个，合计不超过 512 MiB",
+                      "plan":"请核对项目名称和日期。如已有同名计划，请刷新后编辑现有计划",
                       "task":"事项可能已更新，请核对字段并刷新重试",
                       "applychange":"请刷新并核对原需求、客户和项目",
                       "openchat":"找不到对应会话，请刷新后重新打开",
@@ -1015,7 +1034,7 @@ def serve(args, port=18768):
     console = Console(args)
     # Keep the web UI and API on the same revision until the next worker restart.
     assets = {name: (WEB/name).read_bytes() for name in
-              ("index.html", "projects.js", "ledger.js", "desk.js", "cards.js", "workspace.js", "app.js", "app.css", "logo.svg")}
+              ("index.html", "share.js", "projects.js", "ledger.js", "desk.js", "cards.js", "workspace.js", "app.js", "app.css", "logo.svg")}
     server = ThreadingHTTPServer(("127.0.0.1",port),Handler)
     server.assets = assets
     server.host = "127.0.0.1:%d" % server.server_port

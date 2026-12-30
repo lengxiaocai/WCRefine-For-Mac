@@ -2013,3 +2013,26 @@ button.main.danger:hover {
   .project-detail h3 small { display: block; width: fit-content; margin-top: 4px; }
   #work #projectStats button { padding-inline: 1px; }
 }
+
+/* Attachment previews are local to the reply dialog. */
+.reply-files { display: grid; gap: 10px; grid-template-columns: minmax(0,1fr); }
+.reply-files.has-files + .note { display: none; }
+.reply-files.dragging { outline: 2px dashed var(--progress); outline-offset: 4px; border-radius: 9px; }
+.reply-files .pick-files { flex: none; padding: 6px 9px; font-size: 12px; }
+.reply-files .file-queue:empty { display: none; }
+.file-queue {
+  max-height: min(30dvh, 240px);
+  padding: var(--focus-space);
+  scroll-padding: var(--focus-space);
+  background: var(--paper);
+  border-radius: 10px;
+}
+.file-queue .row { padding: 6px; }
+.file-queue .row + .row { border-top: var(--border); }
+.file-queue img, .file-queue video { width: 54px; height: 48px; object-fit: contain; border-radius: 6px; flex: none; }
+.file-queue video { width: min(30%,108px); height: 68px; background: var(--ink); }
+.file-queue .row:has(img,video) > svg { display: none; }
+.file-queue b { font-size: 13px; }
+.file-review .between { margin-top: 8px; flex-wrap: wrap; }
+.file-review .between small { margin-right: auto; }
+.file-review > small, .reply-files [role=status] { line-height: 1.6; overflow-wrap: anywhere; }

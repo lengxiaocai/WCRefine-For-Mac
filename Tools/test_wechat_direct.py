@@ -6,6 +6,7 @@ from unittest import mock
 import unittest
 
 import test_wechat_console as fixture
+import test_wechat_web as web
 import wechat_direct as direct
 import wechat_assistant
 import wechat_skill
@@ -140,6 +141,28 @@ class DirectTests(unittest.TestCase):
         self.assertTrue(result["partial"])
         self.assertEqual([i["status"] for i in result["items"]], ["recorded","pending","pending"])
         self.assertEqual(self.bridge.submit.call_count,1)
+
+    @unittest.skipUnless(web.sync_playwright and web.CHROME.exists(), "requires installed browser")
+    def test_direct_web_no_sheet(self):
+        with web.sync_playwright() as driver:
+            browser = driver.chromium.launch(executable_path=str(web.CHROME), headless=True)
+            page = browser.new_page()
+            page.set_default_timeout(5000)
+            page.goto((self.env.root/"微信会话管理.html").as_uri())
+            page.click(f'#people [data-id="{fixture.ROOM}"]')
+            page.locator(".line [data-do=compose]").first.click()
+            page.fill("#editor textarea","保留正文")
+            page.set_input_files(".reply-files input", [str(p) for p in self.paths])
+            for width in (1280,375,320):
+                page.set_viewport_size({"width":width,"height":740})
+                self.assertFalse(page.locator("#modal,#editor,.reply-files,.file-review").evaluate_all(
+                    "es=>es.some(e=>e.scrollWidth>e.clientWidth+1)"))
+            page.get_by_role("button", name="直发附件").click()
+            page.locator(".reply-files [role=status]").filter(has_text="核对 3 条").wait_for()
+            self.assertEqual(page.input_value("#editor textarea"),"保留正文")
+            self.assertEqual(self.bridge.submit.call_count,3)
+            self.share.assert_not_called()
+            browser.close()
 
     def test_media_proof(self):
         self.assertFalse(direct.matches('<msg><img md5="a"/></msg>',"image","b","",1))

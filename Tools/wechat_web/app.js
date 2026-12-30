@@ -58,6 +58,7 @@ const esc = (v) =>
     (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c],
   );
 const paths = {
+  clip: "M21 11 12 20a6 6 0 0 1-8.5-8.5L13 2a4 4 0 0 1 5.7 5.7l-9 9a2 2 0 0 1-2.8-2.8l8-8",
   calendar: "M5 5h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V7q0-2 2-2ZM8 3v4m8-4v4M3 10h18M8 14h3m2 0h3",
   projects: "M3 6q0-2 2-2h5l2 3h7q2 0 2 2v9q0 2-2 2H5q-2 0-2-2ZM7 13h10m-10 3h6",
   desk: "M4 14v-3a8 8 0 0 1 16 0v5a4 4 0 0 1-4 4h-3M4 11h4v6H5a1 1 0 0 1-1-1zm16 0h-4v6h3",
@@ -239,14 +240,17 @@ function toast(text) {
   $("#toast").hidden = false;
   notice = setTimeout(() => ($("#toast").hidden = true), 3500);
 }
-async function api(action, params = {}) {
+async function api(action, params = {}, files = null) {
+  const json=JSON.stringify(params);
+  const header=files ? new TextEncoder().encode(json) : null;
   const r = await fetch("/api/" + action, {
     method: "POST",
     headers: {
-      "Content-Type": "application/json",
+      "Content-Type": files ? "application/octet-stream" : "application/json",
+      ...(files ? {"X-Manifest-Length":String(header.length)} : {}),
       Authorization: "Bearer " + (launchKey || localStorage.getItem("consoleKey")),
     },
-    body: JSON.stringify(params),
+    body: files ? new Blob([header,...files]) : json,
   });
   if (action === "avatar" && r.ok && r.headers.get("Content-Type")?.startsWith("image/"))
     return { blob: await r.blob() };
@@ -273,7 +277,7 @@ async function api(action, params = {}) {
     data = null;
     throw Error("请按 ⌘ + 空格，搜索「会话簿」并回车，打开已授权的管理台。");
   }
-  if (!r.ok || result.error) throw Object.assign(Error(result.error), { unknown: !!result.unknown });
+  if (!r.ok || result.error) throw Object.assign(Error(result.error), { unknown: !!result.unknown, partial: !!result.partial });
   if (launchKey) {
     localStorage.setItem("consoleKey", launchKey);
     sessionStorage.removeItem("key");
@@ -912,6 +916,7 @@ function review(t) {
     btn("copyField", "复制回复", "copy") +
       (direct ? btn("sendDraft", "发送", "reply", 'data-id="' + t.id + '"') : ""),
   );
+  replyAttachments(s);
 }
 function summary() {
   modal(
@@ -1327,6 +1332,7 @@ function composeReply(message, saved = null, start = false) {
     }
   }
   $("#editor").dataset.quote = quote;
+  if (!pending) replyAttachments(s);
   replySuggestions(input, { session, ref, replyScope: scope }, start, () => pending);
   input.focus();
   watchAvatars($("#editor"));
