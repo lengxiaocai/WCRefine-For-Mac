@@ -89,7 +89,7 @@ const icon = (name, size = 18) =>
   size +
   '" height="' +
   size +
-  '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-width="1.5"><path d="' +
+  '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"><path d="' +
   paths[name] +
   '"/></svg>';
 const pages = { chat: "会话管理", ledger: "事项台账", projects: "项目跟踪", reply: "回复审核", reports: "会话总结",desk:"客服中心" };

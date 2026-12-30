@@ -181,8 +181,8 @@ function chatToolbar() {
     action("compose", "reply", "回复", { hint: "撰写回复" }) +
     action("suggest", "draft", "生成回复", { hint: "根据聊天记录生成草稿" }) +
     '</div><div class="toolGroup">' +
-    action("add", "task", "新增事项", { short: "事项", key: "N" }) +
-    action("summary", "reports", "生成总结", { short: "总结", hint: "生成会话总结", key: "S" }) +
+    action("add", "task", "新增事项", { short: "事项", key: "N", extra: "<kbd>N</kbd>" }) +
+    action("summary", "reports", "生成总结", { short: "总结", hint: "生成会话总结", key: "S", extra: "<kbd>S</kbd>" }) +
     action("prefs", "prefs", "回复设置", { short: "设置", key: "R", extra: '<i class="dot" hidden></i>' }) +
     action("details", "panel", "详情", { extra: '<b class="toolCount" hidden></b>' }) +
     "</div></div></div>";
