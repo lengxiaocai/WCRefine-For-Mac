@@ -296,8 +296,8 @@ function renderInspector() {
     "</small></div>" +
     quickButton("copyID", "复制会话 ID", "copy") +
     "</div>" +
-    '<div class="row">' + btn("client","客户档案","user") + btn("portrait","用户画像","spark") + '</div>' +
-    btn("digest", "聊天精华与素材", "reports", 'class="digest-entry"') +
+    '<div class="shortcuts">' + btn("client","客户档案","user") + btn("portrait","用户画像","spark") +
+    btn("digest", "精华素材", "reports", 'title="聊天精华与素材" aria-label="聊天精华与素材"') + "</div>" +
     "<dl><dt>会话类型</dt><dd>" +
     (group(s) ? "群聊" : "私聊") +
     '</dd><dt>最近消息</dt><dd data-latest></dd><dt>自动拟稿</dt><dd>' +

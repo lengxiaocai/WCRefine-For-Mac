@@ -615,7 +615,7 @@ function workspace() {
     (isReport
       ? ""
       : '<div class="tabs">' +
-        stages.map((s) => btn("stage", s, "", 'class="' + (stage === s ? "active" : "") + '"')).join("") +
+        stages.map((s) => btn("stage", s, "", 'aria-pressed="' + (stage === s) + '" class="' + (stage === s ? "active" : "") + '"')).join("") +
         "</div>") +
     '</div>' + (isLedger ? '<div class="ledger-tools"></div>' : '') + '<div class="scroll" id="records"></div>';
   records();

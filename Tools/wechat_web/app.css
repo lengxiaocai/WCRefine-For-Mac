@@ -291,15 +291,16 @@ aside button.active {
 }
 aside button b {
   position: absolute;
-  right: -5px;
-  top: -4px;
-  background: #e45043;
+  right: -8px;
+  top: -6px;
+  background: var(--unread);
   border: 2px solid white;
   color: white;
   min-width: 18px;
   border-radius: 12px;
   font-size: 10px;
-  padding: 0 4px;
+  line-height: 14px;
+  padding: 0 3px;
 }
 nav button span {
   display: none;
@@ -307,7 +308,7 @@ nav button span {
 @media (min-width: 781px) {
   /* Keep the corner badges inside the rail even with the compact icon buttons. */
   nav { width: 100%; }
-  nav button:is(:hover, :focus-visible)::after {
+  nav button:not(.active):is(:hover, :focus-visible)::after {
     content: attr(data-tip);
     position: absolute;
     left: calc(100% + 12px);
@@ -914,12 +915,33 @@ header em {
   width: 27px;
   height: 27px;
 }
+.shortcuts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 14px;
+}
+.shortcuts button {
+  flex-direction: column;
+  gap: 4px;
+  padding: 9px 2px;
+  border: 0;
+  box-shadow: none;
+  background: var(--paper);
+  font-size: 12px;
+}
+.shortcuts button:hover {
+  background: #ececf0;
+}
+.shortcuts svg {
+  color: var(--progress);
+}
 dl {
   display: grid;
   grid-template-columns: 38% 1fr;
   align-items: center;
-  margin: 18px 0;
-  gap: 13px 0;
+  margin: 16px 0;
+  gap: 9px 0;
   font-size: 12px;
 }
 dt,
@@ -970,21 +992,19 @@ dd {
 #work .tabs button {
   padding-inline: 14px;
 }
-#records, #projectScroll {
+#projectScroll {
   padding: 16px 24px;
 }
 .record {
   display: flex;
-  padding: 17px;
+  padding: 16px 24px;
   gap: 14px;
-  border: var(--border);
-  border-radius: 14px;
+  border-bottom: 1px solid var(--rule);
   align-items: flex-start;
-  margin-bottom: 9px;
   overflow-wrap: anywhere;
 }
 .record:hover {
-  border-color: #dadade;
+  background: var(--hover);
 }
 .record .row {
   flex-wrap: wrap;
@@ -1285,7 +1305,16 @@ dialog::backdrop {
     font-size: 10px;
   }
   nav button b {
-    right: 1px;
+    right: 50%;
+    top: 0;
+    z-index: 1;
+    transform: translateX(calc(100% + 5px));
+  }
+  aside nav button.active {
+    background: var(--selected);
+    border-color: transparent;
+    color: var(--progress);
+    box-shadow: none;
   }
   #list {
     width: 100%;
@@ -1345,7 +1374,7 @@ dialog::backdrop {
   }
   #work header,
   #work .bar,
-  #records, #projectScroll {
+  #projectScroll {
     padding: 10px 13px;
   }
   #work .bar {
@@ -1362,7 +1391,7 @@ dialog::backdrop {
   .record {
     flex-wrap: wrap;
     gap: 10px;
-    padding: 13px;
+    padding: 14px 13px;
   }
   .record .actions {
     width: 100%;
@@ -1412,6 +1441,9 @@ dialog::backdrop {
   }
 }
 @media (max-width: 365px) {
+  nav button span {
+    font-size: 9px;
+  }
   .brand,
   #commands {
     display: none;
@@ -1896,6 +1928,7 @@ button.main.danger:hover {
   border-bottom: var(--border);
   font-size: 13px;
 }
+#work .bar:has(+ .ledger-tools) { border-bottom: 0; padding-bottom: 12px; }
 .ledger-tools select { max-width: min(220px, 100%); }
 #progress { margin-left: auto; font-size: 12px; color: var(--muted); }
 #progress progress { width: 80px; accent-color: var(--progress); vertical-align: middle; }
@@ -1946,10 +1979,10 @@ button.main.danger:hover {
   align-items: center;
   gap: 8px;
   padding-right: 10px;
-  border: var(--border);
-  border-radius: 13px;
+  border-bottom: 1px solid var(--rule);
 }
-.directory-entry + .directory-entry { margin-top: 7px; }
+.directory-entry:hover { background: var(--hover); }
+.directory-entry button:hover { background: transparent; }
 .directory-entry button { border: 0; box-shadow: none; }
 .directory-profile { flex: 1; padding: 10px; gap: 10px; text-align: left; border-radius: 12px; }
 .directory-profile b { font-size: 14px; }
@@ -2002,7 +2035,6 @@ button.main.danger:hover {
   .desk-metrics section { padding: 8px; }
   .desk-metrics b { font-size: 19px; }
   nav button { min-width: 0; padding: 1px; }
-  nav button span { font-size: 9px; }
 }
 .desk-cash { display:grid; grid-template-columns: .65fr repeat(6,minmax(0,1fr)); gap:8px; align-items:center; font-variant-numeric:tabular-nums; padding:12px; background:var(--paper); border-radius:10px; }
 .desk-due { display:grid; grid-template-columns: auto 1fr auto; align-items:center; gap:12px; padding:8px 0; border-bottom:var(--border); font-size:13px; }
@@ -2204,7 +2236,6 @@ button.main.danger:hover {
 .file-review > small, .reply-files [role=status] { line-height: 1.6; overflow-wrap: anywhere; }
 
 /* Conversation highlights and offline export */
-.digest-entry { margin-top: 9px; width: 100%; }
 #mediaView:has(.digest) { width: min(780px, 94vw); }
 .digest {
   --muted: #63636b;
@@ -2236,7 +2267,8 @@ button.main.danger:hover {
   scroll-padding: 6px;
   border-block: var(--border);
 }
-.digest-list h3 { padding-top: 12px; color: var(--progress); }
+.digest-list h3 { position: sticky; top: 0; z-index: 1; padding: 11px 0 5px; background: white; color: var(--progress); }
+.digest-list article { border-color: var(--rule); }
 .digest-list article { padding-block: 9px 13px; }
 .digest-list h3 + article { border: none; padding-top: 3px; }
 .digest-list article:focus { background: var(--paper); }
