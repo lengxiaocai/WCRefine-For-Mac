@@ -67,8 +67,9 @@ const paths = {
     "M15 20v-2a5 5 0 0 0-5-5H7a5 5 0 0 0-5 5v2M12 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0M16 4a3.5 3.5 0 0 1 0 7m1 3a5 5 0 0 1 5 5v1",
   user: "M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1",
   command: "M9 9V6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3z",
-  layout: "M4 4h16q2 0 2 2v9q0 2-2 2H4q-2 0-2-2V6q0-2 2-2M12 17v3m-4 0h8",
   list: "M4 5h16M4 12h16M4 19h16",
+  dense: "M4 5h16M4 9.7h16M4 14.3h16M4 19h16",
+  roomy: "M4 4h16v6H4zM4 14h16v6H4z",
   search: "M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0M16 16l5 5",
   panel: "M6 3h12q3 0 3 3v12q0 3-3 3H6q-3 0-3-3V6q0-3 3-3M14 3v18M17.5 8v.2",
   spark: "M10 3Q9 12 2 13q7 1 8 9 1-8 8-9-7-1-8-10M18 2v6M15 5h6",
@@ -1445,6 +1446,13 @@ async function act(b) {
     case "back":
       if (narrow.matches && detailOpen) toggleDetails();
       $("main").classList.remove("detail");
+      $("#people .active")?.focus({ preventScroll: true });
+      break;
+    case "showAll":
+      type = "全部";
+      $("#filter").value = "";
+      people();
+      $("#filter").focus();
       break;
     case "type":
       type = b.textContent;

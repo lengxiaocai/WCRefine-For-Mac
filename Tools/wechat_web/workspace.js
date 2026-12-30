@@ -10,8 +10,6 @@ let detailOpen = defaultDetails();
 let commandPosition = 0;
 const quickButton = (action, title, symbol, other = "") =>
   btn(action, "", symbol, 'class="square" title="' + title + '" aria-label="' + title + '" ' + other);
-const chip = (label, symbol, tone = "") =>
-  '<span class="chip ' + tone + '">' + icon(symbol, 13) + esc(label) + "</span>";
 function unreadBadge(n) {
   if (!n) return "";
   return (
@@ -84,18 +82,51 @@ function updateThread(row, fresh) {
   person.className = next.className;
   person.setAttribute("aria-pressed", next.getAttribute("aria-pressed"));
   // Keep the decoded avatar and the focused button even when the preview changes.
-  const identity = person.querySelector(".identity");
-  const incoming = next.querySelector(".identity");
-  const avatar = identity.firstElementChild;
-  if (!avatar.querySelector("img")) avatar.textContent = incoming.firstElementChild.textContent;
-  while (avatar.nextSibling) avatar.nextSibling.remove();
-  identity.append(...Array.from(incoming.children).slice(1));
-  while (identity.nextSibling) identity.nextSibling.remove();
-  person.append(...Array.from(next.children).slice(1));
+  const avatar = person.firstElementChild;
+  if (!avatar.querySelector("img")) avatar.textContent = next.firstElementChild.textContent;
+  person.lastElementChild.replaceWith(next.lastElementChild);
   const remove = row.querySelector("[data-do=deleteChat]");
   const replacement = fresh.querySelector("[data-do=deleteChat]");
   if (remove && !replacement) remove.remove();
   if (!remove && replacement) row.append(replacement);
+}
+// The row shows state as icons only. Each one keeps its wording for hover and screen readers.
+const mark = (label, symbol, tone, count = "") =>
+  '<span class="mark ' + tone + '" role="img" title="' + label + '" aria-label="' + label + '">' +
+  icon(symbol, 14) + count + "</span>";
+function pinMark(s) {
+  if (s.nativePinned) return mark("微信置顶", "pin", "pin native");
+  return s.prefs.pinned ? mark("本机置顶", "pin", "pin") : "";
+}
+function threadRow(s, pending) {
+  const marks = (pending ? mark(pending + " 项待办", "task", "todo", pending) : "") +
+    (s.prefs.enabled ? mark("自动拟稿已开启", "spark", "auto") : "") +
+    unreadBadge(s.unread);
+  const current = s.id === sid;
+  return '<div class="threadRow">' +
+    btn(
+      "person",
+      avatar(title(s), s.id) +
+        '<span class="entry"><span class="identity"><b class="cut">' + esc(title(s)) + "</b>" +
+        (group(s) ? mark("群聊", "users", "kind") : "") +
+        '<span class="when">' + pinMark(s) + "<time>" + short(s.time) + "</time></span></span>" +
+        '<span class="brief">' +
+        (compact ? "" : '<span class="snippet cut">' +
+          withFaces(s.preview || s.prefs.note || "暂无消息预览") + "</span>") +
+        '<span class="marks">' + marks + "</span></span></span>",
+      "",
+      'data-id="' + esc(s.id) + '" class="person' + (current ? " active" : "") +
+        '" aria-pressed="' + current + '"',
+    ) +
+    (canUse(s, "deletechat")
+      ? ""
+      : quickButton("deleteChat", "同步微信删除记录", "trash", 'data-session="' + esc(s.id) + '"')) +
+    "</div>";
+}
+// One conversation is in the Tab order. Arrow keys move between the others.
+function setThreadStop(row) {
+  for (const button of document.querySelectorAll("#people .threadRow button"))
+    button.tabIndex = button.parentElement === row ? 0 : -1;
 }
 function people() {
   const word = $("#filter").value.trim().toLowerCase();
@@ -114,7 +145,7 @@ function people() {
       [s.name, s.id, s.prefs.label, s.prefs.note].join(" ").toLowerCase().includes(word),
   );
   $("#list").classList.toggle("compact", compact);
-  setMarkup($("#display"), icon(compact ? "list" : "layout", 15) + (compact ? "展开" : "紧凑"));
+  setMarkup($("#display"), icon(compact ? "roomy" : "dense", 15) + (compact ? "展开" : "紧凑"));
   $("#display").title = compact ? "显示最近消息预览" : "隐藏最近消息预览";
   $("#display").setAttribute("aria-pressed", String(compact));
   $("#count").textContent = list.length;
@@ -125,53 +156,17 @@ function people() {
     .join(""));
   const box = $("#people");
   const active = box.querySelector(":focus")?.dataset.id;
-  const rows = list.map((s) => {
-    const n = pending.get(s.id) || 0;
-    const badges = [
-      group(s) ? chip("群聊", "users", "blue") : chip("私聊", "user", "amber"),
-      s.prefs.enabled ? chip("自动拟稿", "spark", "purple") : "",
-      s.nativePinned ? chip("微信置顶", "pin") : s.prefs.pinned ? chip("本机置顶", "pin") : "",
-      n ? chip(n + " 项待办", "ledger", "red") : "",
-    ];
-    const preview = s.preview || s.prefs.note || "暂无消息预览";
-    return [s.id,
-      '<div class="threadRow">' +
-      btn(
-        "person",
-        '<span class="identity">' +
-          avatar(title(s), s.id) +
-          '<b class="cut">' +
-          esc(title(s)) +
-          "</b>" +
-          unreadBadge(s.unread) +
-          "<time>" +
-          short(s.time) +
-          "</time></span>" +
-          (compact ? "" : '<span class="snippet cut">' + withFaces(preview) + "</span>") +
-          '<span class="chips">' +
-          badges.join("") +
-          "</span>",
-        "",
-        'data-id="' +
-          esc(s.id) +
-          '" class="person ' +
-          (s.id === sid ? "active" : "") +
-          '" aria-pressed="' +
-          (s.id === sid) +
-          '"',
-      ) +
-      (canUse(s, "deletechat")
-        ? ""
-        : quickButton("deleteChat", "同步微信删除记录", "trash", 'data-session="' + esc(s.id) + '"')) +
-      "</div>"
-    ];
-  });
-  if (!rows.length) rows.push([null, '<div class="empty">没有匹配的会话</div>']);
+  const rows = list.map((s) => [s.id, threadRow(s, pending.get(s.id) || 0)]);
+  if (!rows.length)
+    rows.push([null, '<div class="empty"><p>没有匹配的会话</p>' +
+      (word || type !== "全部" ? btn("showAll", "显示全部会话") : "") + "</div>"]);
   syncRows(box, rows, updateThread);
   if (active)
     Array.from(box.querySelectorAll(".person"))
       .find((b) => b.dataset.id === active)
       ?.focus({ preventScroll: true });
+  setThreadStop((box.querySelector(":focus") || box.querySelector(".person.active") ||
+    box.querySelector(".person"))?.parentElement);
   watchAvatars(box);
 }
 function chatToolbar() {
@@ -304,7 +299,7 @@ function renderInspector() {
     '<div class="row">' + btn("client","客户档案","user") + btn("portrait","用户画像","spark") + '</div>' +
     btn("digest", "聊天精华与素材", "reports", 'class="digest-entry"') +
     "<dl><dt>会话类型</dt><dd>" +
-    chip(group(s) ? "群聊" : "私聊", group(s) ? "users" : "user", "blue") +
+    (group(s) ? "群聊" : "私聊") +
     '</dd><dt>最近消息</dt><dd data-latest></dd><dt>自动拟稿</dt><dd>' +
     (s.prefs.enabled ? "已开启" : "已关闭") +
     "</dd><dt>置顶会话</dt><dd>" +
@@ -444,6 +439,32 @@ function commandList() {
   box.scrollTop = 0;
   watchAvatars(box);
 }
+document.querySelector("#people").addEventListener("focusin", (e) => {
+  const row = e.target.closest(".threadRow");
+  if (row) setThreadStop(row);
+});
+document.querySelector("#people").addEventListener("keydown", (e) => {
+  const row = e.target.closest(".threadRow");
+  if (!row || e.isComposing || e.altKey || e.ctrlKey || e.metaKey) return;
+  const target = {
+    ArrowUp: row.previousElementSibling,
+    ArrowDown: row.nextElementSibling,
+    Home: row.parentElement.firstElementChild,
+    End: row.parentElement.lastElementChild,
+  }[e.key];
+  if (target === undefined) return;
+  e.preventDefault();
+  if (target) target.querySelector(".person").focus();
+  else if (e.key === "ArrowUp") $("#filter").focus();
+});
+document.querySelector("#filter").addEventListener("keydown", (e) => {
+  if (e.isComposing || e.altKey || e.ctrlKey || e.metaKey) return;
+  const rows = document.querySelectorAll("#people .person");
+  if (e.key === "ArrowDown" && rows.length) {
+    e.preventDefault();
+    rows[0].focus();
+  } else if (e.key === "Enter" && rows.length === 1) rows[0].click();
+});
 document.querySelector("#closePalette").onclick = () => $("#palette").close();
 function palette() {
   $("#commandInput").value = "";

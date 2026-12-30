@@ -5,9 +5,15 @@
   --ink: #222225;
   --progress: #28765b;
   --focus-space: 4px;
-  --muted: #76767e;
+  --muted: #6b6b74;
   --accent: #1b1b1d;
   --line: #e9e9ed;
+  /* Ruled ledger rows: a visible hairline, one hover tint and one selected tint. */
+  --rule: #dcdce2;
+  --hover: #f7f8f8;
+  --selected: #eaf3ef;
+  --unread: #d93f34;
+  --list-width: clamp(284px, 25vw, 356px);
   --paper: #f7f7f9;
   --shadow: 0 1px 3px #17171a08, 0 2px 7px #17171a03;
   --border: 1px solid var(--line);
@@ -127,7 +133,7 @@ button.main:hover {
   background: #38383c;
 }
 :focus-visible {
-  outline: 2px solid #89ace8;
+  outline: 2px solid var(--progress);
   outline-offset: 1px;
   scroll-margin: var(--focus-space);
 }
@@ -148,7 +154,7 @@ button.square[aria-expanded="true"] {
 }
 input::placeholder,
 textarea::placeholder {
-  color: #909098;
+  color: #7d7d86;
 }
 input[type="checkbox"] {
   accent-color: var(--accent);
@@ -176,7 +182,6 @@ kbd {
 .bar,
 header,
 .identity,
-.chips,
 .tabs,
 .toolbar,
 .bottom,
@@ -344,7 +349,7 @@ nav button span {
 }
 /* Conversation list */
 #list {
-  width: clamp(284px, 25vw, 356px);
+  width: var(--list-width);
   flex: none;
 }
 .head {
@@ -413,9 +418,6 @@ nav button span {
   box-shadow: 0 1px 4px #0000000d;
   border-color: #ebebef;
 }
-#people {
-  padding: 12px;
-}
 .person {
   align-items: stretch;
   flex-direction: column;
@@ -433,15 +435,132 @@ nav button span {
   border-color: #d8d8dd;
 }
 .person.active {
-  background: #f5f5f8;
-  border-color: #f5f5f8;
+  background: var(--selected);
+  border-color: var(--selected);
+}
+/* Conversation rows: avatar, then a name line and a preview line sharing one right edge. */
+.threadRow {
+  position: relative;
+  border-bottom: 1px solid var(--rule);
+}
+.threadRow .person {
+  flex-direction: row;
+  align-items: center;
+  gap: 11px;
+  min-height: 66px;
+  margin: 0;
+  padding: 11px 15px;
+  border: 0;
+  border-radius: 0;
+}
+.threadRow:hover .person {
+  background: var(--hover);
+}
+.threadRow .person.active {
+  background: var(--selected);
+  box-shadow: inset 3px 0 var(--progress);
+}
+.threadRow .active .avatar {
+  box-shadow: 0 0 0 2px white;
+}
+.threadRow button:focus-visible {
+  outline-offset: -3px;
+}
+.entry {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+.identity {
+  gap: 6px;
 }
 .identity b {
   font-size: 14px;
-  flex: 1;
+  line-height: 21px;
 }
-.identity time {
+.brief,
+.marks,
+.mark,
+.when {
+  display: flex;
+  align-items: center;
+  flex: none;
+}
+.brief {
+  gap: 10px;
+  min-width: 0;
+  min-height: 20px;
+}
+.marks {
+  gap: 7px;
+  margin-left: auto;
+}
+.mark {
+  gap: 3px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+}
+.mark.kind {
+  color: #85858e;
+}
+.mark.auto {
+  color: var(--progress);
+}
+.mark.todo {
+  color: #94570f;
+}
+.mark.pin {
+  color: #4e4e57;
+}
+/* Filled for a WeChat pin, outlined for one set only in this console. */
+.mark.native path {
+  fill: currentColor;
+}
+.when {
+  gap: 6px;
+  margin-left: auto;
+}
+.when time {
+  min-width: 34px;
+  text-align: right;
   font-size: 11px;
+}
+.compact .threadRow .person {
+  min-height: 46px;
+  padding-block: 7px;
+}
+.compact .entry {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.compact .identity {
+  display: contents;
+}
+.compact .marks {
+  margin: 0;
+}
+.compact .marks:empty {
+  display: none;
+}
+.compact .when {
+  order: 1;
+  margin: 0;
+}
+.compact .kind {
+  margin-right: auto;
+}
+.compact .brief {
+  margin-left: auto;
+}
+.compact .threadRow .avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  font-size: 12px;
 }
 .avatar {
   display: grid;
@@ -474,7 +593,6 @@ nav button span {
   background: #efeafa;
   color: #7451b3;
 }
-.identity .avatar,
 #commandItems .avatar {
   width: 25px;
   height: 25px;
@@ -482,15 +600,11 @@ nav button span {
   font-size: 12px;
 }
 .snippet {
-  color: #484850;
+  flex: 1;
+  color: #5b5b64;
   font-size: 13px;
   font-weight: 400;
 }
-.chips {
-  gap: 5px;
-  flex-wrap: wrap;
-}
-.chip,
 .badge {
   display: inline-flex;
   align-items: center;
@@ -504,37 +618,6 @@ nav button span {
   color: #45454b;
   font-weight: 400;
   white-space: nowrap;
-}
-.active .chip {
-  border-color: #fff;
-}
-.blue svg {
-  color: #4689de;
-}
-.amber svg {
-  color: #d78833;
-}
-.purple svg {
-  color: #8860ce;
-}
-.red svg {
-  color: #e0524b;
-}
-.compact .person {
-  margin-bottom: 3px;
-  padding: 9px;
-  gap: 5px;
-  border-color: transparent;
-  border-radius: 9px;
-}
-.compact .chips {
-  padding-left: 34px;
-}
-.compact .chip:first-child {
-  display: none;
-}
-.compact .chips:not(:has(.chip:nth-child(2))) {
-  display: none;
 }
 /* Chat */
 header {
@@ -1157,8 +1240,9 @@ dialog::backdrop {
     gap: 8px;
     padding: 11px 14px;
   }
-  #people {
-    padding: 10px;
+  .find kbd,
+  .submit-hint {
+    display: none;
   }
   .headerActions {
     gap: 1px;
@@ -1612,9 +1696,9 @@ blockquote:has(.quoted-photo) {
 .snippet .wx-face {
   font-size: 12px;
 }
-.identity .unread {
+.threadRow .unread {
   flex: none;
-  background: #e34c42;
+  background: var(--unread);
   color: #fff;
   font:
     600 11px/17px -apple-system,
@@ -1649,35 +1733,42 @@ blockquote:has(.quoted-photo) {
 #chat {
   container-type: inline-size;
 }
-.threadRow {
-  position: relative;
-}
-.threadRow .chips {
-  padding-right: 26px;
-}
+/* Deletion takes the place of the time on hover, clear of the pin and the badges. */
 .threadRow button[data-do="deleteChat"] {
   position: absolute;
-  bottom: 15px;
-  right: 9px;
-  color: #878790;
-  width: 28px;
+  top: 7px;
+  right: 10px;
+  width: 30px;
   height: 28px;
+  color: #6b6b74;
+  opacity: 0;
 }
 .threadRow button[data-do="deleteChat"] svg {
   width: 15px;
   height: 15px;
 }
+.compact .threadRow button[data-do="deleteChat"] {
+  top: 9px;
+}
+.threadRow:is(:hover, :has([data-do="deleteChat"]:focus-visible)) button[data-do="deleteChat"] {
+  opacity: 1;
+}
+.threadRow:has([data-do="deleteChat"]):is(:hover, :has([data-do="deleteChat"]:focus-visible)) time {
+  visibility: hidden;
+}
+@media (hover: none) {
+  /* Touch screens use the same action in the conversation details. */
+  .threadRow button[data-do="deleteChat"] {
+    display: none;
+  }
+  .threadRow:has([data-do="deleteChat"]) time {
+    visibility: visible !important;
+  }
+}
 .threadRow button[data-do="deleteChat"]:hover,
 button.dangerLink:hover {
   color: #bd3027;
   background: #ffefed;
-}
-.compact .threadRow button[data-do="deleteChat"] {
-  top: 7px;
-  bottom: auto;
-}
-.compact .threadRow .identity {
-  padding-right: 28px;
 }
 button.dangerLink {
   color: #bc382d;
