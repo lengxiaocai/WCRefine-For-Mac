@@ -24,6 +24,27 @@ The console checks the local deletion record before removing associated data.
 The plugin does not log message bodies or persist commands. Set the WeChat
 preference `WCRConsoleDisabled` to true and restart WeChat to disable the listener.
 
+Manual attachment sharing uses the macOS WeChat sharing extension. Selecting files
+keeps them in the reply dialog until the user requests sharing. The web console
+streams a batch to its authenticated loopback endpoint, stages it in a private
+temporary directory and removes that copy when the share operation returns.
+An abrupt process or system stop may leave temporary files. The CLI uses the
+original local files. Neither flow adds attachment bytes to text drafts or AI
+requests. The current chat is a hint only. Verify the active WeChat account
+and choose the recipient in the extension. WeChat controls its own copies.
+
+Choosing “直发附件” or executing the CLI with `--direct --file` uses the
+linked WeChat bot as a relay. The local process reads the single bot account
+and sync cursor from `~/.weixin-bot-cli`. It sends a random challenge in the
+bot chat, reads iLink updates to match the challenge and linked user, then
+uploads the selected media to WeChat via iLink and its CDN. This leaves the
+challenge and a copy of each attachment in the bot conversation, including
+when forwarding fails. Any other automation connected to that bot may see
+the challenge. The native plugin forwards the matching synced media to the
+specified conversation. The relay API does not receive the final contact ID.
+Local checks compare newly recorded messages and may read cached originals.
+Closing a dialog after submission does not cancel an in-flight transfer.
+
 Client profiles, project plans, tasks and revision snapshots are stored in plaintext
 in the account-bound WCRSupport/console.sqlite file (mode 0600). Entries can
 include message text, references, sender identifiers and timestamps. Historical

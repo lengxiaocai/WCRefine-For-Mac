@@ -6,7 +6,9 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
+import sys
 import time
 
 import wechat_console as console
@@ -15,6 +17,8 @@ import wechat_ledger as ledger
 import wechat_mac as mac
 import wechat_desk as desk
 import wechat_jobs
+import wechat_share
+import wechat_native
 
 
 def model_for(store):
@@ -101,6 +105,52 @@ def projects_for(model, session, text):
         registry, text=text, session=session, project_name=row[0] if row else ""
     )
     return [dict(name=m["name"], path=m["path"], reasons=m["reasons"]) for m in matches]
+
+
+def send(args, model):
+    """Single explicit attempt. Text submission and interactive sharing have distinct results."""
+    session = args.session
+    validate_session(model, session)
+    def request():
+        peer = next((s for s in model.overview()["sessions"] if s["id"] == session), None)
+        if not peer:
+            raise ValueError("当前账号找不到此会话")
+        return dict(session=session, name=peer["name"], replyScope=model.reply_scope)
+
+    if args.direct:
+        if not args.file:
+            raise ValueError("--direct 仅用于附件，文字默认直发")
+        import wechat_direct
+        return wechat_direct.direct(model, request(), args.file, execute=args.execute)
+    if args.file:
+        paths, size = wechat_share.local_files(args.file)
+        target = model.share_target(request()) if args.execute else ""
+        result = wechat_share.present(paths, target, probe=not args.execute)
+        return dict(mode="wechat-share", recipientConfirmation=True, count=len(paths), bytes=size, **result)
+    text = sys.stdin.read(4001) if args.stdin else args.text
+    if not text.strip() or "\0" in text or len(text.encode()) > 4000:
+        raise ValueError("回复需要 1 至 4000 个 UTF-8 字节")
+    if not wechat_native.supported(session, model.account):
+        raise ValueError("当前会话不支持文字直发")
+    if not args.execute:
+        available = "send" in model.bridge.probe()[1]
+        return dict(mode="text", bytes=len(text.encode()), ready=available)
+    result = model.handle("send", dict(request(),text=text.strip()))
+    return dict(mode="text", **result)
+
+
+def run_send(args):
+    try:
+        result = send(args, model_for(args.store))
+    except (ValueError, OSError, sqlite3.Error) as error:
+        result = {"error": str(error) if isinstance(error, ValueError) and str(error)
+                  else "请检查本机会话、文件和访问权限"}
+    print(json.dumps(result, ensure_ascii=False))
+    if result.get("unknown"):
+        return 3
+    if result.get("error") or result.get("ready") is False:
+        return 2
+    return 1 if result.get("cancelled") else 0
 
 
 def execute(args, model):
@@ -283,6 +333,16 @@ def register(sub):
         p.add_argument("--store", type=Path, default=events.DEFAULT_STORE)
         p.add_argument("--session", required=name not in ("ledger", "daily", "desk"))
         return p
+
+    p = parser("send", "检查文字回复或附件分享，显式 --execute 才执行，输出 JSON")
+    p.allow_abbrev = False
+    p.set_defaults(handler=run_send)
+    content = p.add_mutually_exclusive_group(required=True)
+    content.add_argument("--text", help="指定纯文字，敏感内容建议使用 --stdin")
+    content.add_argument("--stdin", action="store_true", help="从标准输入读取文字")
+    content.add_argument("--file", action="append", type=Path, help="文件、图片、视频路径，可重复指定最多 9 次")
+    p.add_argument("--direct", action="store_true", help="附件经自己的微信机器人中转到指定会话，全程无弹窗；默认只做本地检查")
+    p.add_argument("--execute", action="store_true", help="执行发送；附件未指定 --direct 时打开官方分享窗口")
 
     p = parser("portrait", "按当前会话全部历史在本机生成用户画像")
     p.add_argument("--member", default="", help="指定群成员原始 ID")

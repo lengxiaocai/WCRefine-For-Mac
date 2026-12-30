@@ -9,6 +9,7 @@ description: 管理 Mac 微信、会话簿网页、USB iPhone 微信好友设置
 模块按需加载。先用用户最新指定的设备和会话。可用 `route "任务简述"` 检查设备和意图，只用去除客户隐私的简述，不执行写入。目标不唯一时先核对，不自动启动其他端或发起登录。
 
 - [wechat-mac](references/wechat-mac.md) 负责 Mac 微信和会话簿。查询客户历史沟通、图片文件、监听、检查登录与升级兼容，用 `doctor --deep` 诊断。
+- 文字和附件可从 CLI 使用 `send --session ID`，默认仅检查。只有明确授权发送相应内容和对象后才使用 `--execute`。文字使用 `--stdin` 或 `--text` 直发，文件、图片和视频可重复指定 `--file`。授权使用自己的微信机器人中转后加 `--direct --execute` 按会话 ID 无人值守发送，逐项核对 `items` 和 `recorded`。省略 `--direct` 时需在微信分享窗口选择收件人。退出码 3 或中断表示结果待核对，不自动重发。
 - [wechat-ios](references/wechat-ios.md) 负责 USB iPhone。免打扰、置顶、备注和已有标签管理用 `ios probe` 和名单预览，不用 Mac 配置替代手机状态。
 - [wechat-assistant](references/wechat-assistant.md) 管理客户档案、项目进度、里程碑和验收。用 `scan` 识别新增需求和需求变更、识别 Bug 反馈，用 `ledger journal` 追溯项目时间线，`ledger agenda` 查看跟进日程和阻塞事项，`screen` 识别截图，`daily` 汇总工作。可关联本地项目、编排 Codex / Claude Code / DeepSeek、生成客户回复草稿。
 

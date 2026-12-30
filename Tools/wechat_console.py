@@ -18,6 +18,8 @@ import time
 import wechat_events as events
 import wechat_expressions as expressions
 import wechat_native
+import wechat_share
+import wechat_direct
 import wechat_reply
 import wechat_voice_notes as voice_notes
 import wechat_voice
@@ -98,6 +100,7 @@ class Console:
         self.reply_scope = hashlib.sha256(("console-reply:" + self.account).encode()).hexdigest()
         self.bridge = wechat_native.Bridge(self.root, self.account)
         self.command_lock = threading.Lock()
+        self.share_lock = threading.Lock()
         with connect(self.data, True) as db:
             os.chmod(self.data, 0o600)
             db.executescript("""
@@ -629,7 +632,18 @@ class Console:
                                    (row["id"],session,row["sender"],rule["answer"],"待审核",row["time"],
                                     row["shard"]+"#"+str(row["local_id"])))
 
-    def submit_chat(self, action, request, session):
+    def share_target(self, request):
+        session = clean(request, "session", 256, True)
+        name = self.names.get(session, session)
+        if (not self.bridge.directory or request.get("replyScope") != self.reply_scope or
+                session not in self.visible or session in self.deleted or request.get("name") != name):
+            raise ValueError()
+        with connect(self.data) as db:
+            if db.execute("SELECT 1 FROM deletion_requests WHERE session=?", (session,)).fetchone():
+                raise ValueError()
+        return f"{name} · {session}"
+
+    def submit_chat(self, action, request, session, *, media=None):
         if action == "deletechat" and request.get("confirmed") is not True:
             raise ValueError("请核对删除操作")
         # Only the internal outbox can submit before the first browser overview.
@@ -679,8 +693,12 @@ class Console:
                             or not intake.isolated_question(store,session,request["faqSeq"],cfg)):
                         return {"error":"会话已变化，自动答复已暂停"}
             reply_ref=clean(request,"replyRef",100) if action=="send" else ""
-            result = self.bridge.submit(action, session, text)
-            if action=="send" and "faqSeq" not in request and (result.get("submitted") or result.get("unknown")):
+            if action == "forwardmedia":
+                self.share_target(request)
+                result = self.bridge.submit(action, session, **media)
+            else:
+                result = self.bridge.submit(action, session, text)
+            if action in ("send", "forwardmedia") and "faqSeq" not in request and (result.get("submitted") or result.get("unknown")):
                 with connect(self.data,True) as db:
                     if result.get("submitted") and reply_ref:
                         intake.explicit_reply(db,session,reply_ref,start)
