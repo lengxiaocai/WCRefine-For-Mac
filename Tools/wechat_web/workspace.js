@@ -107,7 +107,7 @@ function people() {
         (type === "未读"
           ? s.unread > 0
           : type === "置顶"
-            ? s.prefs.pinned
+            ? s.nativePinned || s.prefs.pinned
             : type === "拟稿"
               ? s.prefs.enabled
               : group(s) === (type === "群聊"))) &&
@@ -130,7 +130,7 @@ function people() {
     const badges = [
       group(s) ? chip("群聊", "users", "blue") : chip("私聊", "user", "amber"),
       s.prefs.enabled ? chip("自动拟稿", "spark", "purple") : "",
-      s.prefs.pinned ? chip("已置顶", "pin") : "",
+      s.nativePinned ? chip("微信置顶", "pin") : s.prefs.pinned ? chip("本机置顶", "pin") : "",
       n ? chip(n + " 项待办", "ledger", "red") : "",
     ];
     const preview = s.preview || s.prefs.note || "暂无消息预览";
@@ -308,7 +308,7 @@ function renderInspector() {
     '</dd><dt>最近消息</dt><dd data-latest></dd><dt>自动拟稿</dt><dd>' +
     (s.prefs.enabled ? "已开启" : "已关闭") +
     "</dd><dt>置顶会话</dt><dd>" +
-    (s.prefs.pinned ? "已置顶" : "未置顶") +
+    (s.nativePinned ? "微信置顶" : s.prefs.pinned ? "本机置顶" : "未置顶") +
     "</dd></dl>" +
     '<div class="between"><h3>会话备注</h3>' +
     quickButton("prefs", "编辑备注", "edit") +

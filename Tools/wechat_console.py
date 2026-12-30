@@ -86,8 +86,8 @@ class Console:
         self.resolvers = OrderedDict()
         self.names, self.recent = {}, {}
         self.avatars = {}
-        self.muted = set()
-        self.mute_revision = None
+        self.contact_revision = None
+        self.session_flags = {}
         self.group_tiles = {}
         self.visible = set()
         self.deleted = set()
@@ -172,14 +172,14 @@ class Console:
             self.recent = latest
             self.refresh_at = time.monotonic() + 600
 
-    def muted_sessions(self, sessions):
+    def contact_flags(self, sessions):
         path = self.root/"contact/contact.db"
         revision = (events.signature(path), frozenset(sessions))
         with self.lock:
-            if self.mute_revision == revision:
-                return self.muted
+            if self.contact_revision == revision:
+                return self.session_flags
             keys = load_keys(self.args.keys_file)
-            muted = set()
+            flags = {}
             with history._open_db(path, self.root, keys) as db:
                 cols = history._table_columns(db, "contact")
                 fields = ",".join(c if c in cols else "NULL" for c in ("chat_room_notify", "flag"))
@@ -188,13 +188,12 @@ class Console:
                     chunk = ids[start:start+500]
                     sql = "SELECT username," + fields + " FROM contact WHERE username IN (" + ",".join("?"*len(chunk)) + ")"
                     for uid, notify, flag in db.execute(sql, chunk):
-                        if uid.endswith("@chatroom"):
-                            if notify == 0:
-                                muted.add(uid)
-                        elif isinstance(flag, int) and flag & 0x200:
-                            muted.add(uid)
-            self.muted, self.mute_revision = muted, revision
-            return muted
+                        flag = flag if isinstance(flag, int) else 0
+                        group = uid.endswith("@chatroom")
+                        muted = notify == 0 if group else bool(flag & 0x200)
+                        flags[uid] = (muted, bool(flag & 0x800), group and bool(flag & 0x10000000))
+            self.session_flags, self.contact_revision = flags, revision
+            return flags
 
     def revision(self):
         with connect(self.store) as db:
@@ -226,7 +225,7 @@ class Console:
                 queue.control(None,2,min(remaining,1.0))
         return {"changed":True}
 
-    def previews(self, sessions, unread=None, deleted=None):
+    def previews(self, sessions, unread=None, deleted=None, ordering=None):
         """Use only the short summaries already provided by WeChat, never cache them on disk."""
         path = self.root / "session/session.db"
         previews = {}
@@ -241,14 +240,19 @@ class Console:
                         WHERE NOT EXISTS (SELECT 1 FROM SessionTable s WHERE s.username=d.username)
                     """) if uid in sessions and isinstance(ts, int)})
                 fields = ("username", "summary", "last_msg_type", "last_msg_sub_type",
-                          "last_msg_sender", "last_sender_display_name", "unread_count", "last_clear_unread_timestamp")
+                          "last_msg_sender", "last_sender_display_name", "unread_count", "last_clear_unread_timestamp",
+                          "sort_timestamp", "last_timestamp", "is_hidden")
                 columns = history._table_columns(db, "SessionTable")
                 projection = ",".join(f if f in columns else "NULL" for f in fields)
-                for uid, summary, kind, sub, sender, display, count, cleared in db.execute(
+                for uid, summary, kind, sub, sender, display, count, cleared, sort, last, hidden in db.execute(
                     "SELECT " + projection + " FROM SessionTable"
                 ):
                     if uid not in sessions:
                         continue
+                    if ordering is not None:
+                        last = last if isinstance(last, int) and last > 0 else 0
+                        sort = sort if isinstance(sort, int) and sort > 0 else last
+                        ordering[uid] = (sort, last, bool(hidden))
                     if unread is not None and isinstance(count, int):
                         unread[uid] = (max(0, count), cleared if isinstance(cleared, int) else 0)
                     if summary is None and kind is None:
@@ -326,8 +330,8 @@ class Console:
                 state["login"] = plistlib.load(f)["state"]
         except (OSError, KeyError, plistlib.InvalidFileException):
             state["login"] = ""
-        unread, deleted = {}, {}
-        previews = self.previews(sessions, unread, deleted)
+        unread, deleted, ordering = {}, {}, {}
+        previews = self.previews(sessions, unread, deleted, ordering)
         state["syncedDeletions"] = self.sync_deletions(deleted)
         sessions.difference_update(deleted)
         with connect(self.data) as db:
@@ -344,11 +348,20 @@ class Console:
         self.visible.difference_update(deleted)
         self.visible.update(sessions)
         self.deleted = set(deleted)
-        muted = self.muted_sessions(sessions)
+        flags = self.contact_flags(sessions)
         result = []
+        ranks = {}
         for session in sessions:
             p = prefs.get(session, {})
             seq, stamp = changes.get(session, (0, 0))
+            muted, pinned, folded = flags.get(session, (False, False, False))
+            sort, last, hidden = ordering.get(session, (0, 0, False))
+            stamp = last or max(stamp, self.recent.get(session, 0))
+            # Drafts may move a chat without changing the displayed message time.
+            # Keep historical conversations accessible below WeChat's main list.
+            main = not (hidden or folded) and (not ordering or session in ordering)
+            ranks[session] = (main, pinned, bool(p.get("pinned")) and not pinned,
+                              sort or stamp, stamp, seq, session)
             count, cleared = unread.get(session, (0, 0))
             mark = marks.get(session)
             # The native count starts a new batch each time WeChat clears it.
@@ -356,11 +369,11 @@ class Console:
             if mark and mark["cleared"] == cleared:
                 visible = max(0, count - mark["unread"])
             result.append(dict(id=session, name=self.names.get(session, session), prefs=p,
-                               preview=previews.get(session, ""), muted=session in muted,
-                               unread=0 if session in muted else visible,
+                               preview=previews.get(session, ""), muted=muted, nativePinned=pinned,
+                               unread=0 if muted else visible,
                                native=wechat_native.supported(session, self.account),
-                               nativeUnread=count, cleared=cleared, seq=seq, time=max(stamp,self.recent.get(session,0))))
-        result.sort(key=lambda r: (r["prefs"].get("pinned",0), r["time"], r["seq"]), reverse=True)
+                               nativeUnread=count, cleared=cleared, seq=seq, time=stamp))
+        result.sort(key=lambda r: ranks[r["id"]], reverse=True)
         return dict(cursor=cursor,state=state, sessions=result, plans=plans, tasks=tasks, clients=clients, drafts=drafts, reports=reports)
 
     def register_image(self,session,ref,attachment,content,compression,server_id):

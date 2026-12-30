@@ -881,7 +881,7 @@ function prefs(id) {
     sessionSelect(id, page === "chat") +
       field("本机备注名", "label", p.label, 50) +
       field("会话备注", "note", p.note, 1000, 2) +
-      check("pinned", "置顶会话", p.pinned) +
+      check("pinned", "在会话簿中置顶（排在微信置顶之后）", p.pinned) +
       "<h3>自动回复</h3>" +
       check("enabled", "收到匹配消息时自动拟稿", p.enabled) +
       '<div class="note">仅匹配开启后收到的文字消息。草稿进入「回复审核」，不会直接发到微信。</div>' +

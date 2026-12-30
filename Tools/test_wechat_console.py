@@ -112,6 +112,44 @@ class ConsoleTests(unittest.TestCase):
             db.execute("ALTER TABLE SessionTable RENAME TO LegacySessionTable")
         self.assertEqual(self.model.previews({ROOM}), {})
 
+    def test_wechat_list_uses_native_pins_and_draft_order_without_changing_message_time(self):
+        path = self.args.wechat_account / "session/session.db"
+        path.parent.mkdir()
+        with console.connect(path, True) as db:
+            db.execute("CREATE TABLE SessionTable(username,sort_timestamp,last_timestamp,is_hidden)")
+            db.executemany("INSERT INTO SessionTable VALUES(?,?,?,0)", [(ROOM, 300, 100), (PEER, 200, 200)])
+        contact = self.args.wechat_account / "contact/contact.db"
+        with console.connect(contact, True) as db:
+            db.execute("ALTER TABLE contact ADD COLUMN flag INTEGER DEFAULT 0")
+
+        def flag(uid, value):
+            with console.connect(contact, True) as db:
+                db.execute("UPDATE contact SET flag=? WHERE username=?", (value, uid))
+
+        def order():
+            return [s["id"] for s in self.model.overview()["sessions"]]
+
+        self.assertEqual(order(), [ROOM, PEER])
+        self.assertEqual(self.model.overview()["sessions"][0]["time"], 100)
+        self.model.handle("prefs", dict(session=ROOM, pinned=True))
+        flag(PEER, 0x843)
+        self.assertEqual(order(), [PEER, ROOM])
+        self.assertTrue(self.model.overview()["sessions"][0]["nativePinned"])
+        flag(ROOM, 0x802)
+        self.assertEqual(order(), [ROOM, PEER])
+        flag(PEER, 3)
+        flag(ROOM, 0x10000002)
+        self.assertEqual(order(), [PEER, ROOM])
+        flag(ROOM, 2)
+        with console.connect(path, True) as db:
+            db.execute("UPDATE SessionTable SET is_hidden=1 WHERE username=?", (ROOM,))
+        self.assertEqual(order(), [PEER, ROOM])
+        with console.connect(path, True) as db:
+            db.execute("UPDATE SessionTable SET is_hidden=0,sort_timestamp=150 WHERE username=?", (ROOM,))
+        self.assertEqual(order(), [ROOM, PEER])
+        self.model.handle("prefs", dict(session=ROOM, pinned=False))
+        self.assertEqual(order(), [PEER, ROOM])
+
     def test_unread_count_and_read_receipts_without_new_messages(self):
         path = self.args.wechat_account / "session/session.db"
         path.parent.mkdir()
