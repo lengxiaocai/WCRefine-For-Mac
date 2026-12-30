@@ -128,6 +128,9 @@ class DigestTests(unittest.TestCase):
             panel.locator("[type=search]").fill("设计稿")
             self.assertEqual(panel.locator("article").count(), 3)
             self.assertEqual(panel.locator("button.local-image").count(), 2)
+            panel.locator("button.local-image").last.click()
+            panel.locator("article img").wait_for(timeout=1800)
+            self.assertTrue(panel.locator("article img").evaluate("img => img.naturalWidth === 1"))
             panel.locator("[type=search]").fill("")
             for width in (320, 390, 768, 1024, 1440):
                 page.set_viewport_size({"width": width, "height": 640})

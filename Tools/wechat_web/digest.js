@@ -82,13 +82,17 @@ async function digestImage(scope, ref, remaining) {
   const result = await api("image", { ...scope, ref, thumbnail: false });
   if (!/^image\/(png|jpeg|gif|webp|bmp)$/i.test(result.blob.type)) throw Error("不支持此图片格式");
   if (result.blob.size > remaining) throw Error("超出图片大小限制");
-  const url = await new Promise((resolve, reject) => {
+  return { blob: result.blob, label: result.thumbnail ? "缩略图" : "本机图片" };
+}
+
+// Only the standalone export permits data URLs. The console allows local blob URLs.
+function embeddedImage(blob) {
+  return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(reader.result);
     reader.onerror = () => reject(Error("读取图片失败"));
-    reader.readAsDataURL(result.blob);
+    reader.readAsDataURL(blob);
   });
-  return { url, bytes: result.blob.size, label: result.thumbnail ? "缩略图" : "本机图片" };
 }
 
 function digestText(heading, info, rows) {
@@ -124,8 +128,9 @@ blockquote{border-left:3px solid #ddd;padding-left:10px}img{display:block;max-wi
         if (++count > 50 || !remaining) throw Error("超过导出上限");
         progress("正在读取第 " + count + " 张本机图片…");
         const image = await digestImage(scope, e.ref, remaining);
-        remaining -= image.bytes;
-        parts.push('<img alt="' + image.label + '" src="' + image.url + '"><small>' + image.label + "</small>");
+        const url = await embeddedImage(image.blob);
+        remaining -= image.blob.size;
+        parts.push('<img alt="' + image.label + '" src="' + url + '"><small>' + image.label + "</small>");
       } catch (err) {
         missing++;
         parts.push("<small>未嵌入 · " + esc(err.message) + "</small>");
@@ -290,16 +295,21 @@ function openDigest(session) {
     } else if (button.classList.contains("local-image")) {
       button.disabled = true;
       button.textContent = "正在读取…";
+      let url;
       try {
         const image = await digestImage(scope, e.ref, 24 * 1024 * 1024);
+        if (!button.isConnected) return;
         const img = new Image();
-        img.src = image.url;
+        url = URL.createObjectURL(image.blob);
+        img.src = url;
         img.alt = image.label;
         await img.decode();
         button.replaceWith(img);
       } catch (err) {
-        button.textContent = err.message + " · 重试";
+        button.textContent = (err.name === "EncodingError" ? "本机图片损坏或格式不受支持" : err.message) + " · 重试";
         button.disabled = false;
+      } finally {
+        if (url) URL.revokeObjectURL(url);
       }
     }
   };
