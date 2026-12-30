@@ -16,6 +16,82 @@ CHROME = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
 
 @unittest.skipUnless(sync_playwright and CHROME.is_file(), "Requires installed Playwright and Chrome")
 class WorkspaceTests(unittest.TestCase):
+    def test_focus_at_scroll_edges_and_narrow_desk(self):
+        env = fixture.ConsoleTests()
+        self.addCleanup(env.doCleanups)
+        env.setUp()
+        overview = env.model.overview
+
+        def many_clients(*args, **kwargs):
+            data = overview(*args, **kwargs)
+            sample = data["sessions"][0]
+            data["sessions"].extend(dict(sample, id=f"demo_{i}", name="项目组 " + str(i))
+                                    for i in range(65))
+            return data
+
+        env.model.overview = many_clients
+        with sync_playwright() as driver:
+            browser = driver.chromium.launch(executable_path=str(CHROME), headless=True)
+            page = browser.new_page(viewport={"width": 1280, "height": 838})
+            page.set_default_timeout(4500)
+            page.goto((env.root / "微信会话管理.html").as_uri())
+            page.click("nav [data-id=desk]")
+            page.click("#work [data-do=directory]")
+            self.assertTrue(page.locator(".client-search").evaluate("e=>e===document.activeElement"))
+            rows = page.locator(".directory-profile")
+            self.assertEqual(rows.count(), 30)
+            self.assertEqual(page.inner_text(".directory-page"), "1 / 3")
+            page.keyboard.press("ArrowDown")
+
+            def assert_focus_visible(container):
+                # Include the painted outline, which scrollWidth does not measure.
+                self.assertTrue(page.locator(container).evaluate("""box=>{
+                  const el=document.activeElement, s=getComputedStyle(el);
+                  const d=parseFloat(s.outlineWidth)+parseFloat(s.outlineOffset);
+                  const r=el.getBoundingClientRect(), b=box.getBoundingClientRect();
+                  return box.contains(el) && d>0 && r.left-d>=b.left && r.top-d>=b.top &&
+                    r.right+d<=b.left+box.clientWidth && r.bottom+d<=b.top+box.clientHeight;
+                }"""), container)
+
+            assert_focus_visible(".directory-list")
+            page.set_viewport_size({"width": 320, "height": 640})
+            top = page.locator(".client-search").bounding_box()["y"]
+            rows.last.focus()
+            assert_focus_visible(".directory-list")
+            self.assertEqual(page.locator(".client-search").bounding_box()["y"], top)
+            page.keyboard.press("PageDown")
+            page.click(".directory-footer .next")
+            self.assertEqual(page.inner_text(".directory-page"), "3 / 3")
+            self.assertTrue(page.is_disabled(".directory-footer .next"))
+            self.assertEqual(rows.count(), 7)
+            self.assertIn("demo_64", rows.last.inner_text())
+            rows.last.click()
+            self.assertEqual(page.input_value("#editor [name=session]"), "demo_64")
+            page.keyboard.press("Escape")
+            page.click("#work [data-do=directory]")
+            self.assertEqual(page.inner_text(".directory-page"), "3 / 3")
+            self.assertTrue(rows.last.evaluate("e=>e===document.activeElement"))
+            page.click(".directory-footer .previous")
+            self.assertEqual(page.inner_text(".directory-page"), "2 / 3")
+            page.fill(".client-search", "demo_64")
+            self.assertEqual(rows.count(), 1)
+            self.assertEqual(page.locator(".directory-list").evaluate("e=>e.scrollTop"), 0)
+            self.assertFalse(page.is_visible(".directory-page"))
+            for width in (320, 390, 780, 1280):
+                page.set_viewport_size({"width":width, "height":720})
+                self.assertFalse(page.locator(
+                    "#mediaView,.client-directory,.directory-list,.directory-entry,.directory-footer,.client-directory .tabs"
+                ).evaluate_all("els=>els.some(e=>e.scrollWidth>e.clientWidth+1)"), width)
+            page.click("#mediaView [data-do=closeMedia]")
+            for width in (320, 390, 780, 820, 1280):
+                page.set_viewport_size({"width": width, "height": 720})
+                self.assertFalse(page.locator("#work,.desk-tabs,.desk-tabs button").evaluate_all(
+                    "els=>els.some(e=>e.scrollWidth>e.clientWidth+1)"), width)
+            page.keyboard.press("Meta+k")
+            page.locator("#commandItems button").first.focus()
+            assert_focus_visible("#commandItems")
+            browser.close()
+
     def test_live_updates_keep_images_focus_and_message_actions(self):
         env = fixture.ConsoleTests()
         self.addCleanup(env.doCleanups)
@@ -304,10 +380,19 @@ class WorkspaceTests(unittest.TestCase):
             self.assertTrue(toolbar.locator(".dot").is_visible())
             self.assertIn("105 个待办", toolbar.locator("[data-do=details]").get_attribute("aria-label"))
             self.assertTrue(page.evaluate("window.keptToolbar.isConnected"))
-            for width in (1440, 1161, 1024, 781, 768, 691, 690, 531, 530, 390, 320):
+            for width in (1920, 1440, 1161, 1024, 781, 768, 691, 690, 541, 540, 421, 390, 320):
                 page.set_viewport_size({"width": width, "height": 720})
+                # matchMedia changes the inspector on the next frame, which also
+                # changes the available width for the container query.
+                page.wait_for_function("() => document.querySelector('#inspector').hidden === (innerWidth < 1440)")
                 controls = toolbar.locator("button:visible")
                 self.assertEqual(controls.count(), 6, width)
+                stacked = page.locator("#chat").evaluate("el => el.clientWidth <= 540")
+                self.assertEqual(toolbar.locator("button span:visible").count(), 6 if stacked else 4, width)
+                self.assertEqual(toolbar.locator("[data-do=details] svg").is_hidden(), stacked, width)
+                self.assertTrue(controls.evaluate_all("""buttons => buttons.every((b,i) =>
+                    !i || buttons[i-1].getBoundingClientRect().right <= b.getBoundingClientRect().left + 0.5
+                )"""), width)
                 self.assertEqual(controls.evaluate_all("""buttons => buttons.filter(b =>
                     b.scrollWidth > b.clientWidth + 1 || b.scrollHeight > b.clientHeight + 1 ||
                     b.clientWidth < 44 || b.clientHeight < 40 ||

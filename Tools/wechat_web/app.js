@@ -58,6 +58,8 @@ const esc = (v) =>
     (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c],
   );
 const paths = {
+  calendar: "M5 5h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V7q0-2 2-2ZM8 3v4m8-4v4M3 10h18M8 14h3m2 0h3",
+  projects: "M3 6q0-2 2-2h5l2 3h7q2 0 2 2v9q0 2-2 2H5q-2 0-2-2ZM7 13h10m-10 3h6",
   desk: "M4 14v-3a8 8 0 0 1 16 0v5a4 4 0 0 1-4 4h-3M4 11h4v6H5a1 1 0 0 1-1-1zm16 0h-4v6h3",
   trash: "M3 6h18M9 6V3h6v3M5 6l1 13a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2l1-13M10 10v7m4-7v7",
   users:
@@ -91,7 +93,7 @@ const icon = (name, size = 18) =>
   '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.7"><path d="' +
   paths[name] +
   '"/></svg>';
-const pages = { chat: "会话管理", ledger: "事项台账", reply: "回复审核", reports: "会话总结",desk:"客服中心" };
+const pages = { chat: "会话管理", ledger: "事项台账", projects: "项目跟踪", reply: "回复审核", reports: "会话总结",desk:"客服中心" };
 let data,
   sid = "",
   page = "chat",
@@ -565,6 +567,7 @@ async function loadChat(keep = false, readOnOpen = false, incoming = false) {
   }
 }
 function workspace() {
+  if (page === "projects") return projectWorkspace();
   if (page==="desk") return openDesk();
   const isLedger = page === "ledger",
     isReport = page === "reports";
@@ -597,16 +600,17 @@ function workspace() {
   records();
 }
 function records() {
+  if (page === "projects") return renderProjects();
   if (page==="desk") return refreshDesk();
-  const items = page === "ledger" ? ledgerRows(data.tasks) : page === "reply" ? data.drafts : data.reports;
-  const body = items.filter(
+  const items = page === "ledger" ? data.tasks : page === "reply" ? data.drafts : data.reports;
+  const terms=searchTerms(filter);
+  const matches = items.filter(
     (t) =>
       (!t.status || stage === "全部" || t.status === stage) &&
-      [title(find(t.session)), t.session, t.category, t.title, t.project, t.milestone, t.priority, t.assignee, t.acceptance, t.detail, t.nextstep, t.blocker, t.content, t.answer, t.sender]
-        .join(" ")
-        .toLowerCase()
-        .includes(filter.toLowerCase()),
+      matchesTerms(terms,[customer(t.session),t.session,t.project,...taskFields(t),t.content,t.answer,t.sender],
+        page==="ledger"?t.id:undefined),
   );
+  const body=page==="ledger"?ledgerRows(matches):matches;
   $("#recordCount").textContent = body.length;
   const rows = body.map((t) => {
     const attr = 'data-id="' + t.id + '"';
@@ -664,8 +668,9 @@ function records() {
   watchAvatars($("#records"));
 }
 function show(next, readOnOpen = false) {
+  if(next!=="chat") chatOrigin=null;
   if (narrow.matches) detailOpen = false;
-  if (page !== next) Object.assign(ledgerFilters, {project:"", session:"", category:"", late:false});
+  if (page !== next) Object.assign(ledgerFilters, emptyLedger);
   page = next;
   stage = "";
   filter = "";
@@ -680,7 +685,17 @@ function show(next, readOnOpen = false) {
     workspace();
   }
 }
-function openChat(id, ref = "") {
+let chatOrigin=null;
+function openChat(id, ref = "", project) {
+  chatOrigin=null;
+  if(page==="projects") {
+    const current=projectGroups().find(p=>p.session===id && p.key===tracking.key);
+    if(current) chatOrigin={session:id,project:current.project,page,tracking:{...tracking},tasks:{...taskView},
+      word:$("#projectSearch").value,top:$("#projectScroll").scrollTop};
+  } else if(page==="ledger") {
+    chatOrigin={session:id,project,page,stage,filter,filters:{...ledgerFilters},top:$("#records").scrollTop};
+  }
+  if(chatOrigin) chatOrigin.account=data.state.replyScope;
   if (sid !== id) clearImages();
   sid = id;
   query = "";
@@ -690,6 +705,25 @@ function openChat(id, ref = "") {
   marked = 0;
   $("main").classList.add("detail");
   show("chat", true);
+}
+function returnFromChat() {
+  const saved=chatOrigin;
+  chatOrigin=null;
+  if(!saved || saved.session!==sid || saved.account!==data.state.replyScope) return;
+  show(saved.page);
+  if(saved.page==="projects") {
+    Object.assign(tracking,saved.tracking);
+    Object.assign(taskView,saved.tasks);
+    $("#projectSearch").value=saved.word;
+    renderProjects();
+    $("#projectScroll").scrollTop=saved.top;
+  } else {
+    stage=saved.stage;
+    filter=saved.filter;
+    Object.assign(ledgerFilters,saved.filters);
+    workspace();
+    $("#records").scrollTop=saved.top;
+  }
 }
 async function reload(force = false) {
   if (updating) {
@@ -1300,7 +1334,7 @@ function composeReply(message, saved = null, start = false) {
 async function act(b) {
   const id = b.dataset.id,
     record = () =>
-      (page === "ledger" ? data.tasks : page === "reply" ? data.drafts : data.reports).find(
+      (["ledger","projects"].includes(page) ? data.tasks : page === "reply" ? data.drafts : data.reports).find(
         (t) => t.id === +id,
       );
   const fromPalette = b.closest("#palette");
@@ -1389,6 +1423,7 @@ async function act(b) {
     case "preview":
       return preview(b);
     case "nav":
+      if(id==="projects")return openProjects();
       show(id);
       if (id === "chat") $("main").classList.remove("detail");
       break;
@@ -1428,8 +1463,39 @@ async function act(b) {
     case "extract": return extract();
     case "mergeChange": return mergeChange(record());
     case "daily": return daily();
-    case "agenda": return showAgenda();
-    case "portfolio": return portfolio();
+    case "agenda": return showAgenda(page==="projects"?{session:tracking.session}:ledgerFilters);
+    case "portfolio": return openProjects(ledgerFilters.session, ledgerFilters.project);
+    case "sessionProjects": return openProjects(sid, client(sid).project);
+    case "sessionPlan": return editPlan(null,sid);
+    case "newPlan": return editPlan();
+    case "resetLedger":
+      Object.assign(ledgerFilters,emptyLedger);
+      show("ledger");
+      $("#workSearch").focus();
+      return;
+    case "locateTask": {
+      const t=data.tasks.find(t=>t.id===+id);
+      if(!t) return toast("事项已变化，请重新搜索");
+      show("ledger");
+      Object.assign(ledgerFilters,{session:t.session,project:t.project||null,category:"",late:false});
+      filter=$("#workSearch").value="#"+t.id;
+      records();
+      return;
+    }
+    case "openProject":
+      if(mediaView.open) mediaView.close();
+      return openProjects(b.dataset.session,b.dataset.project);
+    case "returnFromChat": return returnFromChat();
+    case "projectChat": {
+      const current=projectGroups().find(p=>p.key===tracking.key);
+      if(!current || !find(current.session)) return toast("会话不可用");
+      type="全部";
+      $("#filter").value="";
+      openChat(current.session);
+      $("#people .active")?.scrollIntoView({block:"nearest"});
+      return;
+    }
+    case "projectAction": return projectAction(b);
     case "edit":
       task(data.tasks.find((t) => t.id === +id));
       break;
@@ -1439,7 +1505,7 @@ async function act(b) {
     case "goto":
       type = "全部";
       $("#filter").value = "";
-      openChat(record().session, record().source);
+      openChat(record().session, record().source, record().project);
       $("#people .active")?.scrollIntoView({ block: "nearest" });
       break;
     case "summary":
@@ -1482,7 +1548,7 @@ document.addEventListener("input", (e) => {
 });
 document.addEventListener("change", (e) => {
   if (e.target.dataset.ledger) {
-    ledgerFilters[e.target.dataset.ledger] = e.target.value;
+    ledgerFilters[e.target.dataset.ledger] = e.target.selectedOptions[0]?.hasAttribute("data-empty") ? null : e.target.value;
     records();
   }
   if (e.target.name === "overdue") {

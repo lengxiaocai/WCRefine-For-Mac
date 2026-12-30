@@ -1,35 +1,52 @@
 "use strict";
 const taskStates = ["待确认", "待处理", "进行中", "待验收", "已完成", "已归档"];
 const kinds = ["跟进", "需求", "需求变更", "故障", "交付", "回访", "其他"];
-const labels = {title:"标题",category:"类别",status:"状态",due:"截止日期",detail:"跟进记录",
+const labels = {lead:"项目负责人",goal:"交付目标",phase:"项目阶段",target:"目标日期",title:"标题",category:"类别",status:"状态",due:"截止日期",detail:"跟进记录",
   project:"项目",assignee:"负责人",priority:"优先级",milestone:"里程碑",acceptance:"验收标准",
   followup:"下次跟进",nextstep:"下一步",blocker:"阻塞原因",severity:"故障等级",scope:"范围",
   hours:"预估工时",fee:"预估费用",spent:"实际工时",paid:"累计实收",quote:"报价",cost:"实际成本",currency:"币种",environment:"环境",steps:"复现步骤",expected:"预期结果",actual:"实际结果"};
-const ledgerFilters = {project:"", session:"", category:"", late:false};
+const emptyLedger = {project:"", session:"", category:"", late:false};
+const ledgerFilters = {...emptyLedger};
 const client = id => Object.hasOwn(data.clients, id) ? data.clients[id] : {};
 const customer = id => find(id) ? title(find(id)) : id;
+const normalizeSearch = value => value.normalize("NFKC").toLowerCase().trim();
+const searchTerms = value => normalizeSearch(value).split(/\s+/).filter(Boolean);
+function matchesTerms(terms, fields, id) {
+  if (!terms.length) return true;
+  const text = normalizeSearch(fields.join(" "));
+  return terms.every(word => /^#\d+$/.test(word) && id!==undefined ? word === "#"+id : text.includes(word));
+}
+function taskFields(t) {
+  return [t.category,t.title,t.status,t.milestone,t.priority,t.assignee,t.acceptance,t.detail,
+    t.nextstep,t.blocker,t.severity,t.due,t.followup];
+}
 const overdue = t => todo(t) && t.status !== "待确认" && t.due && t.due < today();
 const moment = t => new Date(t * 1000).toLocaleString("sv-SE");
 function ledgerHeader() {
-  return '<div class="actions">' + btn("directory","客户档案","users") + btn("portfolio","项目总览","ledger") +
+  return '<div class="actions">' + btn("directory","客户档案","users") + btn("portfolio","项目跟踪","projects") +
     btn("agenda","跟进日程","list") + btn("daily","今日简报","reports") +
     btn("extract","提取需求","spark") + btn("add","新增事项","add",'class="main"') + "</div>";
 }
 function ledgerBar() {
   const pick = (k, label, values) =>
     '<select data-ledger="'+ k +'" aria-label="'+ label +'"><option value="">全部'+label+'</option>' +
+    (k==="project" ? '<option value="" data-empty'+selected(null,ledgerFilters.project)+'>未分配项目</option>' : '')+
     values.map(v => '<option value="'+esc(v)+'"'+ selected(v,ledgerFilters[k]) +'>'+
       esc(k === "session" ? customer(v)+" · "+v : v)+'</option>').join("") + '</select>';
-  const unique = k => [...new Set([...data.tasks,...Object.values(data.clients)].map(t=>t[k])
+  const unique = k => [...new Set([...data.tasks,...data.plans,...Object.values(data.clients)].map(t=>t[k])
     .concat(ledgerFilters[k]).filter(Boolean))].sort();
   return pick("project","项目", unique("project")) +
     pick("session","客户", unique("session")) + pick("category","类别",kinds) +
-    check("overdue","仅逾期", ledgerFilters.late) + '<span id="progress"></span>';
+    check("overdue","仅逾期", ledgerFilters.late) +
+    btn("resetLedger","重置筛选","","hidden") + '<span id="progress"></span>';
 }
 function ledgerRows(items) {
   const tools = $(".ledger-tools");
   if (!tools.contains(document.activeElement)) setMarkup(tools, ledgerBar());
-  const scoped = items.filter(t => ["project","session","category"].every(k=> !ledgerFilters[k] || t[k]===ledgerFilters[k]));
+  tools.querySelector("[data-do=resetLedger]").hidden = !filter && stage==="全部" &&
+    Object.keys(emptyLedger).every(k=>ledgerFilters[k]===emptyLedger[k]);
+  const scoped = items.filter(t => (!ledgerFilters.late || overdue(t)) &&
+    ["project","session","category"].every(k=> ledgerFilters[k]==="" || t[k]===(ledgerFilters[k]??"")));
   const active = scoped.filter(t => !["已归档","待确认"].includes(t.status));
   const done = active.filter(t=>t.status==="已完成").length;
   const late = active.filter(overdue).length;
@@ -38,10 +55,12 @@ function ledgerRows(items) {
     ' · 待跟进 '+scoped.filter(t=>todo(t) && t.followup && t.followup<=today()).length+
     ' · 阻塞 '+scoped.filter(t=>todo(t) && t.blocker).length+
     ' · <b class="'+(late?"danger":"")+'">逾期 '+late+'</b>');
-  return ledgerFilters.late ? scoped.filter(overdue) : scoped;
+  return scoped;
 }
 function ledgerMeta(t) {
-  return '<div class="taskmeta"><b>#'+t.id+'</b> · '+esc(t.project || "未分配项目")+
+  return '<div class="taskmeta"><b>#'+t.id+'</b> · '+
+    btn("openProject",esc(t.project || "未分配项目"),"",
+      'data-session="'+esc(t.session)+'" data-project="'+esc(t.project)+'" title="打开所属项目"')+
     (t.milestone ? " / "+esc(t.milestone):"")+" · "+esc(t.assignee || "未指派")+
     ' · <b class="'+(["紧急","高"].includes(t.priority)?"danger":"")+'">'+esc(t.priority)+'</b>'+
     (t.requested ? " · 提出于 "+moment(t.requested) : t.created ? " · 登记于 "+moment(t.created) : "")+
@@ -61,8 +80,10 @@ function ledgerActions(t, attr) {
 function task(t = {}, message, change) {
   const id = t.session || (page==="ledger" && ledgerFilters.session) || sid;
   if (!id || !find(id)) return toast("请先选择有效会话");
-  const lock = !!t.id || !!message;
-  const project = t.project ?? ((page === "ledger" && ledgerFilters.project) || client(id).project || "");
+  const lock = !!t.id || !!message || page==="projects" && !!t.session;
+  const origin=page==="chat" && chatOrigin?.session===id && chatOrigin.account===data.state.replyScope ?
+    chatOrigin.project : undefined;
+  const project = t.project ?? origin ?? (page==="ledger" && ledgerFilters.project===null ? "" : (page === "ledger" && ledgerFilters.project) || client(id).project || "");
   const picker = (k,values,v)=>'<label>'+labels[k]+'<select name="'+k+'">'+options(values,v)+'</select></label>';
   modal(change ? "确认变更 · 需求 #"+t.id : t.id ? "编辑事项" : "新增事项",
     (change ? '<div class="note">客户变更 · '+esc(change.detail || change.title)+
@@ -94,9 +115,31 @@ function task(t = {}, message, change) {
       change:change?.id,changeVersion:change?.version});
     });
   const f=$("#editor").elements;
-  if(change) f.project.readOnly=true;
+  if(change || (page==="projects" && lock && !t.id && project)) f.project.readOnly=true;
+  function choices(input, name) {
+    const list=document.createElement("datalist");
+    list.id=name;
+    input.setAttribute("list",name);
+    input.after(list);
+    return values=>list.replaceChildren(...Array.from(new Set(values.filter(Boolean)),v=>new Option(v,v)));
+  }
+  const projects=choices(f.project,"known-projects");
+  const milestones=choices(f.milestone,"known-milestones");
+  let groups;
+  const versions=()=>milestones(groups.find(p=>p.project===f.project.value.trim())?.tasks.map(t=>t.milestone)||[]);
+  function populate() {
+    groups=projectGroups().filter(p=>p.session===f.session.value);
+    projects(groups.map(p=>p.project));
+    versions();
+  }
+  populate();
+  f.project.oninput=versions;
   if(!t.id) f.category.onchange=()=>{if(f.category.value==="需求变更") f.status.value="待确认";};
-  if(!lock) f.session.onchange=()=>{f.project.value=client(f.session.value).project||"";};
+  if(!lock) f.session.onchange=()=>{
+    f.project.value=client(f.session.value).project||"";
+    f.milestone.value="";
+    populate();
+  };
 }
 function mergeChange(c) {
   const possible=data.tasks.filter(t=>t.session===c.session && t.category==="需求" &&
@@ -134,30 +177,167 @@ function revisionRow(e) {
     }
     return row;
 }
+// Keep only the return position for the next visit. Never persist a customer search.
+let directoryReturn = null;
 function clientDirectory() {
+  const saved = directoryReturn?.account === data.state.replyScope ? directoryReturn : null;
+  directoryReturn = null;
   const box = panel("客户档案");
-  box.innerHTML = '<input class="client-search" type="search" aria-label="搜索客户" placeholder="搜索会话名、微信 ID 或默认项目">'+
-    '<p class="directory-count"></p><div class="directory-list"></div>';
+  box.classList.add("client-directory");
+  box.innerHTML = '<label class="find">'+icon("search",16)+
+    '<input class="client-search" type="search" autocomplete="off" aria-label="搜索客户" placeholder="搜索名称、备注、微信 ID 或项目"></label>'+
+    '<div class="tabs" role="group" aria-label="筛选客户"></div>'+
+    '<div id="directoryRows" class="directory-list scroll"></div>'+
+    '<div class="between directory-footer"><small class="directory-count" role="status"></small>'+
+    '<div class="row"><button type="button" class="square previous" aria-label="上一页">'+icon("back",16)+'</button>'+
+    '<span class="directory-page"></span><button type="button" class="square next" aria-label="下一页">'+icon("back",16)+'</button></div></div>';
   const input = box.querySelector("input"), list = box.querySelector(".directory-list");
-  const all = data.sessions.slice().sort((a,b)=>Number(!!client(b.id).session)-Number(!!client(a.id).session));
-  function render() {
-    const word=input.value.trim().toLowerCase();
-    const matches=all.filter(s=>[title(s),s.name,s.id,client(s.id).project].join(" ").toLowerCase().includes(word));
+  const previous = box.querySelector(".previous"), next = box.querySelector(".next");
+  const projects = new Map();
+  for (const p of projectGroups()) {
+    if (!p.project) continue;
+    if (!projects.has(p.session)) projects.set(p.session, []);
+    projects.get(p.session).push(p.project);
+  }
+  const all = data.sessions.map(s => {
+    const c = client(s.id), names = projects.get(s.id) || [];
+    const text = normalizeSearch([title(s), s.name, s.id, s.prefs.note, ...names].join(" "));
+    return {s, c, names, text};
+  }).sort((a,b) => Number(!!b.c.session) - Number(!!a.c.session));
+  const filters = {
+    全部: () => true, 私聊: r => !group(r.s), 群聊: r => group(r.s),
+    已建档: r => !!r.c.session, 有项目: r => r.names.length > 0,
+  };
+  let scope = saved?.scope || "全部", index = saved?.index || 0, matches = [], terms = [];
+  const size = 30;
+  input.value = saved?.word || "";
+  for (const label of Object.keys(filters)) {
+    const tab = document.createElement("button");
+    tab.type = "button";
+    tab.textContent = label;
+    tab.onclick = () => {
+      scope = label;
+      search();
+    };
+    box.querySelector(".tabs").append(tab);
+  }
+  function search(restore = false) {
+    terms = searchTerms(input.value);
+    for (const tab of box.querySelectorAll(".tabs button")) {
+      const active = tab.textContent === scope;
+      tab.classList.toggle("active",active);
+      tab.setAttribute("aria-pressed", String(active));
+    }
+    matches = all.filter(r => filters[scope](r) && terms.every(t => r.text.includes(t)));
+    const anchor = restore ? matches.findIndex(r => r.s.id === saved.id) : -1;
+    render(anchor >= 0 ? Math.floor(anchor / size) : restore ? index : 0, anchor);
+  }
+  function render(pageIndex, anchor = -1) {
+    const pages = Math.ceil(matches.length / size);
+    index = Math.max(0, Math.min(pageIndex, pages - 1));
+    const start = index * size;
+    previous.disabled = index === 0;
+    next.disabled = index + 1 >= pages;
+    previous.parentElement.hidden = pages <= 1;
+    box.querySelector(".directory-page").textContent = (index + 1)+" / "+pages;
+    box.querySelector(".directory-count").textContent = "共 "+matches.length+" 个会话"+
+      (pages > 1 ? " · "+(start+1)+"–"+Math.min(start+size,matches.length) : "");
     list.replaceChildren();
-    box.querySelector(".directory-count").textContent = "匹配 "+matches.length+" 个会话 · 已建档优先"+
-      (matches.length>60 ? " · 仅显示前 60 个，请搜索缩小范围" : "");
-    for (const s of matches.slice(0,60)) {
-      const c=client(s.id), row=document.createElement("button");
-      row.innerHTML='<span><b>'+esc(title(s))+'</b><small>'+esc(s.id)+'</small></span><span>'+
-        (c.session ? esc(c.project || "未分配项目") : "建立档案")+
-        (c.session ? '<small>'+(c.watching?"自动提取中":"手动提取")+'</small>' : "")+'</span>';
-      row.onclick=()=>{ mediaView.close(); clientForm(s.id); };
+    if (!matches.length) {
+      list.innerHTML = '<div class="empty">'+icon("search",28)+'<h3>没有匹配的会话</h3>'+
+        '<button type="button">清除筛选</button></div>';
+      list.querySelector("button").onclick = () => {
+        scope = "全部";
+        input.value = "";
+        search();
+        input.focus();
+      };
+      return;
+    }
+    for (const {s,c,names} of matches.slice(start,start+size)) {
+      const row = document.createElement("div");
+      row.className = "directory-entry";
+      let project = c.project || names[0], best = 0;
+      for (const name of names) {
+        const normalized = normalizeSearch(name);
+        const score = terms.filter(t => normalized.includes(t)).length;
+        if (score > best || (score === best && name === c.project)) {
+          project = name;
+          best = score;
+        }
+      }
+      const summary = [group(s) ? "群聊" : "私聊", c.watching ? "持续处理" : c.session ? "已建档" : "", project].filter(Boolean).join(" · ");
+      const action = c.session ? "编辑档案" : "建立档案";
+      const projectLabel = names.length ? names.length+" 个项目" : "新建项目";
+      row.innerHTML = '<button type="button" class="directory-profile" aria-label="'+esc(action+" · "+title(s)+" · "+s.id)+'">'+
+        avatar(title(s),s.id)+'<span class="grow"><b class="cut" title="'+esc(title(s))+'">'+esc(title(s))+'</b>'+
+        '<small class="cut" title="'+esc(s.id)+'">'+esc(s.id)+'</small>'+
+        '<small class="cut" title="'+esc(summary)+'">'+esc(summary)+'</small></span>'+
+        '<span class="directory-action">'+action+'</span></button>'+
+        '<button type="button" class="directory-projects" aria-label="'+esc(projectLabel+" · "+title(s))+'">'+
+        icon("projects",15)+projectLabel+'</button>';
+      function leave(target) {
+        directoryReturn = {account:data.state.replyScope, word:input.value, scope, index,
+          id:s.id, target, offset:row.getBoundingClientRect().top-list.getBoundingClientRect().top};
+        mediaView.close();
+      }
+      row.firstElementChild.onclick = () => {
+        leave("profile");
+        clientForm(s.id);
+      };
+      row.lastElementChild.onclick = () => {
+        leave("projects");
+        if (names.length) openProjects(s.id, project);
+        else editPlan(null, s.id, true);
+      };
       list.append(row);
     }
+    list.scrollTop = 0;
+    if (anchor >= 0) {
+      const row = list.children[anchor-start];
+      list.scrollTop = row.getBoundingClientRect().top-list.getBoundingClientRect().top-saved.offset;
+      const target = saved.target === "projects" ? row.lastElementChild : row.firstElementChild;
+      target.focus({preventScroll:true});
+      target.scrollIntoView({block:"nearest",container:"nearest"});
+    }
+    watchAvatars(list);
   }
-  input.oninput=render;
-  render();
-  input.focus();
+  function turn(delta) {
+    render(index+delta);
+    list.querySelector(".directory-profile")?.focus();
+  }
+  previous.onclick = () => turn(-1);
+  next.onclick = () => turn(1);
+  list.onkeydown = e => {
+    const row = e.target.closest(".directory-entry");
+    if (!row || e.isComposing || e.altKey || e.ctrlKey || e.metaKey) return;
+    if (e.key === "PageDown" && !next.disabled) turn(1);
+    else if (e.key === "PageUp" && !previous.disabled) turn(-1);
+    else if (e.key === "ArrowRight") row.lastElementChild.focus();
+    else if (e.key === "ArrowLeft") row.firstElementChild.focus();
+    else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+      const up = e.key === "ArrowUp";
+      const sibling = up ? row.previousElementSibling : row.nextElementSibling;
+      if (sibling) sibling.children[e.target === row.firstElementChild ? 0 : 1].focus();
+      else if (up) input.focus();
+    } else return;
+    e.preventDefault();
+  };
+  input.oninput = () => search();
+  input.onkeydown = e => {
+    if (e.isComposing || e.altKey || e.ctrlKey || e.metaKey) return;
+    const first = list.querySelector(".directory-profile");
+    if (first && e.key === "ArrowDown") {
+      e.preventDefault();
+      first.focus();
+    }
+    if (first && e.key === "Enter" && matches.length === 1) {
+      e.preventDefault();
+      first.click();
+    }
+  };
+  search(!!saved);
+  if (!list.contains(document.activeElement)) input.focus();
 }
 function clientForm(id) {
   if(!find(id)) return toast("请先选择有效会话");
@@ -198,41 +378,9 @@ async function daily() {
   box.textContent=sections.map(([label,items])=>label+" ("+items.length+")\n"+(items.join("\n")||"暂无")).join("\n\n")+
     "\n\n未回复按会话收发顺序估算，含群聊。"+(r.partial?"监听记录未覆盖全天。":"");
 }
-async function portfolio() {
-  const {projects}=await api("portfolio");
-  const box=panel("项目总览");
-  if(!projects.length) box.textContent="还没有项目。新增事项时填写项目和版本，即可在这里跟进进度。";
-  for(const p of projects) {
-    const row=document.createElement("article");
-    row.innerHTML='<h3>'+esc(p.project || "未分配项目")+'</h3><small>'+
-      esc(customer(p.session)+" · "+p.session)+'</small><div class="project-progress">'+
-      (p.total ? '<progress aria-label="项目完成度" value="'+p.done+'" max="'+p.total+'"></progress> '+
-      p.done+" / "+p.total+" 已完成" : "暂无已确认的在册事项")+
-      " · "+p.review+" 待确认 · "+p.late+" 逾期 · "+p.blocked+" 阻塞 · "+p.archived+" 归档</div>"+
-      Object.entries(p.milestones).map(([name,m])=>'<p>'+esc(name || "未指定里程碑")+
-        " · "+m.done+"/"+m.total+(m.due ? " · 最晚交期 "+esc(m.due) : "")+"</p>").join("")+
-      '<small>最近更新 '+moment(p.lastActivity)+(p.nextDue ? " · 最近交期 "+esc(p.nextDue) : "")+"</small><br>";
-    if(p.project) {
-      const button=document.createElement("button");
-      button.textContent="查看事项";
-      button.onclick=()=>{
-        mediaView.close();
-        Object.assign(ledgerFilters,{session:p.session,project:p.project,category:"",late:false});
-        stage="全部"; filter=""; workspace();
-      };
-      row.append(button);
-    }
-    const journal=document.createElement("button");
-    journal.textContent="项目时间线";
-    journal.onclick=()=>projectJournal(p).catch(err=>{journal.textContent=err.message;});
-    row.append(journal);
-    box.append(row);
-  }
-}
-
-async function projectJournal(p) {
+async function projectJournal(p, trigger) {
   const report = await api("journal", {session:p.session, project:p.project});
-  if (!mediaView.open) return;
+  if (!trigger.isConnected || mediaView.open) return;
   const box = panel((p.project || "未分配项目")+" · 项目时间线");
   box.innerHTML = '<p>'+esc(customer(p.session))+' · '+esc(p.session)+'</p>'+
     '<small>按各版本当时所属项目汇总。缺少发生时间时按登记时间排列。</small>'+
@@ -243,10 +391,19 @@ async function projectJournal(p) {
     '<small>导出含原消息引用和明文变更内容，请妥善保管。</small><div class="journal-events"></div>';
   const select = box.querySelector("select"), order = box.querySelector(".order");
   const list = box.querySelector(".journal-events");
+  const plans = report.plans.map((plan,i) => {
+    const previous=report.plans[i-1], diff={};
+    for (const key of ["phase","lead","target","goal"]) {
+      if (plan[key] !== (previous?.[key] || "")) diff[key]=[previous?.[key],plan[key]];
+    }
+    return {...plan,at:plan.updated,diff,status:plan.phase,reason:plan.reason || (i?"更新计划":"建立项目")};
+  });
+  const history = [...report.events,...plans].sort((a,b)=>(a.occurred||a.at)-(b.occurred||b.at));
   let newest = true;
   function render() {
     list.replaceChildren();
-    const events = report.events.filter(e => {
+    const events = history.filter(e => {
+      if (!e.task && select.selectedIndex) return e.version>1 && e.diff[select.selectedIndex===1?"target":"phase"];
       if (select.selectedIndex === 1) return e.version>1 && e.diff.due && e.diff.due[0]!=null;
       if (select.selectedIndex === 2) return e.version>1 && e.diff.status && e.diff.status[0]!=null;
       return true;
@@ -262,7 +419,7 @@ async function projectJournal(p) {
       }
       const details = document.createElement("details");
       const summary = document.createElement("summary");
-      summary.textContent = stamp(e.occurred || e.at).slice(11)+" · #"+e.task+" "+e.title+
+      summary.textContent = stamp(e.occurred || e.at).slice(11)+" · "+(e.task ? "#"+e.task+" "+e.title : "项目计划")+
         " · "+e.status+" · "+e.reason+(e.shiftDays ? " · "+(e.shiftDays>0?"延期":"提前")+Math.abs(e.shiftDays)+" 天" : "");
       details.append(summary);
       details.ontoggle = () => {
@@ -287,18 +444,37 @@ async function projectJournal(p) {
   render();
 }
 
-async function showAgenda() {
-  const {session, project} = ledgerFilters;
-  const plan = await api("agenda", {session, project});
+async function showAgenda({session,project}=ledgerFilters) {
+  const plan = await api("agenda", {session, project:project||"", unassigned:project===null});
   const box = panel("跟进日程 · "+plan.day+" 至 "+plan.end);
-  box.innerHTML = '<p>'+esc(session ? customer(session)+" · "+session : "全部客户")+" / "+esc(project || "全部项目")+
-    '</p><small>含此前未完成的跟进和交付。待确认的交期不计入日程。</small>';
-  const groups = [
-    ["阻塞事项",plan.blocked],
-    ["已逾期",plan.schedule.filter(e=>e.late)],
-    ["今天",plan.schedule.filter(e=>e.date===plan.day)],
-    ["接下来 6 天",plan.schedule.filter(e=>e.date>plan.day)]
-  ];
+  box.innerHTML = '<p>'+esc(session ? customer(session)+" · "+session : "全部客户")+" / "+esc(project===null?"未分配项目":project || "全部项目")+
+    '</p><small>每项只列一次，阻塞优先，其余按最近日期分组。待确认的交期不计入日程。</small>';
+  const targets=data.plans.filter(p=>(!session || p.session===session) &&
+    (project==="" || project===undefined || p.project===(project??"")) &&
+    p.target && p.target<=plan.end && !["已交付","已归档"].includes(p.phase))
+    .sort((a,b)=>a.target.localeCompare(b.target));
+  if(targets.length) {
+    box.insertAdjacentHTML("beforeend",'<h3 class="agenda-heading">项目目标 · '+targets.length+'</h3>');
+    for(const p of targets) {
+      const row=document.createElement("article");
+      row.className="agenda-item";
+      row.innerHTML='<strong class="'+(p.target<plan.day?"danger":"")+'">'+esc(p.target)+
+        (p.target<plan.day?" 已逾期":"")+'</strong> · '+esc(p.project)+
+        '<br><small>'+esc([customer(p.session),p.phase,p.lead||"未指派"].join(" · "))+'</small><br>'+
+        btn("openProject","查看项目","",'data-session="'+esc(p.session)+'" data-project="'+esc(p.project)+'"');
+      box.append(row);
+    }
+  }
+  const pending=new Map(plan.blocked.map(t=>[t.id,{...t,dates:[]}]));
+  for(const event of plan.schedule) {
+    if(!pending.has(event.id)) pending.set(event.id,{...event,dates:[]});
+    pending.get(event.id).dates.push(event.date+(event.late?" 已逾期":"")+
+      (event.kind==="due"?" 交付截止":" 跟进"));
+  }
+  const groups=new Map(["阻塞事项","已逾期","今天","接下来 6 天"].map(label=>[label,[]]));
+  for(const t of pending.values()) {
+    groups.get(t.blocker?"阻塞事项":t.late?"已逾期":t.date===plan.day?"今天":"接下来 6 天").push(t);
+  }
   for (const [label, entries] of groups) {
     if (!entries.length) continue;
     const heading = document.createElement("h3");
@@ -308,9 +484,8 @@ async function showAgenda() {
     for (const t of entries) {
       const row = document.createElement("article");
       row.className = "agenda-item";
-      const action = t.kind==="due" ? "交付截止" : t.kind==="followup" ? "跟进" : "阻塞";
-      row.innerHTML = '<strong class="'+(t.late || !t.kind ? "danger" : "")+'">'+
-        esc(t.date || "")+" "+action+'</strong> · #'+t.id+" "+esc(t.title)+
+      row.innerHTML = '<strong class="'+(t.late || t.blocker ? "danger" : "")+'">#'+t.id+" "+esc(t.title)+'</strong>'+
+        (t.dates.length?'<br>'+esc(t.dates.join(" · ")):"")+
         '<br><small>'+esc([customer(t.session),t.project,t.milestone,t.assignee || "未指派",t.status].filter(Boolean).join(" · "))+'</small>'+
         (t.blocker ? '<p>阻塞原因 · '+esc(t.blocker)+'</p>' : "")+
         (t.nextstep ? '<p>下一步 · '+esc(t.nextstep)+'</p>' : "");
@@ -329,7 +504,7 @@ async function showAgenda() {
       box.append(row);
     }
   }
-  if (!groups.some(([,entries])=>entries.length)) {
+  if (!targets.length && !pending.size) {
     box.insertAdjacentHTML("beforeend",'<p class="note">暂无待跟进、到期或阻塞事项。编辑事项时可设置下次跟进日期。</p>');
   }
 }

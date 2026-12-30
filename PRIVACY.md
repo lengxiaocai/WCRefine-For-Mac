@@ -24,7 +24,7 @@ The console checks the local deletion record before removing associated data.
 The plugin does not log message bodies or persist commands. Set the WeChat
 preference `WCRConsoleDisabled` to true and restart WeChat to disable the listener.
 
-Client profiles, project tasks and revision snapshots are stored in plaintext
+Client profiles, project plans, tasks and revision snapshots are stored in plaintext
 in the account-bound WCRSupport/console.sqlite file (mode 0600). Entries can
 include message text, references, sender identifiers and timestamps. Historical
 extraction outside the enabled monitoring window runs on request. Automatic extraction is off by default and processes
@@ -32,6 +32,10 @@ new incoming text for individually enabled conversations. Local rules create
 pending items for review. Merging a change requires explicit confirmation.
 When the console confirms a requested chat deletion, automatic extraction
 stops. Profiles and project records are retained unless record deletion was selected.
+
+The web console prepares project briefs locally. Choosing “复制简报” copies the
+editable brief to the system clipboard. Review names, task titles, blockers and
+next steps before sharing. The console does not send these briefs automatically.
 
 Screenshot OCR uses local Tesseract via pipes. Requesting a download can cache
 the image in WeChat. Recording OCR results saves text in the ledger. JSON exports

@@ -149,7 +149,7 @@ def doctor(store, deep=False):
         # Do not send a token or follow redirects. Only compare public static files.
         import http.client
 
-        for file in ("app.js", "ledger.js","desk.js"):
+        for file in ("app.js", "ledger.js", "desk.js", "projects.js"):
             with contextlib.closing(http.client.HTTPConnection("127.0.0.1", 18768, timeout=2)) as conn:
                 conn.request("GET", "/" + file)
                 r = conn.getresponse()

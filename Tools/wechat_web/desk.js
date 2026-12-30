@@ -55,7 +55,7 @@ async function deskEvidence(t) {
     if(find(t.session)) {
       const b=document.createElement("button");
       b.textContent="查看原消息";
-      b.onclick=()=>{mediaView.close();openChat(t.session,r.ref);};
+      b.onclick=()=>{mediaView.close();openChat(t.session,r.ref,t.project);};
       row.append(b);
     }
     body.append(row);

@@ -334,10 +334,10 @@ class Console:
             state["deskAlerts"]=db.execute("""SELECT count(*) FROM desk_inbox i LEFT JOIN tasks t ON i.task=t.id
                  WHERE i.state='待复核' OR (i.state='需人工' AND t.status='待确认')""").fetchone()[0]
             state["deskBeat"]=self.desk_beat
+            plans = ledger.current_plans(db)
             tasks = [dict(r) for r in db.execute("SELECT * FROM tasks ORDER BY updated DESC,id DESC")]
             drafts = [dict(r) for r in db.execute("SELECT * FROM drafts ORDER BY id DESC")]
             reports = [dict(r) for r in db.execute("SELECT * FROM reports ORDER BY id DESC")]
-            plans = ledger.current_plans(db)
         self.visible.difference_update(deleted)
         self.visible.update(sessions)
         self.deleted = set(deleted)
@@ -856,6 +856,8 @@ class Console:
                     AND prefs.answer=excluded.answer THEN prefs.cursor ELSE excluded.cursor END""",
                            (session,clean(request,"label",50),clean(request,"note",1000),
                             request.get("pinned") is True,enabled,keyword,answer,current))
+            elif action == "plan":
+                return {"plan": ledger.save_plan(db, session, request, now)}
             elif action == "task":
                 return {"ok":True,"task":ledger.save(db,session,request,now)}
             elif action == "applychange":
@@ -874,8 +876,6 @@ class Console:
                     wechat_audit.start(db, session, marks)
             elif action == "draft":
                 if not db.execute("UPDATE drafts SET answer=?,status=? WHERE id=? AND session=?",
-            elif action == "plan":
-                return {"plan": ledger.save_plan(db, session, request, now)}
                                   (clean(request,"answer",1000,True),enum(request.get("status"),DRAFT_STATES),
                                    request.get("id"),session)).rowcount:
                     raise ValueError("草稿不存在")
@@ -910,7 +910,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         files = {"/":("index.html","text/html"),"/desk.js":("desk.js","text/javascript"),"/cards.js":("cards.js","text/javascript"),"/app.js":("app.js","text/javascript"),
-                 "/ledger.js":("ledger.js","text/javascript"),"/workspace.js":("workspace.js","text/javascript"),"/app.css":("app.css","text/css"),"/logo.svg":("logo.svg","image/svg+xml")}
+                 "/projects.js":("projects.js","text/javascript"),"/ledger.js":("ledger.js","text/javascript"),"/workspace.js":("workspace.js","text/javascript"),"/app.css":("app.css","text/css"),"/logo.svg":("logo.svg","image/svg+xml")}
         if self.headers.get("Host") != self.server.host:
             return self.reply(404,{})
         if self.path == "/expressions.json":
@@ -952,7 +952,8 @@ class Handler(BaseHTTPRequestHandler):
         except (sqlite3.Error, OSError):
             return self.reply(400,{"error":"暂时无法读取本机数据，请稍后刷新重试"})
         except (ValueError,TypeError,KeyError):
-            reason = {"task":"事项可能已更新，请核对字段并刷新重试",
+            reason = {"plan":"请核对项目名称和日期。如已有同名计划，请刷新后编辑现有计划",
+                      "task":"事项可能已更新，请核对字段并刷新重试",
                       "applychange":"请刷新并核对原需求、客户和项目",
                       "openchat":"找不到对应会话，请刷新后重新打开",
                       "deletechat":"请刷新并核对会话及删除确认信息"}.get(
@@ -996,7 +997,7 @@ def serve(args, port=18768):
     console = Console(args)
     # Keep the web UI and API on the same revision until the next worker restart.
     assets = {name: (WEB/name).read_bytes() for name in
-              ("index.html", "ledger.js", "desk.js", "cards.js", "workspace.js", "app.js", "app.css", "logo.svg")}
+              ("index.html", "projects.js", "ledger.js", "desk.js", "cards.js", "workspace.js", "app.js", "app.css", "logo.svg")}
     server = ThreadingHTTPServer(("127.0.0.1",port),Handler)
     server.assets = assets
     server.host = "127.0.0.1:%d" % server.server_port
