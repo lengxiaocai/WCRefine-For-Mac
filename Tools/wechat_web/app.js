@@ -1002,6 +1002,7 @@ function summary() {
       );
       return false;
     },
+    btn("digest", "精华与素材"),
   );
 }
 let deleting = "",
@@ -1514,6 +1515,15 @@ async function act(b) {
       openChat(record().session, record().source, record().project);
       $("#people .active")?.scrollIntoView({ block: "nearest" });
       break;
+    case "digest": {
+      const session = b.closest("#editor")?.elements.session.value || sid;
+      if (!find(session)) return toast("请先选择会话");
+      if (b.closest("#editor")) {
+        if ($("#editor [type=submit]").disabled) return;
+        $("#modal").close();
+      }
+      return openDigest(session);
+    }
     case "summary":
       summary();
       break;

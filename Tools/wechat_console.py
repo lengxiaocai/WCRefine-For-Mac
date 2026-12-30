@@ -945,8 +945,6 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
-        files = {"/":("index.html","text/html"),"/share.js":("share.js","text/javascript"),"/desk.js":("desk.js","text/javascript"),"/cards.js":("cards.js","text/javascript"),"/app.js":("app.js","text/javascript"),
-                 "/projects.js":("projects.js","text/javascript"),"/ledger.js":("ledger.js","text/javascript"),"/workspace.js":("workspace.js","text/javascript"),"/app.css":("app.css","text/css"),"/logo.svg":("logo.svg","image/svg+xml")}
         if self.headers.get("Host") != self.server.host:
             return self.reply(404,{})
         if self.path == "/expressions.json":
@@ -957,9 +955,9 @@ class Handler(BaseHTTPRequestHandler):
             i = int(face[1])
             if i < len(icons):
                 return self.reply(200, icons[i], "image/png")
-        if self.path not in files:
+        if self.path not in WEB_FILES:
             return self.reply(404,{})
-        name,mime = files[self.path]
+        name,mime = WEB_FILES[self.path]
         self.reply(200,self.server.assets[name],mime)
 
     def do_POST(self):
@@ -1049,11 +1047,16 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(200,result)
 
 
+WEB_FILES = {"/": ("index.html", "text/html"), "/app.css": ("app.css", "text/css"),
+             "/logo.svg": ("logo.svg", "image/svg+xml")}
+WEB_FILES.update({"/" + name: (name, "text/javascript") for name in
+                  ("share.js", "projects.js", "ledger.js", "desk.js", "cards.js", "workspace.js", "digest.js", "app.js")})
+
+
 def serve(args, port=18768):
     console = Console(args)
     # Keep the web UI and API on the same revision until the next worker restart.
-    assets = {name: (WEB/name).read_bytes() for name in
-              ("index.html", "share.js", "projects.js", "ledger.js", "desk.js", "cards.js", "workspace.js", "app.js", "app.css", "logo.svg")}
+    assets = {name: (WEB/name).read_bytes() for name, _ in WEB_FILES.values()}
     server = ThreadingHTTPServer(("127.0.0.1",port),Handler)
     server.assets = assets
     server.host = "127.0.0.1:%d" % server.server_port

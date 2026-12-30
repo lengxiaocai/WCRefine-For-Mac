@@ -302,6 +302,7 @@ function renderInspector() {
     quickButton("copyID", "复制会话 ID", "copy") +
     "</div>" +
     '<div class="row">' + btn("client","客户档案","user") + btn("portrait","用户画像","spark") + '</div>' +
+    btn("digest", "聊天精华与素材", "reports", 'class="digest-entry"') +
     "<dl><dt>会话类型</dt><dd>" +
     chip(group(s) ? "群聊" : "私聊", group(s) ? "users" : "user", "blue") +
     '</dd><dt>最近消息</dt><dd data-latest></dd><dt>自动拟稿</dt><dd>' +
@@ -399,6 +400,7 @@ function commandList() {
     ["compose", "", "回复消息", "reply", ""],
     ["add", "", "新增事项", "add", "N"],
     ["summary", "", "生成总结", "spark", "S"],
+    ["digest", "", "聊天精华与素材", "reports", ""],
     ["prefs", "", "会话设置", "prefs", "R"],
   ];
   const items = actions

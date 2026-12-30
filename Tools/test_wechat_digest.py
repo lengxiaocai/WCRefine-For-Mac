@@ -3,6 +3,7 @@ import datetime as dt
 import unittest
 
 import test_wechat_console as fixture
+from test_wechat_web import CHROME, sync_playwright
 
 
 class DigestTests(unittest.TestCase):
@@ -43,3 +44,69 @@ class DigestTests(unittest.TestCase):
         result = self.env.model.handle("digest", self.request)
         self.assertTrue(result["more"])
         self.assertEqual([r["text"] for r in result["rows"]], [str(i) for i in range(1, 5001)])
+
+    @unittest.skipUnless(sync_playwright and CHROME.is_file(), "Needs installed Chrome and Playwright")
+    def test_filters_and_context(self):
+        env = self.env
+        env.con.execute("INSERT INTO Name2Id VALUES('another')")
+        env.model.names["another"] = "小叶"
+        env.insert(fixture.ROOM, 4, "另外一位的建议是只导出选中记录")
+        for _ in range(2):
+            env.insert(fixture.ROOM, 2, "文档 https://example.org/path <script>alert(1)</script>")
+        env.con.executemany("INSERT INTO %s VALUES(NULL,2,unixepoch(),?,?,NULL)" % self.table, [
+            (10000, "入群通知不应计入发言人精华"),
+            (49, "<msg><appmsg><type>57</type><title>按这个方案明天交付</title><refermsg>"
+                 "<type>1</type><displayname>老李</displayname><content>请保留引用</content>"
+                 "</refermsg></appmsg></msg>"),
+            (49, "<msg><appmsg><type>6</type><title>附件.pdf</title></appmsg></msg>"),
+            (43, "<msg><videomsg/></msg>"),
+            (34, "<msg><voicemsg/></msg>"),
+            (1, "两张设计稿供参考"),
+            (3, ""),
+        ])
+        env.picture_fixture()
+        with sync_playwright() as driver:
+            browser = driver.chromium.launch(executable_path=str(CHROME), headless=True)
+            page = browser.new_page(viewport={"width": 1440, "height": 800})
+            page.set_default_timeout(4500)
+            errors, external = [], []
+            page.on("pageerror", lambda error: errors.append(error.message))
+            page.on("request", lambda r: external.append(r.url) if r.url.startswith("http") and
+                    not r.url.startswith(env.url + "/") else None)
+            page.goto((env.root / "微信会话管理.html").as_uri())
+            page.click('#people [data-id="123@chatroom"]')
+            page.click('#inspector [data-do=digest]')
+            panel = page.get_by_role("dialog", name="聊天整理 · 产品交流小组")
+            panel.locator("article").first.wait_for()
+            self.assertEqual(panel.locator("h3").all_text_contents().count("小叶 (1)"), 1)
+            self.assertIn("小叶 (2)", panel.inner_text())
+            self.assertNotIn("入群通知", panel.inner_text())
+            self.assertEqual(panel.inner_text().count("example.org"), 1)
+            panel.locator(".speaker").select_option("another")
+            self.assertEqual(panel.locator("article").count(), 1)
+            self.assertIn("另外一位", panel.inner_text())
+            panel.locator(".speaker").select_option("")
+            panel.locator('[data-view="1"]').click()
+            panel.locator(".category").select_option(label="图文")
+            panel.locator("[type=search]").fill("设计稿")
+            self.assertEqual(panel.locator("article").count(), 3)
+            self.assertEqual(panel.locator("button.local-image").count(), 2)
+            panel.locator("[type=search]").fill("")
+            for width in (320, 390, 768, 1024, 1440):
+                page.set_viewport_size({"width": width, "height": 640})
+                self.assertFalse(page.locator("#mediaView,.digest,.digest-range,.digest-filters,.digest-list,.digest-actions")
+                                 .evaluate_all("els=>els.some(e=>e.scrollWidth>e.clientWidth+1)"), width)
+            for label, count in (("图片", 2), ("文件", 1), ("视频", 1), ("语音", 1), ("链接", 2)):
+                panel.locator(".category").select_option(label=label)
+                self.assertEqual(panel.locator("article").count(), count, label)
+            panel.locator(".context").last.click()
+            self.assertIn("example.org", panel.locator("article:focus").inner_text())
+            self.assertIn("入群通知", panel.inner_text())
+            self.assertEqual(panel.locator("script").count(), 0)
+            search = panel.locator("[type=search]")
+            search.fill("老李 保留")
+            self.assertIn("引用 老李 · 请保留引用", panel.locator("blockquote").inner_text())
+
+            self.assertEqual(external, [])
+            self.assertEqual(errors, [])
+            browser.close()

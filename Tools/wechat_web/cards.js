@@ -146,6 +146,7 @@ mediaView.addEventListener("close", () => {
 function panel(heading) {
   const inner = document.createElement("div");
   inner.className = "media-body";
+  mediaView.setAttribute("aria-label", heading);
   mediaView.innerHTML =
     '<div class="between"><h2>' +
     esc(heading) +
