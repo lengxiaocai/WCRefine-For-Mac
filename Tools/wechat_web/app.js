@@ -494,6 +494,21 @@ function deferIncoming(box) {
     $(".bottom")?.insertAdjacentHTML("afterbegin", btn("jump", "查看新消息", "", "id=jump"));
   return true;
 }
+const systemKinds = [51, 10000, 10002];
+const groupSeconds = 300;
+// Consecutive messages from one person share a heading. This is a class on the
+// synced row, not generated markup, so a sliding window never rebuilds its images.
+function groupLines(box) {
+  let lead = null;
+  for (const line of box.querySelectorAll(".line")) {
+    const m = messages.get(line.dataset.ref);
+    const joined = !!lead && !!m.sender && lead.sender === m.sender && lead.mine === m.mine &&
+      !systemKinds.includes(m.kind) && !systemKinds.includes(lead.kind) &&
+      m.time - lead.time < groupSeconds && !line.previousElementSibling?.matches(".date");
+    line.classList.toggle("follow", joined);
+    if (!joined) lead = m;
+  }
+}
 async function loadChat(keep = false, readOnOpen = false, incoming = false) {
   const snapshot = find(sid);
   const requestedSeq = snapshot?.seq;
@@ -522,7 +537,7 @@ async function loadChat(keep = false, readOnOpen = false, incoming = false) {
         '<article class="line ' +
         (m.mine ? "mine " : "") +
         (focusRef === m.ref ? "hit" : "") +
-        '">' +
+        '" data-ref="' + ref + '">' +
         avatar(m.who, m.sender) +
         '<div class="body"><div class="who" title="' +
         esc(m.sender) +
@@ -552,6 +567,7 @@ async function loadChat(keep = false, readOnOpen = false, incoming = false) {
     if (!messages.size) rows.push(["empty", '<div class="empty">没有匹配的聊天记录</div>']);
     $("#jump")?.remove();
     syncRows(box, rows);
+    groupLines(box);
     observeImages(box);
     watchAvatars(box);
     const hit = $(".hit");
@@ -851,6 +867,7 @@ function modal(heading, contents, save, callback, extra = "") {
     '<button class="main" type="submit">' +
     save +
     "</button></div>";
+  d.className = "";
   f.onsubmit = async (e) => {
     e.preventDefault();
     const b = f.querySelector("[type=submit]");
@@ -1316,6 +1333,11 @@ function composeReply(message, saved = null, start = false) {
     },
     direct ? btn("copyReply", "复制回复", "copy") : "",
   );
+  // Dock over the lower part of the chat so the messages above stay readable.
+  $("#modal").classList.add("replying");
+  $("#editor .actions").insertAdjacentHTML("afterbegin",
+    '<small class="submit-hint"><kbd>⌘</kbd> <kbd>↵</kbd> ' + (direct ? "发送" : "复制") + "</small>");
+  $("#editor [type=submit]").setAttribute("aria-keyshortcuts", "Meta+Enter Control+Enter");
   const input = $("#editor textarea");
   const assist = $("#replyAssist");
   const includeQuote = $("#editor [name=includeQuote]");
@@ -1583,6 +1605,13 @@ document.addEventListener("change", (e) => {
 });
 document.addEventListener("keydown", (e) => {
   if (e.target.id === "search" && e.key === "Enter" && !e.isComposing) $("[data-do=search]").click();
+});
+$("#editor").addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey) || e.repeat || e.isComposing) return;
+  if (!$("#modal").classList.contains("replying") || e.target !== $("#editor").elements.answer) return;
+  e.preventDefault();
+  const submit = $("#editor [type=submit]");
+  if (!submit.disabled) $("#editor").requestSubmit(submit);
 });
 $("#refresh").onclick = () => reload(true);
 function sleepUntilRetry(ms) {

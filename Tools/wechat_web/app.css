@@ -679,6 +679,7 @@ header em {
   width: 42px;
 }
 .line {
+  position: relative;
   display: flex;
   gap: 10px;
   margin: 0 auto 18px;
@@ -697,7 +698,7 @@ header em {
   overflow-wrap: anywhere;
 }
 .mine .body {
-  background: #f0f4fb;
+  background: var(--selected);
 }
 .who {
   font-weight: 600;
@@ -708,6 +709,37 @@ header em {
 .who time {
   margin-left: 9px;
   white-space: nowrap;
+}
+.line:has(+ .follow) {
+  margin-bottom: 5px;
+}
+.follow .avatar {
+  height: 0;
+  visibility: hidden;
+}
+/* Collapse the repeated name but leave it readable to assistive technology. */
+.follow .who {
+  margin: 0;
+  font-size: 0;
+  line-height: 0;
+}
+.follow .who time {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 36px;
+  margin: 0;
+  text-align: center;
+  font-size: 11px;
+  line-height: 46px;
+  opacity: 0;
+}
+.mine.follow .who time {
+  left: auto;
+  right: 0;
+}
+.follow:is(:hover, :focus-within) .who time {
+  opacity: 1;
 }
 .bubble {
   white-space: pre-wrap;
@@ -769,6 +801,12 @@ header em {
   right: calc(50% - 16px);
   top: 4px;
   box-shadow: 0 0 0 2px white;
+}
+.submit-hint {
+  margin-right: auto;
+}
+.actions:has([type=submit][hidden]) .submit-hint {
+  display: none;
 }
 .toolCount {
   padding: 0 5px;
@@ -1021,8 +1059,36 @@ dialog::backdrop {
 #editor {
   display: flex;
   flex-direction: column;
-  padding: 19px 22px 22px;
+  padding: 0 22px;
   gap: 14px;
+}
+/* Long forms scroll between a fixed title and fixed actions. */
+#modal {
+  scroll-padding: 64px 0 84px;
+}
+#editor > .between:first-child,
+#editor > .actions {
+  position: sticky;
+  z-index: 1;
+  background: white;
+}
+#editor > .between:first-child {
+  top: 0;
+  padding: 17px 0 4px;
+}
+#editor > .actions {
+  bottom: 0;
+  padding-bottom: 18px;
+}
+#modal.replying::backdrop {
+  background: #17171c1f;
+}
+@media (min-width: 781px) {
+  #modal.replying {
+    width: min(620px, calc(100vw - var(--list-width) - 102px));
+    margin: auto auto 16px calc(var(--list-width) + 84px);
+    box-shadow: 0 0 0 1px #14141b14, 0 14px 60px #14141b3d;
+  }
 }
 #editor label {
   font-size: 13px;
@@ -1161,7 +1227,8 @@ dialog::backdrop {
   }
 }
 @media (hover: none) {
-  .line .plus {
+  .line .plus,
+  .follow .who time {
     opacity: 1;
   }
 }
@@ -1261,6 +1328,14 @@ dialog::backdrop {
     height: 30px;
     font-size: 13px;
   }
+  .follow .avatar {
+    height: 0;
+  }
+  .follow .who time {
+    width: 30px;
+    font-size: 10px;
+    line-height: 40px;
+  }
   .body {
     padding: 10px 12px;
     border-radius: 13px;
@@ -1296,7 +1371,7 @@ dialog::backdrop {
     width: 100%;
   }
   #editor {
-    padding: 14px;
+    padding: 0 14px;
     gap: 12px;
   }
 }
