@@ -428,7 +428,7 @@ class Console:
             batch = refs[start:start+300]
             yield from self.messages(session, 0, "", len(batch), refs=batch)["rows"]
 
-    def messages(self, session, days, query, limit, *, refs=None, through=None):
+    def messages(self, session, days, query, limit, *, refs=None, through=None, window=None):
         # Internal history analysis needs all rows but no image blobs, thumbnails or media handles.
         analysis = limit is None
         targets = {}
@@ -440,7 +440,7 @@ class Console:
                 if not history._MESSAGE_DB_RE.fullmatch(shard) or not re.fullmatch(r"[1-9][0-9]{0,17}", local):
                     raise ValueError("消息引用无效")
                 targets.setdefault(shard, []).append(int(local))
-        cutoff = int(time.time()) - days*86400 if days else 0
+        cutoff = window[0] if window else int(time.time()) - days*86400 if days else 0
         keys = load_keys(self.args.keys_file)
         table = events.table_for(session)
         rows = []
@@ -454,6 +454,9 @@ class Console:
                 continue
             selection = " AND local_id IN (" + ",".join("?" for _ in ids) + ")" if ids else ""
             params = (cutoff, *ids)
+            if window:
+                selection += " AND create_time < ?"
+                params += (window[1],)
             if through is not None:
                 # The anchor was read from this conversation, never from client-supplied timestamps.
                 shard, local = through["ref"].split("#")
@@ -793,6 +796,19 @@ class Console:
             return self.load_image(session, clean(request,"ref",100,True))
         if action == "openchat":
             return {"error": wechat_native.UNAVAILABLE[action]}
+        if action == "digest":
+            if request.get("replyScope") != self.reply_scope or session not in self.visible:
+                return {"error": "账号或会话已变化，请刷新后再整理"}
+            end = dt.date.fromisoformat(clean(request, "end", 10, True))
+            days = request.get("days")
+            if type(days) is not int or days not in (1, 7, 30) or not dt.date(1970, 1, 1) <= end <= dt.date.today():
+                raise ValueError("日期范围无效")
+            start = end - dt.timedelta(days=days - 1)
+            # Convert each local midnight separately, including on daylight saving transitions.
+            window = tuple(int(dt.datetime.combine(d, dt.time()).timestamp())
+                           for d in (start, end + dt.timedelta(days=1)))
+            result = self.messages(session, 0, "", 5000, window=window)
+            return dict(result, start=start.isoformat(), end=end.isoformat())
         if action == "portrait":
             if request.get("replyScope") != self.reply_scope:
                 return {"error": "微信账号已变化，请重新打开画像"}
@@ -848,6 +864,8 @@ class Console:
         if action == "attachment":
             return self.attachments.resolve(session,clean(request,"ref",100,True),clean(request,"mode",20,True))
         if action == "image":
+            if "replyScope" in request and request["replyScope"] != self.reply_scope:
+                return {"error": "微信账号已变化，请刷新"}
             return self.picture(session,clean(request,"ref",100,True),request.get("thumbnail") is True)
         if action == "messages":
             return self.messages(session,enum(request.get("days",0),(0,1,7,30)),
@@ -988,7 +1006,8 @@ class Handler(BaseHTTPRequestHandler):
         except (sqlite3.Error, OSError):
             return self.reply(400,{"error":"暂时无法读取本机数据，请稍后刷新重试"})
         except (ValueError,TypeError,KeyError):
-            reason = {"sharefiles":"请核对账号、会话及附件。一次最多 9 个，合计不超过 512 MiB",
+            reason = {"digest":"请检查截止日期，或刷新后重新选择会话",
+                      "sharefiles":"请核对账号、会话及附件。一次最多 9 个，合计不超过 512 MiB",
                       "plan":"请核对项目名称和日期。如已有同名计划，请刷新后编辑现有计划",
                       "task":"事项可能已更新，请核对字段并刷新重试",
                       "applychange":"请刷新并核对原需求、客户和项目",
