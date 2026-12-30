@@ -24,8 +24,9 @@ class StyleTests(unittest.TestCase):
 
     def test_corners_and_shadows_stay_uniform(self):
         self.assertLessEqual(set(re.findall(r"border-radius: ([^;]+);", self.css)),
-                             {"var(--radius)", "0", "50%", "3px", "8px"})
-        self.assertLessEqual(set(re.findall(r"box-shadow: ([^;]+);", self.css)), {"var(--overlay)", "none"})
+                             {"var(--radius)", "var(--radius-small)", "var(--radius-panel)", "var(--radius-pill)",
+                              "0", "50%", "0 0 var(--radius-panel) var(--radius-panel)"})
+        self.assertLessEqual(set(re.findall(r"box-shadow: ([^;]+);", self.css)), {"var(--lift)", "var(--overlay)", "none"})
         self.assertNotIn("gradient(", self.css)
 
 
