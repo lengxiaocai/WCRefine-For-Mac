@@ -14,10 +14,21 @@ bool WCRConsoleLoadImage(NSString *session, uint64_t serverID,
     });
     return true;
 }
+bool WCRConsoleForwardMedia(NSString *source, uint64_t serverID, uint32_t type, NSString *recipient,
+                            bool (^current)(void), void (^finish)(uint8_t)) {
+    if (![source isEqual:@"inbox@weclaw"] || ![recipient isEqual:@"wxid_peer"] ||
+        serverID != 7199254740993123457ULL) return false;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        assert(current());
+        finish(type == 49 ? (uint8_t)WCRTextUnconfirmed : (uint8_t)WCRMediaSubmitted);
+    });
+    return true;
+}
 BOOL WCRConsoleTextReady() { return YES; }
 bool WCRConsoleMarkRead(NSString *session) { return [session isEqual:@"123@chatroom"]; }
 bool WCRConsoleDeleteChat(NSString *session) { return [session isEqual:@"wxid_peer"]; }
 WCRTextResult WCRConsoleSubmitText(NSString *session, NSString *text) {
+    if ([session isEqual:@"inbox@weclaw"] && [text hasPrefix:@"WCR-"]) return WCRTextSubmitted;
     if ([text isEqual:@"未确认"]) return WCRTextUnconfirmed;
     if ([text isEqual:@"未就绪"]) return WCRTextUnavailable;
     return [session isEqual:@"wxid_peer"] && [text isEqual:@"「小叶：消息」\n好的"] ? WCRTextSubmitted : WCRTextTarget;

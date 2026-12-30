@@ -2536,7 +2536,8 @@ bool WCRConsoleImagesReady() {
 #endif
 }
 
-bool WCRConsoleLoadImage(NSString *session, uint64_t serverID,
+static bool LookupConsoleMessage(NSString *session, uint64_t serverID, uint32_t expectedType,
+                                 NSString *recipient,
                          bool (^current)(void), void (^finish)(uint8_t)) {
 #if defined(__arm64__)
     if (!session.length || !serverID || !WCRConsoleImagesReady()) return false;
@@ -2557,7 +2558,17 @@ bool WCRConsoleLoadImage(NSString *session, uint64_t serverID,
         done = true;
         *subscription = {};
         @try {
-            try { if (message && current()) code = RequestImage(service, message); }
+            try {
+                if (message && current() && CurrentService(kImageService) == service) {
+                    if (recipient) {
+                        code = WCRTextUnconfirmed;
+                        auto result = WCRConsoleSubmitMedia(session, recipient, message->bytes);
+                        code = result == WCRTextSubmitted ? (uint8_t)WCRMediaSubmitted : (uint8_t)result;
+                    } else {
+                        code = RequestImage(service, message);
+                    }
+                }
+            }
             catch (...) {}
         } @catch (NSException *) {}
         finish(code);
@@ -2576,7 +2587,8 @@ bool WCRConsoleLoadImage(NSString *session, uint64_t serverID,
             std::string peer;
             if (!ReadValue(&result.present, valid) || valid != 1) status = 46;
             else if (!ReadValue(row, table) || table != slide + 0x8988408) status = 47;
-            else if (!ReadValue(row + 8, type) || type != 3) status = 48;
+            else if (!ReadValue(row + 8, type) || type != expectedType) status = 48;
+            else if (type == 49 && (!ReadValue(row + 12, type) || type != 6)) status = 48;
             else if (!ReadValue(row + 0x90, id) || id != serverID) status = 50;
             else if (!ReadLibcppString(row + 0x58, 256, peer) || peer != target) status = 51;
             else message = std::make_shared<ImageMessage>(row);
@@ -2593,9 +2605,20 @@ bool WCRConsoleLoadImage(NSString *session, uint64_t serverID,
     });
     return true;
 #else
-    (void)session; (void)serverID; (void)current; (void)finish;
+    (void)expectedType; (void)recipient; (void)session; (void)serverID; (void)current; (void)finish;
     return false;
 #endif
+}
+
+bool WCRConsoleLoadImage(NSString *session, uint64_t serverID,
+                         bool (^current)(void), void (^finish)(uint8_t)) {
+    return LookupConsoleMessage(session, serverID, 3, nil, current, finish);
+}
+
+bool WCRConsoleForwardMedia(NSString *source, uint64_t serverID, uint32_t type, NSString *recipient,
+                            bool (^current)(void), void (^finish)(uint8_t)) {
+    if (!recipient.length || (type != 3 && type != 43 && type != 49) || !WCRConsoleTextReady()) return false;
+    return LookupConsoleMessage(source, serverID, type, recipient, current, finish);
 }
 
 void WCRAutoReceiveDebugLog(NSString *message) {

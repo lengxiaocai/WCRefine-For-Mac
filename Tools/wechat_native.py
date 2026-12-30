@@ -16,8 +16,9 @@ UNAVAILABLE = {
     "loadimage": "微信未连接或当前版本不支持下载原图",
     "read": "微信客户端的未读数未更改",
     "send": "微信发送接口不可用，请复制回复",
+    "forwardmedia": "当前微信插件未提供附件直发接口，请更新插件并重启微信",
 }
-ACTIONS = {"read": 1, "send": 2, "deletechat": 4, "loadimage": 8}
+ACTIONS = {"read": 1, "send": 2, "deletechat": 4, "loadimage": 8, "forwardmedia": 16}
 CONTAINER = Path.home() / "Library/Containers/com.tencent.xinWeChat/Data"
 
 
@@ -107,14 +108,19 @@ class Bridge:
                 continue
         return matches[0] if len(matches) == 1 else (None, [])
 
-    def submit(self, action, session, text="", *, server_id=None):
+    def submit(self, action, session, text="", *, server_id=None, source=None, kind=None):
         if action not in ACTIONS or not supported(session, self.account):
             return {"error": "当前会话不支持此操作"}
         command = dict(action=action, account=self.account, session=session)
-        if action == "loadimage":
+        if action in ("loadimage", "forwardmedia"):
             if type(server_id) is not int or not 0 < server_id < 2**63:
-                return {"error": "图片消息索引不可用"}
+                return {"error": "消息索引不可用"}
             command["serverID"] = server_id
+            if action == "forwardmedia":
+                if (not isinstance(source, str) or type(kind) is not int or kind not in (3, 43, 49)
+                        or not re.fullmatch(r"filehelper|[A-Za-z0-9_-]{5,128}@weclaw", source)):
+                    return {"error": "附件来源或类型无效"}
+                command.update(source=source, kind=kind)
         else:
             command["text"] = text
         endpoint, actions = self.probe()
@@ -140,6 +146,8 @@ class Bridge:
             if result == 53:
                 return {"error": "微信查询图片超时，请稍后重试"}
             return {"error": "微信未能定位这张图片或提交下载"}
+        if action == "forwardmedia" and result in (0, 45, 46, 47, 48, 50, 51, 52, 53):
+            return {"error": "微信未匹配到原附件，未转发", "nativeCode": result}
         if result != ACTIONS[action]:
             if action == "read":
                 return {"error": "会话簿已读，微信未确认同步未读数"}

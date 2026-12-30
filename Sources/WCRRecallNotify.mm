@@ -1128,9 +1128,15 @@ bool ForwardReady(const char *kind) {
     return true;
 }
 
-bool Submit(void *message, const std::string &recipient, const char *kind, WCRTextResult *result = nullptr) {
+bool RelayMarker(const std::string &target, const std::string &body) {
+    static const std::regex bot("^[A-Za-z0-9_-]{5,128}@weclaw$");
+    static const std::regex marker("^WCR-[0-9a-f]{32}$");
+    return std::regex_match(target, bot) && std::regex_match(body, marker);
+}
+
+bool Submit(void *message, const std::string &recipient, const char *kind, WCRTextResult *result = nullptr, bool relayMarker = false) {
     if (result) *result = WCRTextTarget;
-    if (!RecipientAllowed(recipient)) {
+    if (!relayMarker && !RecipientAllowed(recipient)) {
         Log(kind);
         os_log_info(NotifyLog(), "%{public}s skipped: recipient rejected", kind);
         return false;
@@ -1643,18 +1649,28 @@ BOOL WCRConsoleTextReady(void) {
     return NSThread.isMainThread && WCRRecallNotifyPrepare(nil) && ForwardReady("console");
 }
 
+WCRTextResult WCRConsoleSubmitMedia(NSString *source, NSString *session, void *message) {
+    if (!message || WCRConcealsPrivateFriend(source) || WCRConcealsPrivateFriend(session))
+        return WCRTextTarget;
+    if (!WCRConsoleTextReady()) return WCRTextUnavailable;
+    WCRTextResult reason = WCRTextPrepareFailed;
+    // Keep the original server ID, as in WCRMessageRepeat. This is a live synced message.
+    return Submit(message, UTF8(session), "console media", &reason) ? WCRTextSubmitted : reason;
+}
+
 WCRTextResult WCRConsoleSubmitText(NSString *session, NSString *body) {
     if (!session.length || !body.length || WCRConcealsPrivateFriend(session)) return WCRTextTarget;
     if (!NSThread.isMainThread || !WCRRecallNotifyPrepare(nil)) return WCRTextUnavailable;
     const std::string target = UTF8(session);
     std::string text = UTF8(body);
-    if (!RecipientAllowed(target) || text.empty()) return WCRTextTarget;
+    const bool marker = RelayMarker(target, text);
+    if ((!marker && !RecipientAllowed(target)) || text.empty()) return WCRTextTarget;
     if (text.size() > kMaxNoticeBytes) text.resize(kMaxNoticeBytes);
     auto message = std::make_unique<OwnedMessage>();
     if (!InitializeEmptyTextShell(message.get())) return WCRTextPrepareFailed;
     FillNotice(message->bytes, target, text);
     WCRTextResult reason = WCRTextPrepareFailed;
-    return Submit(message->bytes, target, "auto reply", &reason) ? WCRTextSubmitted : reason;
+    return Submit(message->bytes, target, "auto reply", &reason, marker) ? WCRTextSubmitted : reason;
 }
 
 BOOL WCRRecallNotifySendTextToSession(NSString *session, NSString *body) {

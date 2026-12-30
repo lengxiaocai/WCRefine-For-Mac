@@ -48,9 +48,19 @@ uint8_t Perform(NSDictionary *request, NSString *owner, NSDate *deadline, void (
     if (!owner.length || ![owner isEqual:request[@"account"]]) return 0;
     NSString *action = request[@"action"], *session = request[@"session"];
     if ([action isEqual:@"status"]) {
+        bool images = WCRConsoleImagesReady(), text = WCRConsoleTextReady();
         return (WCRConsoleSessionsReady() ? Read | Delete : 0) |
-               (WCRConsoleTextReady() ? Send : 0) |
-               (WCRConsoleImagesReady() ? WCRImageOriginal : 0);
+               (text ? Send : 0) | (images ? WCRImageOriginal : 0) |
+               (text && images ? WCRMediaSubmitted : 0);
+    }
+    if ([action isEqual:@"relaycheck"]) {
+        NSString *marker = request[@"text"];
+        if (![session isKindOfClass:NSString.class] || ![marker isKindOfClass:NSString.class] ||
+            ![[NSPredicate predicateWithFormat:@"SELF MATCHES %@", @"[A-Za-z0-9_-]{5,128}@weclaw"]
+                 evaluateWithObject:session] ||
+            ![[NSPredicate predicateWithFormat:@"SELF MATCHES %@", @"WCR-[0-9a-f]{32}"]
+                 evaluateWithObject:marker]) return 0;
+        return WCRConsoleSubmitText(session, marker);
     }
     if (![session isKindOfClass:NSString.class] || [session isEqual:owner] ||
         [session isEqual:@"filehelper"] ||
@@ -62,6 +72,18 @@ uint8_t Perform(NSDictionary *request, NSString *owner, NSDate *deadline, void (
         NSNumber *serverID = request[@"serverID"];
         if (!PositiveID(serverID)) return 0;
         return WCRConsoleLoadImage(session, serverID.unsignedLongLongValue, ^{
+            return deadline.timeIntervalSinceNow > 0 && [owner isEqual:OpenAccount()];
+        }, finish) ? Pending : 0;
+    }
+    if ([action isEqual:@"forwardmedia"]) {
+        NSString *source = request[@"source"];
+        NSNumber *serverID = request[@"serverID"], *kind = request[@"kind"];
+        if (!PositiveID(serverID) || !PositiveID(kind) ||
+            (kind.longLongValue != 3 && kind.longLongValue != 43 && kind.longLongValue != 49) ||
+            ![source isKindOfClass:NSString.class] ||
+            (![source isEqual:@"filehelper"] && ![[NSPredicate predicateWithFormat:@"SELF MATCHES %@",
+                @"[A-Za-z0-9_-]{5,128}@weclaw"] evaluateWithObject:source])) return 0;
+        return WCRConsoleForwardMedia(source, serverID.unsignedLongLongValue, kind.unsignedIntValue, session, ^{
             return deadline.timeIntervalSinceNow > 0 && [owner isEqual:OpenAccount()];
         }, finish) ? Pending : 0;
     }

@@ -86,6 +86,7 @@ typedef NS_ENUM(uint8_t, WCRTextResult) {
     WCRTextPrepareFailed = 63, WCRTextUnconfirmed = 64
 };
 BOOL WCRConsoleTextReady(void);
+WCRTextResult WCRConsoleSubmitMedia(NSString *source, NSString *session, void *message);
 WCRTextResult WCRConsoleSubmitText(NSString *session, NSString *body);
 
 /// 通用文字发送：把 body 作为一条文字消息发到 session。

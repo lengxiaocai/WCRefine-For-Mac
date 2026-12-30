@@ -57,7 +57,20 @@ class BridgeTests(unittest.TestCase):
                 try:
                     self.assertEqual(child.stdout.readline(), b"ready\n")
                     endpoint, actions = bridge.probe()
-                    self.assertEqual(actions, ["read", "send", "deletechat", "loadimage"])
+                    self.assertEqual(actions, ["read", "send", "deletechat", "loadimage", "forwardmedia"])
+                    check = dict(action="relaycheck", account="wxid_self", session="inbox@weclaw", text="WCR-"+"f"*32)
+                    self.assertEqual(native.exchange(endpoint, check), 2)
+                    for change in (dict(text="WCR-test"), dict(session="wxid_peer"), dict(action="send")):
+                        self.assertEqual(native.exchange(endpoint, dict(check, **change)), 0)
+                    media = dict(source="inbox@weclaw", server_id=7199254740993123457)
+                    for kind in (3, 43):
+                        self.assertTrue(bridge.submit("forwardmedia", "wxid_peer", kind=kind, **media)["submitted"])
+                    self.assertTrue(bridge.submit("forwardmedia", "wxid_peer", kind=49, **media)["unknown"])
+                    command = dict(action="forwardmedia", account="wxid_self", session="wxid_peer",
+                                   source="inbox@weclaw", serverID=media["server_id"], kind=3)
+                    for change in (dict(kind=1), dict(kind=3.0), dict(kind=3+2**32), dict(serverID=True),
+                                   dict(source="wxid_peer"), dict(session="filehelper"), dict(account="other")):
+                        self.assertEqual(native.exchange(endpoint, dict(command, **change)), 0)
                     for i, expected in enumerate(({"submitted": True, "original": True},
                                                   {"submitted": True, "original": False}, {"cached": True}), 1):
                         self.assertEqual(bridge.submit("loadimage", "123@chatroom",
