@@ -1,4 +1,5 @@
 """Conversation list, reading and reply layout, tested only with synthetic data."""
+import re
 import unittest
 from unittest import mock
 
@@ -6,6 +7,26 @@ import test_wechat_console as fixture
 from test_wechat_web import CHROME, sync_playwright
 
 WECHAT, LOCAL, PLAIN = fixture.ROOM, fixture.PEER, "demo_0"
+
+
+class StyleTests(unittest.TestCase):
+    """Every page draws from one palette and one set of corners."""
+
+    def setUp(self):
+        self.css = (fixture.console.WEB / "app.css").read_text("utf-8")
+
+    def test_colours_come_from_the_shared_palette(self):
+        rules = self.css[self.css.index("}", self.css.index(":root {")):]
+        stray = [c for c in re.findall(r"#[0-9a-fA-F]{3,8}\b", rules) if len(c) not in (5, 9)]
+        # Only the full-screen media viewer and video covers use their own dark surface.
+        self.assertLessEqual(set(stray), {"#fff", "#1e1e24"})
+        self.assertNotRegex(self.css, r"(--[\w-]+): var\(\1\)")
+
+    def test_corners_and_shadows_stay_uniform(self):
+        self.assertLessEqual(set(re.findall(r"border-radius: ([^;]+);", self.css)),
+                             {"var(--radius)", "0", "50%", "3px", "8px"})
+        self.assertLessEqual(set(re.findall(r"box-shadow: ([^;]+);", self.css)), {"var(--overlay)", "none"})
+        self.assertNotIn("gradient(", self.css)
 
 
 @unittest.skipUnless(sync_playwright and CHROME.is_file(), "Requires installed Playwright and Chrome")
